@@ -89,3 +89,15 @@ def test_output_is_json_serializable() -> None:
     assert result["amount"] == "1.50"
     assert result["model"] == {"phone": REDACTED, "day": "2026-01-02"}
     assert result["tags"] == ["a"]
+
+
+def test_redact_text_keeps_uuids_with_phone_like_groups() -> None:
+    from app.policy.redact import redact_text
+
+    approval = "approval_id=3f2b9c1e-7a4d-4e1b-9c2a-0412345678ab"
+    assert redact_text(approval) == approval
+    assert (
+        redact_text("uuid 1b2c3d4e-0912-4345-8678-091234567890")
+        == "uuid 1b2c3d4e-0912-4345-8678-091234567890"
+    )
+    assert "0912 345 678" not in redact_text("Gọi 0912 345 678 nhé")

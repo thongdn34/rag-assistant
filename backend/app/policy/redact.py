@@ -22,7 +22,8 @@ _EXACT_KEYS = frozenset({"base_salary_vnd", "allowance_vnd"})
 _KEY_FRAGMENTS = ("salary", "phone")
 
 # Vietnamese phone numbers: 0xxxxxxxxx or +84xxxxxxxxx, optional single spaces/dots/dashes between digits.
-_PHONE_RE = re.compile(r"(?<![\w+])(?:\+84|0)(?:[ .-]?\d){8,10}(?!\d)")
+# Not preceded/followed by word chars or hyphens, so UUID/hex groups (e.g. "-0412345678ab") never match.
+_PHONE_RE = re.compile(r"(?<![\w+-])(?:\+84|0)(?:[ .-]?\d){8,10}(?![\w-])")
 
 JsonValue = dict[str, "JsonValue"] | list["JsonValue"] | str | int | float | bool | None
 
