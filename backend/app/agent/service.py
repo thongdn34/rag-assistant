@@ -11,8 +11,10 @@ in-flight run tasks. A run executes in a background asyncio task:
 - resume: `POST /chat/runs/{id}/approval` audits the decision (`approval`), emits `approval.resolved`
   and continues the graph with `Command(resume={approve, comment})` in a new task.
 - end: the run row gets status, tool steps, tokens, `cost_usd`, `latency_ms` (processing time, without
-  the time spent waiting for approval), then `run.completed` (and the `after_run` learning hook in the
-  background) or `run.failed`.
+  the time spent waiting for approval, measured before reflection). A completed run then awaits the
+  `after_run` learning hook (reflection, bounded by `REFLECTION_TIMEOUT_S`; failures and timeouts are
+  logged and never fail the run), emits `learning.proposed` when a skill draft was created, and finally
+  `run.completed`. Other endings emit `run.failed`.
 
 On api startup `recover_orphans()` fails runs left `running` by a previous process.
 """
@@ -47,6 +49,7 @@ RUN_INTERRUPTED = "Lượt chạy bị gián đoạn do máy chủ khởi độn
 NOT_AWAITING = "Lượt chạy này không ở trạng thái chờ phê duyệt."
 CONVERSATION_BUSY = "Cuộc trò chuyện đang có một yêu cầu chưa hoàn tất."
 ACTIVE_STATUSES = ("running", "awaiting_approval")
+REFLECTION_TIMEOUT_S = 20.0
 
 
 def conversation_title(message: str) -> str:
@@ -206,7 +209,7 @@ class AgentService:
             await asyncio.gather(*list(self._background), return_exceptions=True)
 
     def schedule(self, coro: Coroutine[Any, Any, None], name: str) -> None:
-        """Run a learning hook (or other fire-and-forget work) in the background; failures are logged."""
+        """Run fire-and-forget work in the background; failures are logged."""
 
         async def _guarded() -> None:
             try:
@@ -308,8 +311,27 @@ class AgentService:
         )
         log.info("run_awaiting_approval", run_id=str(run_id), tool=tool)
 
+    async def _reflect(self, run_id: uuid.UUID) -> learning.DraftedSkill | None:
+        """The `after_run` learning hook, bounded by a timeout; errors are logged, never raised."""
+        try:
+            return await asyncio.wait_for(
+                learning.after_run(self.session_factory, run_id), timeout=REFLECTION_TIMEOUT_S
+            )
+        except TimeoutError:
+            log.warning("reflection_timeout", run_id=str(run_id), timeout_s=REFLECTION_TIMEOUT_S)
+        except Exception:
+            log.exception("reflection_failed", run_id=str(run_id))
+        return None
+
     async def _finish_completed(self, run_id: uuid.UUID, elapsed_ms: int, values: dict[str, Any]) -> None:
         run = await self._update_run(run_id, "completed", elapsed_ms, values)
+        drafted = await self._reflect(run_id)
+        if drafted is not None:
+            await self.events.emit(
+                run_id,
+                "learning.proposed",
+                {"kind": "skill", "id": str(drafted.id), "name": drafted.name, "version": drafted.version},
+            )
         await self.events.emit(
             run_id,
             "run.completed",
@@ -322,7 +344,6 @@ class AgentService:
             },
         )
         log.info("run_completed", run_id=str(run_id), steps=run.steps, latency_ms=run.latency_ms)
-        self.schedule(learning.after_run(run_id), name=f"after-run-{run_id}")
 
     async def _finish_failed(
         self, run_id: uuid.UUID, error: str, status: str, elapsed_ms: int, values: dict[str, Any]

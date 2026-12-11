@@ -183,3 +183,7 @@ async def user_context(session: AsyncSession, username: str) -> UserContext:
     ctx = await load_user_context(session, user_id)
     assert ctx is not None
     return ctx
+
+
+# Agent fixtures (`users`, `chat_docs`, `checkpointer`, `make_service`, `api`) live in agent_harness.py.
+from tests.db.agent_harness import api, chat_docs, checkpointer, make_service, users  # noqa: E402, F401

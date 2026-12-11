@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     embedder_url: str = "http://localhost:8200"
     embedding_dim: int = 1024
 
+    # Learning loop: minimum cosine similarity between the question and an approved skill/experience
+    # for it to be injected into the prompt (0.55 suits bge-m3; hash embeddings need a lower value).
+    skill_min_similarity: float = 0.55
+
     # Services and storage
     mcp_base_url: str = "http://localhost:8100"
     data_dir: Path = Path("./data")

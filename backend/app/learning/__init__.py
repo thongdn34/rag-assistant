@@ -1,64 +1,28 @@
-"""Learning loop hooks used by the agent and the chat API (SPEC §8). Task 7 implements them.
+"""Learning loop (SPEC §8): skill/experience retrieval, reflection after runs, feedback → experiences.
+
+Hooks used by the agent and the chat API (called through this module's attributes, so tests can
+monkeypatch them):
 
 - `retrieve_context(session, ctx, query)`: approved skills / experiences relevant to the question,
-  rendered by the agent as `<skills>` / `<experiences>` blocks in the system prompt.
-- `after_run(run_id)`: scheduled as a background task after `run.completed` (reflection → draft skill).
-- `on_feedback(feedback_id)`: scheduled after `POST /runs/{id}/feedback` (👎 + comment → experience).
+  rendered by the agent as `<skills>` / `<experiences>` blocks (`retrieval.py`).
+- `after_run(session_factory, run_id)`: awaited by the agent service after `message.final` (bounded by
+  a timeout): skill success bookkeeping, then reflection → `DraftedSkill | None` (`reflection.py`).
+- `on_feedback(session_factory, feedback_id, previous_rating=…, previous_comment=…)`: awaited by
+  `POST /runs/{id}/feedback`: success counter correction, 👎 + comment → experience draft id
+  (`feedback.py`).
 
-The agent calls these through the module attribute (`learning.retrieve_context(...)`), so tests can
-monkeypatch them.
+Admin review actions live in `review.py`.
 """
 
-import uuid
-from dataclasses import dataclass, field
-
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.policy import UserContext
-
-
-@dataclass(frozen=True, slots=True)
-class RetrievedSkill:
-    id: uuid.UUID
-    name: str
-    description: str
-    when_to_use: str
-    steps_md: str
-    tools: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class RetrievedExperience:
-    id: uuid.UUID
-    trigger: str
-    lesson: str
-    polarity: str
-    """`do` or `avoid`."""
-
-
-@dataclass(frozen=True, slots=True)
-class RetrievedContext:
-    skills: list[RetrievedSkill] = field(default_factory=lambda: [])
-    experiences: list[RetrievedExperience] = field(default_factory=lambda: [])
-
-
-async def retrieve_context(session: AsyncSession, ctx: UserContext, query: str) -> RetrievedContext:
-    """Top approved skills and experiences for `query` (task 7). Empty for now."""
-    del session, ctx, query
-    return RetrievedContext()
-
-
-async def after_run(run_id: uuid.UUID) -> None:
-    """Reflection after a completed run (task 7). No-op for now."""
-    del run_id
-
-
-async def on_feedback(feedback_id: uuid.UUID) -> None:
-    """Feedback hook (task 7: 👎 + comment drafts an experience). No-op for now."""
-    del feedback_id
-
+from app.learning.feedback import ExperienceDraft, on_feedback
+from app.learning.reflection import ReflectionResult, after_run
+from app.learning.retrieval import retrieve_context
+from app.learning.types import DraftedSkill, RetrievedContext, RetrievedExperience, RetrievedSkill
 
 __all__ = [
+    "DraftedSkill",
+    "ExperienceDraft",
+    "ReflectionResult",
     "RetrievedContext",
     "RetrievedExperience",
     "RetrievedSkill",

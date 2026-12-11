@@ -1,5 +1,6 @@
 """Chat API (SPEC §7): runs, SSE events, approvals, feedback, conversations."""
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -10,21 +11,25 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sse_starlette import EventSourceResponse, ServerSentEvent
 
 from app import learning
 from app.agent.events import TERMINAL_EVENTS
 from app.agent.service import AgentService
-from app.api.deps import CurrentUser, DbSession
+from app.api.deps import CurrentUser, DbSession, SessionFactory
 from app.core.errors import Conflict, NotFound
+from app.core.logging import get_logger
 from app.models import Conversation, Feedback, Message, Run
 
 router = APIRouter(tags=["chat"])
+log = get_logger(__name__)
 
 SSE_PING_SECONDS = 15
 SSE_WAIT_SECONDS = 10.0
 MAX_MESSAGE_CHARS = 4000
 TERMINAL_STATUSES = ("completed", "failed", "denied")
+FEEDBACK_LEARNING_TIMEOUT_S = 20.0
 
 
 def get_agent_service(request: Request) -> AgentService:
@@ -149,11 +154,40 @@ class FeedbackOut(BaseModel):
     run_id: uuid.UUID
     rating: Literal["up", "down"]
     comment: str | None
+    experience_id: uuid.UUID | None = None
+    """Set when a 👎 with a comment drafted an experience (admin review)."""
+
+
+async def _learn_from_feedback(
+    session_factory: async_sessionmaker[AsyncSession],
+    feedback_id: uuid.UUID,
+    previous: tuple[str, str | None] | None,
+) -> uuid.UUID | None:
+    """The `on_feedback` learning hook, bounded by a timeout; failures never fail the request."""
+    try:
+        return await asyncio.wait_for(
+            learning.on_feedback(
+                session_factory,
+                feedback_id,
+                previous_rating=previous[0] if previous else None,
+                previous_comment=previous[1] if previous else None,
+            ),
+            timeout=FEEDBACK_LEARNING_TIMEOUT_S,
+        )
+    except TimeoutError:
+        log.warning("feedback_learning_timeout", feedback_id=str(feedback_id))
+    except Exception:
+        log.exception("feedback_learning_failed", feedback_id=str(feedback_id))
+    return None
 
 
 @router.post("/runs/{run_id}/feedback")
 async def give_feedback(
-    run_id: uuid.UUID, body: FeedbackIn, ctx: CurrentUser, session: DbSession, agent: Agent
+    run_id: uuid.UUID,
+    body: FeedbackIn,
+    ctx: CurrentUser,
+    session: DbSession,
+    session_factory: SessionFactory,
 ) -> FeedbackOut:
     run = await session.get(Run, run_id)
     if run is None or run.user_id != ctx.user_id:
@@ -161,6 +195,14 @@ async def give_feedback(
     if run.status not in TERMINAL_STATUSES:
         raise HTTPException(status.HTTP_409_CONFLICT, "Lượt chạy chưa kết thúc.")
     comment = (body.comment or "").strip() or None
+    found = (
+        await session.execute(
+            select(Feedback.rating, Feedback.comment).where(
+                Feedback.run_id == run_id, Feedback.user_id == ctx.user_id
+            )
+        )
+    ).one_or_none()
+    previous = (found[0], found[1]) if found is not None else None
     stmt = (
         insert(Feedback)
         .values(run_id=run_id, user_id=ctx.user_id, rating=body.rating, comment=comment)
@@ -172,8 +214,11 @@ async def give_feedback(
     )
     feedback_id = (await session.execute(stmt)).scalar_one()
     await session.commit()
-    agent.schedule(learning.on_feedback(feedback_id), name=f"feedback-{feedback_id}")
-    return FeedbackOut(id=feedback_id, run_id=run_id, rating=body.rating, comment=comment)
+    await session.close()  # the learning hook may call the model: do not hold this connection
+    experience_id = await _learn_from_feedback(session_factory, feedback_id, previous)
+    return FeedbackOut(
+        id=feedback_id, run_id=run_id, rating=body.rating, comment=comment, experience_id=experience_id
+    )
 
 
 # --- conversations -------------------------------------------------------------------------------
