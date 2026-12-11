@@ -1,0 +1,41 @@
+{
+  "record_no": "002/BBNT-MHC-A",
+  "project_code": "MHC-A",
+  "project_name": "Chung cư Minh Họa Riverside",
+  "work_item": "Cốt thép dầm sàn tầng 5",
+  "location": "Sàn tầng 5, trục B-C / 3-5",
+  "inspection_date": "2026-11-05",
+  "participants": [
+    {
+      "name": "Trần Minh Khoa",
+      "organization": "Công ty TNHH Tư vấn Giám sát Minh Họa",
+      "role": "Kỹ sư giám sát trưởng"
+    },
+    {
+      "name": "Lê Quốc Huy",
+      "organization": "Công ty CP Xây dựng Minh Họa (MHC)",
+      "role": "Chỉ huy trưởng công trường"
+    },
+    {
+      "name": "Phạm Thu Hà",
+      "organization": "Công ty CP Xây dựng Minh Họa (MHC)",
+      "role": "Kỹ sư phụ trách kỹ thuật"
+    },
+    {
+      "name": "Đỗ Hoàng Nam",
+      "organization": "Công ty TNHH Đầu tư Minh Họa Riverside",
+      "role": "Đại diện Ban quản lý dự án"
+    }
+  ],
+  "standards": [
+    "TCVN 4453:1995",
+    "TCVN 5574:2018",
+    "MHC-A-BPTC-CT-02"
+  ],
+  "result": "dat_co_dieu_kien",
+  "defects": [
+    "Lớp bê tông bảo vệ sàn tại ô B-3 chỉ đạt 15 mm, nhỏ hơn yêu cầu 20 mm.",
+    "Thiếu con kê tại ô sàn trục C-4 / C-5."
+  ],
+  "next_steps": "Nhà thầu bổ sung con kê và chỉnh lớp bảo vệ trước khi đổ bê tông; tư vấn giám sát kiểm tra lại trước 17 giờ ngày 06/11/2026."
+}

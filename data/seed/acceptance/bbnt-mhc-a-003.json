@@ -1,0 +1,31 @@
+{
+  "record_no": "003/BBNT-MHC-A",
+  "project_code": "MHC-A",
+  "project_name": "Chung cư Minh Họa Riverside",
+  "work_item": "Cốp pha cột tầng 6",
+  "location": "Cột tầng 6, trục D-2 đến D-6",
+  "inspection_date": "2026-11-19",
+  "participants": [
+    {
+      "name": "Trần Minh Khoa",
+      "organization": "Công ty TNHH Tư vấn Giám sát Minh Họa",
+      "role": "Kỹ sư giám sát trưởng"
+    },
+    {
+      "name": "Phạm Thu Hà",
+      "organization": "Công ty CP Xây dựng Minh Họa (MHC)",
+      "role": "Kỹ sư phụ trách kỹ thuật"
+    }
+  ],
+  "standards": [
+    "TCVN 4453:1995",
+    "MHC-A-BPTC-CT-02"
+  ],
+  "result": "khong_dat",
+  "defects": [
+    "Cốp pha cột D-3 lệch tim 18 mm, vượt dung sai cho phép.",
+    "Mối nối cốp pha cột D-5 bị hở, có nguy cơ mất nước xi măng.",
+    "Chưa có biên bản nghiệm thu cốt thép cột trước khi đóng cốp pha."
+  ],
+  "next_steps": "Tháo dỡ, căn chỉnh lại cốp pha cột D-3, D-5 và mời nghiệm thu lại."
+}

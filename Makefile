@@ -23,6 +23,15 @@ seed:
 eval:
 	$(COMPOSE) exec api python scripts/run_evals.py
 
+# Regenerate the synthetic seed documents in data/seed (scripts and app are mounted, so no image rebuild needed).
+.PHONY: gen-docs
+gen-docs:
+	mkdir -p data/seed
+	$(COMPOSE) run --rm --no-deps -T --user "$$(id -u):$$(id -g)" \
+		-v "$(CURDIR)/data/seed:/out" -v "$(CURDIR)/backend/scripts:/app/scripts:ro" \
+		-v "$(CURDIR)/backend/app:/app/app:ro" \
+		api python -m scripts.generate_docs --out /out
+
 ## Local quality gates (backend via uv on the host, offline providers)
 test: test-backend test-web
 

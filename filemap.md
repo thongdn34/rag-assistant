@@ -18,7 +18,10 @@
 - `backend/app/models/base.py` — SQLAlchemy `Base` (naming convention); models added in task 2
 - `backend/app/{policy,audit,llm,embeddings,ingestion,search,extraction,mcp_servers,agent,learning}/` — empty modules (SPEC §4)
 - `backend/alembic/` + `backend/alembic.ini` — async env.py using settings and `Base.metadata`; `versions/` empty
-- `backend/scripts/` — `seed.py`, `generate_docs.py`, `run_evals.py` placeholders
+- `backend/scripts/` — `seed.py`, `run_evals.py` placeholders
+- `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
+- `backend/app/extraction/schema.py` — `AcceptanceRecord` / `Participant` Pydantic models (ground truth + extraction output)
+- `backend/tests/test_generate_docs.py` — manifest, ground truth, text-layer and determinism checks for `data/seed`
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
 - `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
@@ -28,5 +31,8 @@
 - `web/vitest.config.mts` / `web/vitest.setup.ts` — Vitest + Testing Library (jsdom)
 - `web/Dockerfile` — standalone output image; `NEXT_PUBLIC_API_URL` build arg
 - `web/AGENTS.md` — Next.js-generated agent notes (read `web/node_modules/next/dist/docs/`)
-- `data/seed/` — synthetic documents + manifest (task 3)
+- `data/seed/` — generated synthetic (fictional) documents; do not edit by hand
+- `data/seed/manifest.yaml` — `documents` to ingest (file, title, project_code, doc_type, acl_group) and `acceptance` scans with ground truth
+- `data/seed/originals/` — text-layer sources of the scanned PDFs (not ingested; for comparison)
+- `data/seed/acceptance/` — scanned acceptance records `bbnt-mhc-a-00N-scan.pdf` + ground truth `bbnt-mhc-a-00N.json`
 - `evals/` — golden set + report (task 10)

@@ -1,0 +1,33 @@
+{
+  "record_no": "001/BBNT-MHC-A",
+  "project_code": "MHC-A",
+  "project_name": "Chung cư Minh Họa Riverside",
+  "work_item": "Bê tông móng",
+  "location": "Móng M3, trục C-4",
+  "inspection_date": "2026-10-14",
+  "participants": [
+    {
+      "name": "Trần Minh Khoa",
+      "organization": "Công ty TNHH Tư vấn Giám sát Minh Họa",
+      "role": "Kỹ sư giám sát trưởng"
+    },
+    {
+      "name": "Lê Quốc Huy",
+      "organization": "Công ty CP Xây dựng Minh Họa (MHC)",
+      "role": "Chỉ huy trưởng công trường"
+    },
+    {
+      "name": "Phạm Thu Hà",
+      "organization": "Công ty CP Xây dựng Minh Họa (MHC)",
+      "role": "Kỹ sư phụ trách kỹ thuật"
+    }
+  ],
+  "standards": [
+    "TCVN 4453:1995",
+    "TCVN 5574:2018",
+    "MHC-A-CDKT-BT-01"
+  ],
+  "result": "dat",
+  "defects": [],
+  "next_steps": "Cho phép triển khai công việc tiếp theo: lấp đất hố móng M3."
+}
