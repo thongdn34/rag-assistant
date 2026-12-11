@@ -1,4 +1,4 @@
-"""Chat tables: conversations, messages, agent runs and their steps."""
+"""Chat tables: conversations, messages, agent runs, their steps and their SSE events."""
 
 import uuid
 from typing import Any
@@ -11,6 +11,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
     text,
@@ -104,3 +105,18 @@ class RunStep(Base):
         UniqueConstraint("run_id", "ord", name="uq_run_steps_run_id_ord"),
         CheckConstraint(in_check("kind", RUN_STEP_KINDS), name="kind"),
     )
+
+
+class RunEvent(Base):
+    """Every SSE event of a run, in order (`seq` starts at 1 per run), so reconnecting clients can replay
+    the events after their `Last-Event-ID`."""
+
+    __tablename__ = "run_events"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("runs.id", ondelete="CASCADE"))
+    seq: Mapped[int] = mapped_column(Integer)
+    type: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[CreatedAt]
+
+    __table_args__ = (PrimaryKeyConstraint("run_id", "seq", name="pk_run_events"),)

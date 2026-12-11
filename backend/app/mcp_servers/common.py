@@ -7,7 +7,10 @@ Every tool body runs through `ToolRunner.run(...)`:
    The request object travels with each JSON-RPC message into the session manager's task group, so no
    contextvars are involved.
 2. **Policy**: `check_tool(ctx, "server.tool")`; write tools (`requires_approval`) additionally need the
-   token's `approved_tool` claim to equal the tool name (minted by the agent after the user approved).
+   token's `approved_tool` claim to equal the tool name and its `approved_args_sha256` claim to equal
+   `args_sha256` of the raw JSON arguments of this call (minted by the agent after the user approved
+   exactly these arguments). `ToolServer.call_tool` keeps the raw arguments in a context variable for
+   the duration of the call (the tool function only sees the validated, converted values).
 3. **Run** the handler with a DB session. Per-record checks inside handlers raise `AccessDenied`;
    validation problems raise `InvalidInput` / `NotFound` / `Conflict`.
 4. **Audit** (`source="mcp"`): `tool_call` (success or failed call) or `tool_denied`, redacted args,
@@ -20,9 +23,11 @@ Results: success → `CallToolResult(content=[TextContent(text)], structuredCont
 Tools declare no `outputSchema` (so error results need no structured payload to pass validation).
 """
 
+import hmac
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Literal
@@ -31,7 +36,7 @@ from urllib.parse import urlsplit
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.session import ServerSession
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ContentBlock, TextContent
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
@@ -39,7 +44,7 @@ from starlette.requests import Request
 from app.audit import record
 from app.core.errors import AccessDenied, Conflict, DomainError, InvalidInput, NotFound
 from app.core.logging import get_logger
-from app.core.security import ServiceIdentity, TokenError, decode_service_token
+from app.core.security import ServiceIdentity, TokenError, args_sha256, decode_service_token
 from app.core.settings import get_settings
 from app.models import Run
 from app.policy import UserContext, check_tool, get_tool
@@ -54,6 +59,9 @@ UNAUTHENTICATED = "Không xác thực được yêu cầu tới máy chủ công
 APPROVAL_REQUIRED = (
     "Thao tác “{label}” cần người dùng phê duyệt trước khi thực hiện. Hãy đề xuất thao tác này; "
     "hệ thống sẽ hỏi người dùng."
+)
+APPROVAL_ARGS_MISMATCH = (
+    "Tham số của thao tác “{label}” khác với nội dung người dùng đã phê duyệt, nên thao tác bị từ chối."
 )
 INTERNAL_ERROR = "Đã xảy ra lỗi khi thực hiện công cụ. Vui lòng thử lại sau."
 WRITE_NOTE = "Requires user approval: propose it, the system will ask the user before it runs."
@@ -89,8 +97,44 @@ def transport_security() -> TransportSecuritySettings:
     )
 
 
+_RAW_ARGUMENTS: ContextVar[dict[str, Any] | None] = ContextVar("mcp_raw_arguments", default=None)
+
+
+class ToolServer(FastMCP[Any]):
+    """FastMCP that exposes the raw JSON arguments of the current tool call to `ToolRunner`.
+
+    The tool function runs inside `call_tool` (same task), so the context variable is visible to it and
+    reset afterwards. Used to check that an approved write runs with exactly the approved arguments.
+    """
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        token = _RAW_ARGUMENTS.set(dict(arguments))
+        try:
+            return await super().call_tool(name, arguments)
+        finally:
+            _RAW_ARGUMENTS.reset(token)
+
+
+def raw_arguments() -> dict[str, Any] | None:
+    """Raw JSON arguments of the tool call being executed (None outside `ToolServer.call_tool`)."""
+    return _RAW_ARGUMENTS.get()
+
+
+def approval_matches(identity: ServiceIdentity, arguments: dict[str, Any] | None) -> bool:
+    """True when the token's `approved_args_sha256` equals the digest of the received arguments."""
+    if identity.approved_args_sha256 is None or arguments is None:
+        return False
+    try:
+        digest = args_sha256(arguments)
+    except TypeError:
+        return False
+    return hmac.compare_digest(digest, identity.approved_args_sha256)
+
+
 def new_server(name: str, instructions: str) -> FastMCP:
-    return FastMCP(
+    return ToolServer(
         name,
         instructions=instructions,
         stateless_http=True,
@@ -224,6 +268,11 @@ class ToolRunner:
                 detail = "approval required" + (
                     f" (token approves {identity.approved_tool})" if identity.approved_tool else ""
                 )
+                await self._audit(session, identity, "tool_denied", tool, args, detail=detail)
+                return error_result("denied", reason)
+            if spec.requires_approval and not approval_matches(identity, raw_arguments()):
+                reason = APPROVAL_ARGS_MISMATCH.format(label=spec.label_vi)
+                detail = f"approval_id={identity.approval_id}; arguments differ from the approved ones"
                 await self._audit(session, identity, "tool_denied", tool, args, detail=detail)
                 return error_result("denied", reason)
 

@@ -2,7 +2,7 @@
 
 from app.models.audit import AUDIT_EVENTS, AUDIT_SOURCES, AuditLog
 from app.models.base import Base
-from app.models.chat import Conversation, Message, Run, RunStep
+from app.models.chat import Conversation, Message, Run, RunEvent, RunStep
 from app.models.documents import ACL_GROUPS, Chunk, Document, DocumentPage
 from app.models.learning import Experience, Feedback, Skill
 from app.models.org import ROLES, Department, Employee, LeaveBalance, LeaveRequest, Salary, User
@@ -31,6 +31,7 @@ __all__ = [
     "Project",
     "Rfi",
     "Run",
+    "RunEvent",
     "RunStep",
     "Salary",
     "Skill",

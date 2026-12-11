@@ -11,6 +11,7 @@ from app.core.security import (
     SERVICE_AUDIENCE,
     USER_AUDIENCE,
     TokenError,
+    args_sha256,
     create_service_token,
     create_user_token,
     decode_service_token,
@@ -132,12 +133,29 @@ def test_service_token_without_approval_has_no_claim() -> None:
 def test_service_token_carries_approval_claim() -> None:
     settings = _settings()
     approval_id = uuid.uuid4()
+    digest = args_sha256({"project_code": "MHC-A", "title": "x"})
     token = create_service_token(
-        ENGINEER, uuid.uuid4(), settings, approved_tool="project.create_rfi", approval_id=approval_id
+        ENGINEER,
+        uuid.uuid4(),
+        settings,
+        approved_tool="project.create_rfi",
+        approval_id=approval_id,
+        approved_args_sha256=digest,
     )
     identity = decode_service_token(token, settings)
     assert identity.approved_tool == "project.create_rfi"
     assert identity.approval_id == approval_id
+    assert identity.approved_args_sha256 == digest
+
+
+def test_args_sha256_is_canonical() -> None:
+    a = args_sha256({"title": "Sai lệch cao độ", "project_code": "MHC-A", "n": 1})
+    b = args_sha256({"project_code": "MHC-A", "n": 1, "title": "Sai lệch cao độ"})
+    assert a == b and len(a) == 64
+    assert a != args_sha256({"project_code": "MHC-A", "n": 2, "title": "Sai lệch cao độ"})
+    assert args_sha256({}) != args_sha256({"x": None})
+    with pytest.raises(TypeError):
+        args_sha256({"when": datetime.now(UTC)})
 
 
 def test_service_token_approval_claim_must_be_complete() -> None:
@@ -146,6 +164,14 @@ def test_service_token_approval_claim_must_be_complete() -> None:
         create_service_token(ENGINEER, uuid.uuid4(), settings, approved_tool="project.create_rfi")
     with pytest.raises(ValueError):
         create_service_token(ENGINEER, uuid.uuid4(), settings, approval_id=uuid.uuid4())
+    with pytest.raises(ValueError):  # approval without the argument binding
+        create_service_token(
+            ENGINEER,
+            uuid.uuid4(),
+            settings,
+            approved_tool="project.create_rfi",
+            approval_id=uuid.uuid4(),
+        )
     # A hand-made token with half an approval claim is rejected.
     now = datetime.now(UTC)
     forged = jwt.encode(

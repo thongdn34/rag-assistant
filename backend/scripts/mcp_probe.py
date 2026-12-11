@@ -5,7 +5,8 @@ Mints a service token for the user itself (needs the same `JWT_SECRET` and DB as
     cd backend && uv run --env-file ../.env python -m scripts.mcp_probe \\
         --user an.nguyen --tool docs.search --args '{"query": "tiêu chuẩn nghiệm thu bê tông móng"}'
 
-`--approve` adds an approval claim for the tool (write tools are rejected without it). Prints whether the
+`--approve` adds an approval claim for the tool bound to exactly these arguments (write tools are rejected
+without it). Prints whether the
 result is an error, the text content the model would read, and the structured content.
 """
 
@@ -23,7 +24,7 @@ from sqlalchemy import select
 
 from app.api.deps import load_user_context
 from app.core.db import dispose_engine, get_sessionmaker
-from app.core.security import create_service_token
+from app.core.security import args_sha256, create_service_token
 from app.core.settings import get_settings
 from app.mcp_servers import mcp_endpoint_path, mcp_tool_name
 from app.models import User
@@ -48,7 +49,11 @@ async def probe(username: str, tool: str, args: dict[str, Any], base_url: str, a
     if tool not in TOOLS:
         raise SystemExit(f"unknown tool {tool!r}; one of: {', '.join(TOOLS)}")
     ctx = await _context(username)
-    approval: dict[str, Any] = {"approved_tool": tool, "approval_id": uuid.uuid4()} if approve else {}
+    approval: dict[str, Any] = (
+        {"approved_tool": tool, "approval_id": uuid.uuid4(), "approved_args_sha256": args_sha256(args)}
+        if approve
+        else {}
+    )
     token = create_service_token(ctx, uuid.uuid4(), **approval)
     server = TOOLS[tool].server
     url = base_url.rstrip("/") + mcp_endpoint_path(server)

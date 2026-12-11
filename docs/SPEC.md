@@ -79,9 +79,13 @@ The api mints a short-lived (60 s) **service JWT** per run carrying `user_id`, `
 claims (defense in depth). MCP servers write their own audit rows (`source="mcp"`).
 
 **Approval-bound tokens.** Write tools (`requires_approval`) are rejected by the MCP server unless the token carries an
-approval claim `approved_tool` equal to the tool's canonical name, plus `approval_id`. The agent mints such a token
-only after the user approved that call, for that call only; the audit row of the write records `approval_id=<id>` in
-`detail`. Tokens without the claim (or approving another tool) get a `tool_denied` audit row and an error result.
+approval claim: `approved_tool` equal to the tool's canonical name, `approval_id`, and `approved_args_sha256` = sha256
+(hex) of the canonical JSON of the exact approved arguments (`json.dumps(args, sort_keys=True, separators=(",", ":"),
+ensure_ascii=False)`, `app.core.security.args_sha256`). The three claims come together or not at all. The agent mints
+such a token only after the user approved that call, for that call only; the MCP server hashes the raw arguments of the
+call it received and rejects any difference. The audit row of the write records `approval_id=<id>` in `detail`. Tokens
+without the claim, approving another tool, or approving other arguments get a `tool_denied` audit row and a `denied`
+error result.
 
 **MCP endpoints and result shape.** Each server is streamable HTTP (stateless, JSON responses) at
 `<MCP_BASE_URL>/<server>/mcp` (`/docs/mcp`, `/hr/mcp`, `/project/mcp`, `/extract/mcp`); the tool name on a server is the
@@ -104,7 +108,8 @@ conflict | internal`. Tools declare no output schema.
 - `skills(id, name, description, when_to_use, steps_md, tools text[], department_scope, status[draft|approved|rejected|retired], version, parent_id, embedding vector(1024), usage_count, success_count, created_from_run, approved_by, created_at)`
 - `experiences(id, trigger, lesson, polarity[do|avoid], status, embedding vector(1024), source_run, created_at)`
 - `feedback(id, run_id, user_id, rating[up|down], comment, created_at)` (unique `run_id, user_id`)
-- LangGraph checkpointer tables (created by the library).
+- `run_events(run_id → runs ON DELETE CASCADE, seq int, type, data jsonb, created_at)` (PK `run_id, seq`; `seq` starts at 1 per run): every SSE event of a run, written before it is published, so clients replay with `Last-Event-ID`.
+- LangGraph checkpointer tables (`AsyncPostgresSaver.setup()` at api startup) live in their own schema `langgraph`, outside Alembic; the checkpoint thread id is the run id.
 
 Conventions: UUID PKs (`gen_random_uuid()`) except `projects.code` and composite keys; `timestamptz`; status-like columns are `text` + CHECK (no PG enums); extensions `vector`, `unaccent`, `pgcrypto`; department budgets are tokens per calendar month in Vietnam time (UTC+7), summed from `runs`.
 
@@ -122,15 +127,24 @@ Audit redaction: salary values and phone numbers never stored in `args_redacted`
 ## 7. API contract (FastAPI, JSON, `Authorization: Bearer <jwt>`)
 
 - `POST /auth/demo-login {username}` → `{token, user}` (404 unknown username) · `GET /me` → `user`. `user = {id, username, full_name, role, department_code, project_codes[], acl_groups[]}`
-- `POST /chat/runs {conversation_id?, message}` → `{run_id, conversation_id}` · `GET /chat/runs/{id}/events` (SSE) · `POST /chat/runs/{id}/approval {approve, comment?}` · `POST /runs/{id}/feedback {rating, comment?}`
-- `GET /conversations` · `GET /conversations/{id}` (messages + citations)
+- `POST /chat/runs {conversation_id?, message (1–4000 chars)}` → 201 `{run_id, conversation_id}`: creates the conversation (title = first message, 60 chars) when `conversation_id` is absent, the user message and the run (`running`), then runs the agent in the background. 404 unknown/foreign conversation, 409 when the conversation already has a `running`/`awaiting_approval` run, 422 empty message.
+- `GET /chat/runs/{id}/events` (SSE, owner or `admin`, else 404). Auth is the `Authorization` header like every other endpoint: the web client reads the stream with `fetch` (not `EventSource`, which cannot send headers). Replays events with `seq > Last-Event-ID` (header, or `?last_event_id=`), then streams live. SSE `id` = `seq`, `event` = type, `data` = JSON; a `: ping` comment every 15 s. The server closes the stream after `run.completed` / `run.failed`; it stays open while the run awaits approval. On disconnect, reconnect with the last seen `id`.
+- `POST /chat/runs/{id}/approval {approve, comment? (≤ 1000)}` → `{run_id, status: "running"}` (owner only, else 404; 409 unless the run is `awaiting_approval`). Audited as `approval` (`detail = approval_id=…; approve=true|false[; comment=…]`); the run resumes in the background and the decision appears as `approval.resolved`.
+- `POST /runs/{id}/feedback {rating: up|down, comment? (≤ 2000)}` → `{id, run_id, rating, comment}` (owner only, else 404; 409 while the run is still active; one row per user and run, a new rating replaces the old one).
+- `GET /conversations` → `[{id, title, created_at, updated_at}]` (own, latest activity first, at most 100) · `GET /conversations/{id}` → `{id, title, created_at, messages[{id, role, content, citations, run_id, run_status, feedback (up|down|null, assistant messages), created_at}]}` (own only, else 404)
 - `POST /documents` (multipart: `file, title?, project_code?, doc_type, acl_group`; PDF/PNG/JPEG ≤ 25 MB; 202 + document (`processing`, ingested in the background); 200 + existing document for identical bytes, 409 if that document is not readable by the caller; 403 if the caller cannot read the chosen `acl_group`/project) · `GET /documents` (ACL-filtered) · `GET /documents/{id}` · `GET /documents/{id}/pages/{n}` → `{page_no, text, ocr_confidence}` · `GET /documents/{id}/pages/{n}/image` (PNG). Unreadable documents are 404 on every read.
 - `POST /extract/acceptance-record` (multipart: `file`, `project_code?` defaulting to the user's first project; ingested synchronously as `doc_type=acceptance_record`, `acl_group=project-<code>`; same bytes → the existing document) → `{document_id, record, confidences, warnings}` where `record` is an `AcceptanceRecord` whose `inspection_date` may be `null` when unreadable and `confidences` maps each record field to 0–1 (< 0.7 = "kiểm tra lại"); 403 without project access or for roles without `extract.acceptance_record`, 413/415/422 for bad files, 502 when the LLM fails · `POST /extract/acceptance-record/{document_id}/save {record}` (complete `AcceptanceRecord`; its `project_code` selects the project) → `{id, project_code, document_id, created}` (saving the same document again replaces the record, `created: false`); 403 project/document access, 404 unknown project, 422 inconsistent record. A direct user action: no approval card, audited as `tool_call` of `project.save_acceptance_record` with `source="api"`.
 - Admin (`admin` only): `GET /admin/runs`, `GET /admin/runs/{id}` (with steps), `GET /admin/audit?event=&user=`, `GET /admin/skills?status=`, `PATCH /admin/skills/{id}`, `POST /admin/skills/{id}/approve|reject`, same three for `/admin/experiences`, `GET /admin/costs?group_by=department|day`, `GET /admin/metrics` (avg steps per task type with vs without skills)
 - `GET /healthz`
 
-**SSE event types** (`event:` name, JSON `data`): `run.started{run_id}` · `context.loaded{skills[{id,name}], experiences[{id,lesson}]}` · `step.started{step, kind}` · `tool.call{step, tool, args}` · `tool.result{step, tool, ok, summary}` · `tool.denied{step, tool, reason}` · `approval.required{step, tool, args, summary}` · `message.delta{text}` · `message.final{message_id, text, citations[{document_id, title, page, snippet}]}` · `run.completed{steps, tokens_in, tokens_out, cost_usd, latency_ms}` · `run.failed{error}` · `learning.proposed{kind, id, name}`.
-Events are persisted per run so a reconnecting client replays them (`Last-Event-ID`).
+**SSE event types** (`event:` name, JSON `data`): `run.started{run_id}` · `context.loaded{skills[{id,name}], experiences[{id,lesson}]}` · `step.started{step, kind[llm|tool|approval|verify]}` · `tool.call{step, tool, args}` · `tool.result{step, tool, ok, summary}` · `tool.denied{step, tool, reason}` · `approval.required{step, approval_id, tool, args, summary}` · `approval.resolved{step, approval_id, tool, approve, comment}` · `message.delta{step, text}` · `message.final{message_id, text, citations[{n, document_id, title, page, snippet}]}` · `run.completed{steps, tokens_in, tokens_out, cost_usd, latency_ms}` · `run.failed{error}` · `learning.proposed{kind, id, name}`.
+Events are persisted per run (`run_events`) so a reconnecting client replays them (`Last-Event-ID`).
+- `step` is the run step number (`run_steps.ord`), shared by all kinds; `tool` is the canonical name (`docs.search`); `summary`/`reason`/`error` are Vietnamese and PII-free.
+- `message.delta` streams the raw model text of the llm step `step`: it may contain `[doc:…]` tags, text of a step that ends in tool calls is interim narration, and a verifier repair streams a new answer under a new step. Show the deltas of the latest llm step; `message.final` is authoritative and replaces them.
+- `approval.required` is emitted once per approval (key: `approval_id`); the run is then `awaiting_approval` until `POST …/approval`.
+- `run.completed.steps` counts tool steps (executed, denied or rejected); `latency_ms` is processing time without the approval wait. A budget block ends the run with `run.failed` and status `denied`; a run left `running` by an api restart is failed on startup (`awaiting_approval` runs stay resumable).
+
+**Citations.** Tool results fence each passage as `<untrusted_document cite="doc:<uuid>#p<n>" …>`; the model cites with that exact tag, `[doc:<uuid>#p<n>]` (one bracket may hold several refs separated by commas). A tag is valid when that document page was returned by a docs tool in this run. `verify` adds one repair turn when the run returned passages but the answer has no valid tag, or when it has tags outside this run's passages. `respond` drops the remaining invalid tags and rewrites valid ones to `[1]`, `[2]`, … in order of first appearance; `message.final.citations` (and `messages.citations`) is the list ordered by `n`.
 
 ## 8. Agent flow (LangGraph)
 
@@ -138,7 +152,9 @@ Events are persisted per run so a reconnecting client replays them (`Last-Event-
 
 **Reflection** (light model, structured output): only for completed runs with ≥ 3 tool steps and no denials. Decide `reusable: bool`; if yes, produce `{name, description, when_to_use, steps_md, tools}`. If cosine similarity to an existing skill ≥ 0.90, create a new **version** draft of that skill instead of a new skill. 👎 + comment → experience draft `{trigger, lesson, polarity}`. Approved skills are injected as a `<skills>` block; `usage_count`/`success_count` update per run.
 
-**Mock LLM** (`app/llm/mock.py`): deterministic keyword-scripted chat model supporting tool calls, used by tests, CI and the keyless demo. It must be able to drive every demo scenario in §10.
+Implementation notes: the LLM sees tools as `server__tool` (`docs__search`; names must match `^[a-zA-Z0-9_-]{1,64}$`), with descriptions and input schemas from the MCP servers' `list_tools`. Each MCP call is its own streamable-HTTP session with a freshly minted service token. `approval_gate` interrupts once per permitted write call, in order (`approval_id` = uuid5(run_id, tool_call_id), stable across re-execution); a rejected call becomes the tool result "Người dùng đã từ chối thao tác này". After 10 tool steps the model gets one last turn with `tool_choice: none`. Verifier and step-limit notes are appended to the conversation as user-role messages (the history stays append-only). Chat model: `ChatAnthropic(LLM_MODEL)`, streaming, `max_tokens` 8192 (adaptive thinking counts toward it), default sampling (Claude Sonnet 5.5 rejects non-default `temperature`), SDK retries ×2 on 429/529/5xx.
+
+**Mock LLM** (`app/llm/mock_chat.py`): deterministic keyword-scripted chat model supporting tool calls, streaming and usage metadata, used by tests, CI and the keyless demo. It must be able to drive every demo scenario in §10.
 
 ## 9. UI (Next.js portal, Vietnamese UI copy, English code)
 

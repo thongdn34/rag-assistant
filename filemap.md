@@ -9,7 +9,7 @@
 - `backend/` — uv project (Python 3.12), one image for the api and mcp processes
 - `backend/pyproject.toml` / `backend/uv.lock` — pinned deps; ruff, pyright (strict on `app/`), pytest config
 - `backend/Dockerfile` — python:3.12-slim + tesseract (vie, eng) + DejaVu fonts, uv install, non-root
-- `backend/app/main.py` — api FastAPI app factory: CORS, routers (health, auth, documents, extract)
+- `backend/app/main.py` — api FastAPI app factory: CORS, routers (health, auth, documents, extract, chat); lifespan opens the LangGraph checkpointer, builds `AgentService` (`app.state.agent`) and fails orphaned `running` runs
 - `backend/app/mcp_main.py` — mcp Starlette app: `/healthz` + FastMCP servers mounted at `/docs`, `/hr`, `/project`, `/extract` (endpoint `/<server>/mcp`); lifespan runs every session manager; `create_app(session_factory=None)`
 - `backend/app/core/settings.py` — pydantic-settings `Settings`, cached `get_settings()`
 - `backend/app/core/logging.py` — structlog JSON config
@@ -17,7 +17,7 @@
 - `backend/app/api/health.py` — `/healthz` router (`get_db_ping` dependency for tests)
 - `backend/app/api/deps.py` — FastAPI deps: `get_db`, `get_session_factory` (background tasks), `current_user` (401), `require_role(*roles)` (403), `load_user_context`
 - `backend/app/api/auth.py` — `POST /auth/demo-login`, `GET /me` (`UserOut`)
-- `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`, optional approval claim `approved_tool` + `approval_id`)
+- `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`, optional approval claim `approved_tool` + `approval_id` + `approved_args_sha256`); `args_sha256` (canonical JSON digest)
 - `backend/app/core/errors.py` — domain errors (`AccessDenied`, `NotFound`, `InvalidInput`, `Conflict`) mapped to REST statuses / MCP error codes
 - `backend/app/core/fencing.py` — `<untrusted_document cite=… title=…>` fencing (`fence_document`, `UNTRUSTED_NOTICE`, `cite_ref`)
 - `backend/app/models/base.py` — SQLAlchemy `Base` (naming convention)
@@ -26,7 +26,7 @@
 - `backend/app/models/org.py` — departments, users, employees, leave_balances, leave_requests, salaries
 - `backend/app/models/projects.py` — projects, progress_items, rfis, acceptance_records
 - `backend/app/models/documents.py` — documents, document_pages, chunks (HNSW embedding, generated `tsv` + GIN)
-- `backend/app/models/chat.py` — conversations, messages, runs, run_steps
+- `backend/app/models/chat.py` — conversations, messages, runs, run_steps, run_events (persisted SSE events)
 - `backend/app/models/audit.py` — audit_log (no FKs, append-only)
 - `backend/app/models/learning.py` — skills, experiences, feedback (HNSW on embeddings)
 - `backend/app/policy/context.py` — `Role`, `AclGroup`, frozen `UserContext`
@@ -45,15 +45,28 @@
 - `backend/app/api/documents.py` — `POST/GET /documents`, `GET /documents/{id}`, page text + page image (SPEC §7); 404 for unreadable documents; `spool_upload` (shared upload checks)
 - `backend/app/api/extract.py` — `POST /extract/acceptance-record` (sync ingest + extraction) and `…/{document_id}/save` (SPEC §7), audited with `source="api"`
 - `backend/app/llm/structured.py` — `generate_structured(model=main|light, system, user, schema)` → `StructuredResult` (value, tokens, model); Anthropic structured outputs (`messages.parse`) or mock responders registered per schema
-- `backend/app/mcp_servers/common.py` — `ToolRunner` (bearer auth from the request → `check_tool` → approval claim → handler → audit), result/error shapes, name mapping, transport security
+- `backend/app/mcp_servers/common.py` — `ToolServer` (FastMCP capturing raw call arguments), `ToolRunner` (bearer auth from the request → `check_tool` → approval claim bound to the tool and the exact arguments → handler → audit), result/error shapes, name mapping, transport security
 - `backend/app/mcp_servers/{docs,hr,project,extract}.py` — the four FastMCP servers and their LLM-facing tool descriptions
-- `backend/app/{agent,learning}/` — empty modules (SPEC §4)
+- `backend/app/agent/graph.py` — LangGraph `StateGraph` (SPEC §8): `guard` (user, budget) → `load_context` (history, profile, learning hook) → `agent` (streamed LLM turn) ⇄ `approval_gate` (`interrupt()` per write call) → `tools` (policy, MCP call, events, steps, hits) → `verify` (one citation repair) → `respond`; `AgentState`, `AgentDeps`
+- `backend/app/agent/service.py` — `AgentService`: start/resume runs as background tasks (registry), run row accounting (steps, tokens, cost, latency), `approval.required`/`approval.resolved`, orphan recovery, background learning hooks
+- `backend/app/agent/tools.py` — LLM tool names (`docs__search` ↔ `docs.search`), cached MCP catalog, `McpToolClient` (one streamable-HTTP session + bearer token per call; injectable transport)
+- `backend/app/agent/prompts.py` — versioned system prompt, `<skills>`/`<experiences>` blocks, verifier/step-limit notes, fixed Vietnamese tool messages
+- `backend/app/agent/citations.py` — `[doc:<uuid>#p<n>]` check against run hits, rewrite to `[n]` + ordered citation list
+- `backend/app/agent/events.py` — `EventBus`: `run_events` writer (per-run seq) + in-process notifier for live SSE listeners
+- `backend/app/agent/persistence.py` — `StepRecorder` (`run_steps` rows, redacted args/summaries)
+- `backend/app/agent/checkpoint.py` — `open_checkpointer`: `AsyncPostgresSaver` on a psycopg pool in schema `langgraph`
+- `backend/app/learning/__init__.py` — learning hooks (`retrieve_context`, `after_run`, `on_feedback`; no-ops until task 7) and `Retrieved*` dataclasses
+- `backend/app/api/chat.py` — chat API (SPEC §7): `POST /chat/runs`, `GET /chat/runs/{id}/events` (SSE replay + live), `POST /chat/runs/{id}/approval`, `POST /runs/{id}/feedback`, `GET /conversations[/{id}]`
+- `backend/app/llm/chat.py` — `create_chat_model` (`ChatAnthropic` streaming, retries ×2; or the mock), `stream_turn` (text deltas, merged message, usage, `tool_choice: none` final turn)
+- `backend/app/llm/mock_chat.py` — `MockChatModel`: deterministic keyword-scripted chat model (tool calls, streaming, usage) for every demo scenario; test variants (citation repair, tool loop)
 - `backend/alembic/` + `backend/alembic.ini` — async env.py using settings and `app.models` metadata
 - `backend/alembic/versions/0001_initial_schema.py` — extensions (vector, unaccent, pgcrypto), `immutable_unaccent`, all tables + indexes
 - `backend/alembic/versions/0002_documents_sha256.py` — `documents.sha256` (unique)
+- `backend/alembic/versions/0003_run_events.py` — `run_events` (PK `run_id, seq`)
 - `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin; `python -m scripts.seed`
 - `backend/scripts/search_cli.py` — `python -m scripts.search_cli --user an.nguyen --query "…"` (manual hybrid-search check)
 - `backend/scripts/mcp_probe.py` — `python -m scripts.mcp_probe --user an.nguyen --tool docs.search --args '{…}' [--approve]`: mints a service token and calls one tool on the running mcp service
+- `backend/scripts/chat_cli.py` — `python -m scripts.chat_cli --user an.nguyen --message "…" [--approve|--reject]`: logs in, starts a run on the running api and prints its SSE events (end-to-end check)
 - `backend/scripts/run_evals.py` — placeholder (task 10)
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/extraction/schema.py` — `AcceptanceRecord` / `Participant` (ground truth + saved record), `RecordReading` + `FieldConfidences` + `AcceptanceExtraction` (LLM output schema), `AcceptanceRecordDraft` / `ExtractionResult` (API result)
@@ -65,9 +78,10 @@
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
 - `backend/tests/test_policy.py` / `test_redact.py` / `test_security.py` / `test_cost.py` — pure unit tests (role × tool matrix, redaction, JWT, cost)
 - `backend/tests/test_policy_documents.py` / `test_chunking.py` / `test_embeddings.py` / `test_fusion.py` / `test_extract.py` — document policy, chunking + text tidy, hash/bge embeddings, RRF + snippets, extraction/OCR routing (real OCR skipped without `tesseract`)
-- `backend/tests/db/` — `db`-marked integration tests on a throwaway `mhc_test` DB (`TEST_DATABASE_URL`): migrations, seed, auth API, audit, budget, documents (`test_documents_db.py`: ingestion, search ACL, documents API; OCR cases need `tesseract`), MCP tools through a real MCP client (`test_mcp_tools_db.py`), extraction + `/extract` API (`test_extraction_db.py`); `conftest.py` has the shared `data_dir`, `offline_env`, `mcp_app` fixtures
+- `backend/tests/db/` — `db`-marked integration tests on a throwaway `mhc_test` DB (`TEST_DATABASE_URL`): migrations, seed, auth API, audit, budget, documents (`test_documents_db.py`: ingestion, search ACL, documents API; OCR cases need `tesseract`), MCP tools through a real MCP client (`test_mcp_tools_db.py`), extraction + `/extract` API (`test_extraction_db.py`), the agent end to end with the mock model + Postgres checkpointer + chat API (`test_chat_db.py`); `conftest.py` has the shared `data_dir`, `offline_env`, `mcp_app` fixtures
 - `backend/tests/mcp_client.py` — test helper: `running(app)` (lifespan in its own task), `call_tool`/`list_tools` via the streamable-HTTP client over `httpx.ASGITransport`
 - `backend/tests/test_llm_structured.py` / `test_extraction_checks.py` / `test_fencing.py` / `test_mcp_servers.py` — structured LLM (mock + fake Anthropic client), post-checks, fencing, MCP catalog/transport security
+- `backend/tests/test_chat_models.py` / `test_agent_citations.py` / `test_agent_prompts.py` — mock chat scripts + Anthropic chat path over a fake HTTP transport, citation parsing/rewriting, tool-name mapping and prompt rendering
 - `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
 - `web/src/app/` — `layout.tsx` (Inter + vi subset, providers), `providers.tsx` (QueryClient), `page.tsx` placeholder + test

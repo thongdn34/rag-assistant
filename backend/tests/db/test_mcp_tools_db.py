@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.applications import Starlette
 
 from app.core.fencing import UNTRUSTED_NOTICE
-from app.core.security import create_service_token, create_user_token
+from app.core.security import args_sha256, create_service_token, create_user_token
 from app.core.settings import get_settings
 from app.embeddings import HashEmbeddings
 from app.extraction.schema import AcceptanceRecord
@@ -76,6 +76,24 @@ async def acceptance_doc(
 
 def _token(ctx: UserContext, run_id: uuid.UUID | None = None, **approval: Any) -> str:
     return create_service_token(ctx, run_id or uuid.uuid4(), **approval)
+
+
+def _approved(
+    ctx: UserContext,
+    tool: str,
+    args: dict[str, Any],
+    *,
+    run_id: uuid.UUID | None = None,
+    approval_id: uuid.UUID | None = None,
+) -> str:
+    """Service token approving `tool` for exactly `args` (what the agent mints after the user approved)."""
+    return _token(
+        ctx,
+        run_id,
+        approved_tool=tool,
+        approval_id=approval_id or uuid.uuid4(),
+        approved_args_sha256=args_sha256(args),
+    )
 
 
 async def _audit_rows(session: AsyncSession, run_id: uuid.UUID) -> list[AuditLog]:
@@ -275,13 +293,25 @@ async def test_submit_leave_request_requires_approval_claim(
     assert (row.event, row.detail) == ("tool_denied", "approval required")
 
     # Approval for a different tool does not count.
-    wrong = _token(an, approved_tool="project.create_rfi", approval_id=uuid.uuid4())
+    wrong = _approved(an, "project.create_rfi", args)
     assert _error_code(await call_tool(mcp_app, wrong, "hr", "submit_leave_request", args)) == "denied"
+
+    # Approval of other arguments does not count either (the user approved a different request).
+    run_id = uuid.uuid4()
+    approval_id = uuid.uuid4()
+    other = {**args, "to_date": "2026-12-18"}
+    tampered = _approved(an, "hr.submit_leave_request", other, run_id=run_id, approval_id=approval_id)
+    result = await call_tool(mcp_app, tampered, "hr", "submit_leave_request", args)
+    assert _error_code(result) == "denied"
+    assert "khác với nội dung người dùng đã phê duyệt" in text_of(result)
+    [row] = await _audit_rows(session, run_id)
+    assert row.event == "tool_denied"
+    assert row.detail == f"approval_id={approval_id}; arguments differ from the approved ones"
 
     before = await session.scalar(select(func.count()).select_from(LeaveRequest))
     approval_id = uuid.uuid4()
     run_id = uuid.uuid4()
-    token = _token(an, run_id, approved_tool="hr.submit_leave_request", approval_id=approval_id)
+    token = _approved(an, "hr.submit_leave_request", args, run_id=run_id, approval_id=approval_id)
     data = _data(await call_tool(mcp_app, token, "hr", "submit_leave_request", args))
     assert (data["working_days"], data["status"]) == (2, "pending")
     assert await session.scalar(select(func.count()).select_from(LeaveRequest)) == (before or 0) + 1
@@ -292,11 +322,12 @@ async def test_submit_leave_request_requires_approval_claim(
 
     # More working days than the remaining balance → invalid, nothing written.
     too_long = {"from_date": "2026-12-01", "to_date": "2026-12-31", "reason": "Nghỉ dài"}
-    token = _token(an, approved_tool="hr.submit_leave_request", approval_id=uuid.uuid4())
+    token = _approved(an, "hr.submit_leave_request", too_long)
     result = await call_tool(mcp_app, token, "hr", "submit_leave_request", too_long)
     assert _error_code(result) == "invalid"
     assert "Không đủ ngày phép" in text_of(result)
     backwards = {"from_date": "2026-12-15", "to_date": "2026-12-14", "reason": "x"}
+    token = _approved(an, "hr.submit_leave_request", backwards)
     assert _error_code(await call_tool(mcp_app, token, "hr", "submit_leave_request", backwards)) == "invalid"
 
 
@@ -353,7 +384,7 @@ async def test_create_rfi_with_and_without_approval(
     await session.commit()
     last = await session.scalar(select(func.max(Rfi.number)).where(Rfi.project_code == "MHC-A"))
     approval_id = uuid.uuid4()
-    token = _token(an, run.id, approved_tool="project.create_rfi", approval_id=approval_id)
+    token = _approved(an, "project.create_rfi", args, run_id=run.id, approval_id=approval_id)
     data = _data(await call_tool(mcp_app, token, "project", "create_rfi", args))
     assert (data["number"], data["status"], data["project_code"]) == ((last or 0) + 1, "open", "MHC-A")
     rfi = await session.get(Rfi, uuid.UUID(data["id"]))
@@ -367,9 +398,11 @@ async def test_create_rfi_with_and_without_approval(
     )
 
     # Approved, but for another project's data → denied by the per-record check, nothing written.
-    token = _token(an, approved_tool="project.create_rfi", approval_id=uuid.uuid4())
-    other = await call_tool(mcp_app, token, "project", "create_rfi", {**args, "project_code": "MHC-B"})
+    other_args = {**args, "project_code": "MHC-B"}
+    token = _approved(an, "project.create_rfi", other_args)
+    other = await call_tool(mcp_app, token, "project", "create_rfi", other_args)
     assert _error_code(other) == "denied"
+    assert "MHC-B" in text_of(other)
     assert await session.scalar(select(func.count()).select_from(Rfi).where(Rfi.project_code == "MHC-B")) == 2
 
 
@@ -405,8 +438,7 @@ async def test_extract_then_save_acceptance_record(
         _error_code(await call_tool(mcp_app, _token(an), "project", "save_acceptance_record", args))
         == "denied"
     )
-    approval_id = uuid.uuid4()
-    token = _token(an, approved_tool="project.save_acceptance_record", approval_id=approval_id)
+    token = _approved(an, "project.save_acceptance_record", args)
     saved = _data(await call_tool(mcp_app, token, "project", "save_acceptance_record", args))
     assert saved["document_id"] == str(acceptance_doc.id)
     row = await session.get(AcceptanceRecordRow, uuid.UUID(saved["id"]))
@@ -414,5 +446,9 @@ async def test_extract_then_save_acceptance_record(
     assert AcceptanceRecord.model_validate(row.data) == truth
 
     mismatched = {**args, "record": {**args["record"], "project_code": "MHC-B"}}
+    # The token approved `args`, not `mismatched` → denied before the handler runs.
+    result = await call_tool(mcp_app, token, "project", "save_acceptance_record", mismatched)
+    assert _error_code(result) == "denied"
+    token = _approved(an, "project.save_acceptance_record", mismatched)
     result = await call_tool(mcp_app, token, "project", "save_acceptance_record", mismatched)
     assert _error_code(result) == "invalid"

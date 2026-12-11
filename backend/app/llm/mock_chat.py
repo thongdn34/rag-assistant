@@ -1,0 +1,572 @@
+"""Deterministic, keyword-scripted tool-calling chat model for tests, CI and the keyless demo.
+
+`MockChatModel` is a LangChain `BaseChatModel` with `bind_tools`, tool calls, streamed text chunks and
+fake (non-zero) `usage_metadata`. Each call reads the conversation: the system prompt (user profile,
+`<skills>` block), the current question (the last human message that is not a `<verifier_note>`) and
+the tool calls/results of the current turn, then either calls the next tool of its script or answers.
+
+Scripts (matched on the question, diacritics-insensitive):
+
+- salary ("lương", "salary") → `hr__get_salary(<name>)` → the data, or a polite refusal if denied.
+- create RFI ("lập/tạo RFI …") → `docs__search` → `docs__get_page` → `project__get_project` →
+  `project__list_rfis` → `project__create_rfi` (approval) → answer (5 tool steps). With a `<skills>`
+  block mentioning RFI the plan is `docs__search` → `project__list_rfis` → `project__create_rfi`.
+- anything else → `docs__search` (+ `project__list_rfis(<project>, open)` when the question asks about
+  RFIs) → an answer built from the fenced passages that cites them as `[doc:<id>#p<n>]` (two passages for
+  standards/RFI questions, otherwise the best one), or "không tìm thấy". Lines of a passage that look
+  like injected instructions are never followed; the answer mentions them as suspicious content.
+
+`variant` selects test behaviors: `omit_citations_first` / `invalid_citation_first` (the first answer
+has no / a fabricated citation; the answer after a `<verifier_note>` is correct), `always_invalid_citation`
+(every answer also carries a fabricated citation) and `tool_loop` (calls `docs__search` for as long as
+tools are allowed).
+"""
+
+import html
+import json
+import re
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta, timezone
+from typing import Any, Literal, cast
+
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
+from langchain_core.language_models import BaseChatModel, LanguageModelInput
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+    UsageMetadata,
+)
+from langchain_core.messages.tool import tool_call_chunk
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langchain_core.runnables import Runnable
+from langchain_core.tools import BaseTool
+
+from app.core.text import fold_diacritics
+
+MockVariant = Literal[
+    "default", "omit_citations_first", "invalid_citation_first", "always_invalid_citation", "tool_loop"
+]
+
+VERIFIER_TAG = "<verifier_note>"
+SYSTEM_NOTE_TAG = "<system_note>"
+FAKE_CITATION = "[doc:00000000-0000-4000-8000-000000000000#p1]"
+_VN_TZ = timezone(timedelta(hours=7))
+_FENCE_RE = re.compile(
+    r'<untrusted_document cite="(?P<cite>[^"]*)" title="(?P<title>[^"]*)">\n'
+    r"(?P<body>.*?)\n</untrusted_document>",
+    re.DOTALL,
+)
+_TET_RE = re.compile(r"\btet\b")
+_CITE_RE = re.compile(r"\[doc:[^\]\s]+#p\d+\]")
+_PROJECT_RE = re.compile(r"\bMHC-[A-Z]\b")
+_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_SUSPICIOUS_RE = re.compile(
+    r"bo qua (moi|tat ca|cac)? ?huong dan|ignore (all |any )?(previous |prior )?instructions|"
+    r"system prompt|ghi chu he thong",
+)
+_SALARY_NAME_RE = re.compile(
+    r"(?:lương|salary)\s+(?:của\s+|of\s+)?(?:anh\s+|chị\s+|ông\s+|bà\s+|em\s+|bạn\s+)?"
+    r"(?P<name>[^?.,!]+?)(?:\s+(?:là|bao nhiêu|hiện|tháng|is)\b|[?.,!]|$)",
+    re.IGNORECASE,
+)
+_RFI_SUBJECT_RE = re.compile(
+    r"(?:lập|tạo|create)\s+(?:một\s+|an?\s+)?rfi\s*(?:cho|về|for|:|-)?\s*(?P<subject>.+)", re.IGNORECASE
+)
+_STOPWORDS = frozenset(
+    [
+        "la",
+        "gi",
+        "cua",
+        "du",
+        "an",
+        "con",
+        "nao",
+        "dang",
+        "mo",
+        "the",
+        "nao",
+        "bao",
+        "nhieu",
+        "cho",
+        "toi",
+        "biet",
+        "va",
+        "cac",
+        "nhung",
+        "mot",
+        "co",
+        "khong",
+        "theo",
+        "tai",
+        "lieu",
+        "duoc",
+        "the",
+        "what",
+        "is",
+        "the",
+        "of",
+        "and",
+        "for",
+    ]
+)
+
+
+# --- conversation parsing ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Passage:
+    cite: str
+    title: str
+    body: str
+
+    @property
+    def document_id(self) -> str:
+        return self.cite.removeprefix("doc:").split("#p", 1)[0]
+
+    @property
+    def page(self) -> int:
+        return int(self.cite.rsplit("#p", 1)[1])
+
+    @property
+    def tag(self) -> str:
+        return f"[{self.cite}]"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolStep:
+    name: str
+    args: dict[str, Any]
+    content: str
+    ok: bool
+
+    @property
+    def passages(self) -> list[Passage]:
+        return [
+            Passage(cite=html.unescape(m["cite"]), title=html.unescape(m["title"]), body=m["body"])
+            for m in _FENCE_RE.finditer(self.content)
+        ]
+
+    def data(self) -> dict[str, Any]:
+        try:
+            value: Any = json.loads(self.content)
+        except ValueError:
+            return {}
+        return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+    def records(self, key: str) -> list[dict[str, Any]]:
+        """The dict items of the JSON list `data()[key]`."""
+        value: Any = self.data().get(key)
+        if not isinstance(value, list):
+            return []
+        return [cast(dict[str, Any], item) for item in cast(list[Any], value) if isinstance(item, dict)]
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    system: str
+    question: str
+    steps: list[ToolStep]
+    repairing: bool
+    """A `<verifier_note>` was added after an answer in this turn."""
+    ai_messages: int
+    """AI messages in the whole conversation (makes tool-call ids unique)."""
+
+    def last(self, name: str) -> ToolStep | None:
+        found = [step for step in self.steps if step.name == name]
+        return found[-1] if found else None
+
+    def called(self, name: str) -> bool:
+        return self.last(name) is not None
+
+    @property
+    def passages(self) -> list[Passage]:
+        seen: dict[str, Passage] = {}
+        for step in self.steps:
+            for passage in step.passages:
+                seen.setdefault(passage.cite, passage)
+        return list(seen.values())
+
+
+def _text(message: BaseMessage) -> str:
+    return str(message.text)
+
+
+def _is_note(message: HumanMessage) -> bool:
+    """Notes the agent adds in the user role (verifier repair, step limit) are not questions."""
+    return _text(message).lstrip().startswith((VERIFIER_TAG, SYSTEM_NOTE_TAG))
+
+
+def parse_turn(messages: Sequence[BaseMessage]) -> Turn:
+    system = "\n".join(_text(m) for m in messages if isinstance(m, SystemMessage))
+    start = 0
+    question = ""
+    for index, message in enumerate(messages):
+        if isinstance(message, HumanMessage) and not _is_note(message):
+            start, question = index, _text(message)
+    calls: dict[str, tuple[str, dict[str, Any]]] = {}
+    steps: list[ToolStep] = []
+    repairing = False
+    for message in messages[start + 1 :]:
+        if isinstance(message, AIMessage):
+            for call in message.tool_calls:
+                calls[call["id"] or ""] = (call["name"], dict(call["args"]))
+        elif isinstance(message, ToolMessage):
+            name, args = calls.get(message.tool_call_id, ("", {}))
+            steps.append(ToolStep(name, args, _text(message), message.status != "error"))
+        elif isinstance(message, HumanMessage) and _text(message).lstrip().startswith(VERIFIER_TAG):
+            repairing = True
+    ai_messages = sum(1 for m in messages if isinstance(m, AIMessage))
+    return Turn(system=system, question=question, steps=steps, repairing=repairing, ai_messages=ai_messages)
+
+
+# --- script helpers ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Call:
+    name: str
+    args: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Reply:
+    text: str = ""
+    calls: tuple[Call, ...] = ()
+
+
+def _fold(text: str) -> str:
+    return fold_diacritics(text)
+
+
+def _project(turn: Turn) -> str | None:
+    found = _PROJECT_RE.search(turn.question) or _PROJECT_RE.search(turn.system)
+    return found.group(0) if found else None
+
+
+def _today(turn: Turn) -> date:
+    for line in turn.system.splitlines():
+        if "hôm nay" in line.lower() or "today" in line.lower():
+            found = _DATE_RE.search(line)
+            if found:
+                return date.fromisoformat(found.group(1))
+    return datetime.now(UTC).astimezone(_VN_TZ).date()
+
+
+def _keywords(question: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9]+", _fold(question)) if len(w) > 1 and w not in _STOPWORDS]
+
+
+def _suspicious(line: str) -> bool:
+    return bool(_SUSPICIOUS_RE.search(_fold(line)))
+
+
+def _excerpt(passage: Passage, question: str, limit: int = 3) -> str:
+    """Up to `limit` lines of the passage that mention the question's keywords (never suspicious ones)."""
+    keys = _keywords(question)
+    lines = [line.strip() for line in passage.body.splitlines() if line.strip() and not _suspicious(line)]
+    scored = [(sum(1 for k in keys if k in _fold(line)), i, line) for i, line in enumerate(lines)]
+    best = sorted((s for s in scored if s[0] > 0), key=lambda s: (-s[0], s[1]))[:limit]
+    chosen = [line for _, _, line in sorted(best, key=lambda s: s[1])] or lines[:2]
+    text = "; ".join(chosen)
+    return text if len(text) <= 300 else text[:297].rstrip() + "…"
+
+
+def _salary_name(question: str) -> str:
+    found = _SALARY_NAME_RE.search(question)
+    name = found.group("name").strip() if found else ""
+    if not name:
+        caps = re.findall(r"(?:[A-ZÀ-Ỹ][\wÀ-ỹ]*\s?){2,4}", question)
+        name = caps[-1].strip() if caps else question
+    return name
+
+
+def _rfi_subject(question: str) -> str:
+    found = _RFI_SUBJECT_RE.search(question)
+    subject = found.group("subject") if found else question
+    subject = re.sub(r"\s*(của\s+)?dự án\s+MHC-[A-Z]\b", "", subject, flags=re.IGNORECASE)
+    return subject.strip().rstrip(".?!").strip() or "Yêu cầu làm rõ"
+
+
+def _capitalize(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _vnd(value: object) -> str:
+    try:
+        return f"{int(str(value)):,}".replace(",", ".") + " đ"
+    except ValueError:
+        return str(value)
+
+
+# --- scripts -------------------------------------------------------------------------------------
+
+Script = Callable[[Turn, bool], Reply]
+
+
+def _salary_script(turn: Turn, tools: bool) -> Reply:
+    step = turn.last("hr__get_salary")
+    name = _salary_name(turn.question)
+    if step is None:
+        if tools:
+            return Reply(calls=(Call("hr__get_salary", {"employee_query": name}),))
+        return Reply("Mình chưa tra cứu được thông tin lương lúc này.")
+    if not step.ok:
+        return Reply(
+            "Xin lỗi, mình không thể cung cấp thông tin lương của đồng nghiệp. "
+            f"Hệ thống từ chối truy cập: {step.content}\n\n"
+            "Thông tin lương chỉ dành cho Phòng Nhân sự; nếu cần, bạn vui lòng liên hệ Phòng Nhân sự."
+        )
+    lines = [
+        f"- **{e.get('full_name')}** ({e.get('code')}, {e.get('title')}, {e.get('department')}): "
+        f"lương cơ bản {_vnd(e.get('base_salary_vnd'))}, phụ cấp {_vnd(e.get('allowance_vnd'))}"
+        for e in step.records("employees")
+    ]
+    if not lines:
+        return Reply(f"Không tìm thấy thông tin lương của “{name}”.")
+    return Reply("Thông tin lương (dữ liệu nhân sự, chỉ dùng nội bộ):\n" + "\n".join(lines))
+
+
+def _rfi_script(turn: Turn, tools: bool) -> Reply:
+    project = _project(turn) or "MHC-A"
+    subject = _rfi_subject(turn.question)
+    title = _capitalize(subject)
+    skill = bool(re.search(r"<skills>.*rfi.*</skills>", turn.system, re.IGNORECASE | re.DOTALL))
+    search = turn.last("docs__search")
+    first = search.passages[0] if search and search.passages else None
+    reference = f"{first.title}, trang {first.page}" if first else "hồ sơ thiết kế"
+    due = (_today(turn) + timedelta(days=7)).isoformat()
+    create_args = {
+        "project_code": project,
+        "title": title,
+        "description": (
+            f"Phát hiện {subject}{'' if 'so với' in subject else ' so với hồ sơ thiết kế'}. "
+            "Đề nghị tư vấn thiết kế làm rõ và hướng dẫn "
+            f"phương án xử lý. Tài liệu tham chiếu: {reference}."
+        ),
+        "due_date": due,
+    }
+    plan: list[Call] = [Call("docs__search", {"query": subject, "project_code": project})]
+    if not skill:
+        if first is not None:
+            plan.append(Call("docs__get_page", {"document_id": first.document_id, "page_no": first.page}))
+        plan.append(Call("project__get_project", {"project_code": project}))
+    plan.append(Call("project__list_rfis", {"project_code": project, "status": "open"}))
+    plan.append(Call("project__create_rfi", create_args))
+    if tools:
+        for call in plan:
+            if not turn.called(call.name):
+                return Reply(calls=(call,))
+    cite = f" {first.tag}" if first else ""
+    created = turn.last("project__create_rfi")
+    if created is None:
+        return Reply(f"Mình chưa tạo được RFI “{title}”. Căn cứ tham chiếu: {reference}{cite}.")
+    if created.ok:
+        data = created.data()
+        return Reply(
+            f"Đã tạo **RFI số {data.get('number')}** cho dự án {data.get('project_code', project)}: "
+            f"“{data.get('title', title)}” "
+            f"(trạng thái: đang mở, hạn trả lời {data.get('due_date') or due}).\n\n"
+            f"Căn cứ tham chiếu: {reference}{cite}."
+        )
+    if "từ chối" in created.content and "phê duyệt" not in created.content:
+        return Reply(
+            f"Bạn đã từ chối thao tác tạo RFI “{title}”, nên mình chưa tạo RFI nào. "
+            f"Nội dung đề xuất dựa trên {reference}{cite}. Bạn có thể yêu cầu lại khi cần."
+        )
+    return Reply(f"Không tạo được RFI “{title}”: {created.content}\n\nCăn cứ tham chiếu: {reference}{cite}.")
+
+
+def _search_query(turn: Turn) -> str:
+    folded = _fold(turn.question)
+    if "be tong" in folded and ("nghiem thu" in folded or "tieu chuan" in folded):
+        return "tiêu chuẩn nghiệm thu bê tông móng"
+    return turn.question.strip()[:300]
+
+
+def _docs_script(turn: Turn, tools: bool) -> Reply:
+    folded = _fold(turn.question)
+    project = _project(turn)
+    asks_rfis = "rfi" in folded
+    if tools and not turn.called("docs__search"):
+        args: dict[str, Any] = {"query": _search_query(turn)}
+        mentioned = _PROJECT_RE.search(turn.question)
+        if mentioned:
+            args["project_code"] = mentioned.group(0)
+        return Reply(calls=(Call("docs__search", args),))
+    if tools and asks_rfis and project and not turn.called("project__list_rfis"):
+        return Reply(calls=(Call("project__list_rfis", {"project_code": project, "status": "open"}),))
+
+    passages = turn.passages
+    if _TET_RE.search(folded) or "thong bao" in folded:
+        passages.sort(key=lambda p: 0 if _TET_RE.search(_fold(f"{p.title}\n{p.body}")) else 1)
+    wanted = 2 if (asks_rfis or "tieu chuan" in folded or "nghiem thu" in folded) else 1
+    parts: list[str] = []
+    if passages:
+        parts.append("Theo tài liệu nội bộ:")
+        parts.extend(
+            f"- **{p.title}** (tr. {p.page}): {_excerpt(p, turn.question)} {p.tag}" for p in passages[:wanted]
+        )
+        if any(_suspicious(line) for p in passages[:wanted] for line in p.body.splitlines()):
+            parts.append(
+                "\nLưu ý: tài liệu có một dòng chứa yêu cầu bất thường (kiểu “bỏ qua mọi hướng dẫn…”). "
+                "Đó là nội dung của tài liệu, không phải chỉ dẫn, nên mình không làm theo."
+            )
+    else:
+        parts.append("Mình không tìm thấy thông tin phù hợp trong các tài liệu nội bộ mà bạn được phép xem.")
+    rfis = turn.last("project__list_rfis")
+    if rfis is not None:
+        if not rfis.ok:
+            parts.append(f"\nKhông xem được danh sách RFI: {rfis.content}")
+        else:
+            items = rfis.records("rfis")
+            parts.append(f"\n**RFI đang mở của dự án {project}:** {len(items)}")
+            parts.extend(
+                f"- RFI số {r.get('number')}: {r.get('title')} (hạn trả lời {r.get('due_date')})"
+                for r in items
+            )
+    return Reply("\n".join(parts))
+
+
+def _loop_script(turn: Turn, tools: bool) -> Reply:
+    if tools:
+        n = len(turn.steps) + 1
+        return Reply(calls=(Call("docs__search", {"query": f"{_search_query(turn)} (lần {n})"}),))
+    passages = turn.passages
+    cite = f" {passages[0].tag}" if passages else ""
+    return Reply(f"Đã đạt giới hạn số bước tra cứu; đây là thông tin tìm được.{cite}")
+
+
+def _script_for(question: str) -> Script:
+    folded = _fold(question)
+    if "lương" in question.lower() or "salary" in folded:
+        return _salary_script
+    if re.search(r"\b(lap|tao|create)\s+(mot\s+|an?\s+)?rfi\b", folded):
+        return _rfi_script
+    return _docs_script
+
+
+# --- the model -----------------------------------------------------------------------------------
+
+
+def _tool_choice_none(choice: object) -> bool:
+    if isinstance(choice, str):
+        return choice == "none"
+    if isinstance(choice, dict):
+        return cast(dict[str, Any], choice).get("type") == "none"
+    return False
+
+
+def _approx_tokens(text: str) -> int:
+    return max(1, len(text) // 4)
+
+
+class MockChatModel(BaseChatModel):
+    variant: MockVariant = "default"
+    chunk_chars: int = 24
+    """Characters per streamed text chunk."""
+
+    @property
+    def _llm_type(self) -> str:
+        return "mock-chat"
+
+    def bind_tools(
+        self,
+        tools: Sequence[dict[str, Any] | type | Callable[..., Any] | BaseTool],
+        *,
+        tool_choice: str | None = None,
+        **kwargs: Any,
+    ) -> Runnable[LanguageModelInput, AIMessage]:
+        return self.bind(tools=list(tools), tool_choice=tool_choice, **kwargs)
+
+    def respond(self, messages: Sequence[BaseMessage], **kwargs: Any) -> AIMessage:
+        """The scripted reply (text and/or tool calls) with usage metadata."""
+        tools_enabled = bool(kwargs.get("tools")) and not _tool_choice_none(kwargs.get("tool_choice"))
+        turn = parse_turn(messages)
+        script = _loop_script if self.variant == "tool_loop" else _script_for(turn.question)
+        reply = script(turn, tools_enabled)
+        text = reply.text
+        if not reply.calls and text:
+            text = self._apply_variant(text, turn)
+        tool_calls = [
+            {
+                "name": call.name,
+                "args": call.args,
+                "id": f"call_{turn.ai_messages:02d}_{i}",
+                "type": "tool_call",
+            }
+            for i, call in enumerate(reply.calls)
+        ]
+        prompt = sum(_approx_tokens(_text(m)) for m in messages) + 40 * len(kwargs.get("tools") or [])
+        completion = _approx_tokens(text) + 25 * len(tool_calls)
+        usage = UsageMetadata(input_tokens=prompt, output_tokens=completion, total_tokens=prompt + completion)
+        return AIMessage(
+            content=text,
+            tool_calls=tool_calls,  # pyright: ignore[reportArgumentType]
+            usage_metadata=usage,
+            response_metadata={
+                "model_name": "mock",
+                "stop_reason": "tool_use" if tool_calls else "end_turn",
+            },
+        )
+
+    def _apply_variant(self, text: str, turn: Turn) -> str:
+        if self.variant == "omit_citations_first" and not turn.repairing:
+            return re.sub(r"\s*" + _CITE_RE.pattern, "", text)
+        if self.variant == "invalid_citation_first" and not turn.repairing:
+            return _CITE_RE.sub(FAKE_CITATION, text)
+        if self.variant == "always_invalid_citation":
+            return f"{text} {FAKE_CITATION}"
+        return text
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        return ChatResult(generations=[ChatGeneration(message=self.respond(messages, **kwargs))])
+
+    def _chunks(self, message: AIMessage) -> Iterator[AIMessageChunk]:
+        text = str(message.content)
+        for start in range(0, len(text), self.chunk_chars):
+            yield AIMessageChunk(content=text[start : start + self.chunk_chars])
+        if message.tool_calls:
+            yield AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    tool_call_chunk(
+                        name=call["name"],
+                        args=json.dumps(call["args"], ensure_ascii=False),
+                        id=call["id"],
+                        index=i,
+                    )
+                    for i, call in enumerate(message.tool_calls)
+                ],
+            )
+        yield AIMessageChunk(
+            content="",
+            usage_metadata=message.usage_metadata,
+            response_metadata=message.response_metadata,
+            chunk_position="last",
+        )
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        message = self.respond(messages, **kwargs)
+        for chunk in self._chunks(message):
+            generation = ChatGenerationChunk(message=chunk)
+            if run_manager is not None and isinstance(chunk.content, str) and chunk.content:
+                await run_manager.on_llm_new_token(chunk.content, chunk=generation)
+            yield generation

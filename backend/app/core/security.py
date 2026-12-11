@@ -1,6 +1,9 @@
 """HS256 JWTs: user tokens for the web portal and short-lived service tokens for the MCP servers (SPEC §4)."""
 
+import hashlib
+import json
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -29,6 +32,18 @@ class ServiceIdentity:
     """Canonical `server.tool` name the user approved for this call (write tools need it), else None."""
     approval_id: uuid.UUID | None = None
     """Id of the approval decision (recorded in the audit detail); set exactly when `approved_tool` is."""
+    approved_args_sha256: str | None = None
+    """`args_sha256` of the exact arguments the user approved; set exactly when `approved_tool` is."""
+
+
+def args_sha256(args: Mapping[str, Any]) -> str:
+    """sha256 hex of the canonical JSON of tool-call arguments (sorted keys, compact, UTF-8).
+
+    Binds an approval to the exact arguments the user saw: the agent hashes the arguments it sends, the
+    MCP server hashes the arguments it received (both are plain JSON). Non-JSON values raise TypeError.
+    """
+    canonical = json.dumps(dict(args), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _context_claims(ctx: UserContext) -> dict[str, Any]:
@@ -93,20 +108,24 @@ def create_service_token(
     *,
     approved_tool: str | None = None,
     approval_id: uuid.UUID | None = None,
+    approved_args_sha256: str | None = None,
 ) -> str:
     """Short-lived api→mcp token for one run.
 
     Write tools (`TOOLS[...].requires_approval`) are rejected by the MCP servers unless the token carries
-    `approved_tool` equal to the tool being called. The agent mints such a token only after the user
-    approved that call, and only for that call (`approval_id` identifies the decision in the audit log).
+    `approved_tool` equal to the tool being called and `approved_args_sha256` equal to `args_sha256` of
+    the call's arguments. The agent mints such a token only after the user approved that call, and only
+    for that call (`approval_id` identifies the decision in the audit log).
     """
-    if (approved_tool is None) != (approval_id is None):
-        raise ValueError("approved_tool and approval_id must be given together")
+    approval = (approved_tool, approval_id, approved_args_sha256)
+    if any(part is None for part in approval) and any(part is not None for part in approval):
+        raise ValueError("approved_tool, approval_id and approved_args_sha256 must be given together")
     settings = settings or get_settings()
     claims: dict[str, Any] = {**_context_claims(ctx), "run_id": str(run_id)}
-    if approved_tool is not None and approval_id is not None:
+    if approved_tool is not None and approval_id is not None and approved_args_sha256 is not None:
         claims["approved_tool"] = approved_tool
         claims["approval_id"] = str(approval_id)
+        claims["approved_args_sha256"] = approved_args_sha256
     return _encode(claims, SERVICE_AUDIENCE, timedelta(seconds=settings.service_jwt_ttl_seconds), settings)
 
 
@@ -117,16 +136,20 @@ def decode_user_token(token: str, settings: Settings | None = None) -> UserConte
 
 def decode_service_token(token: str, settings: Settings | None = None) -> ServiceIdentity:
     """Validate an api→mcp service token (audience `mhc-mcp`, carries `run_id` and optionally an
-    approval claim `approved_tool` + `approval_id`). Raises TokenError."""
+    approval claim `approved_tool` + `approval_id` + `approved_args_sha256`). Raises TokenError."""
     claims = _decode(token, SERVICE_AUDIENCE, settings or get_settings())
     try:
         run_id = uuid.UUID(str(claims["run_id"]))
         approved_tool = claims.get("approved_tool")
         raw_approval_id = claims.get("approval_id")
-        if (approved_tool is None) != (raw_approval_id is None):
+        approved_args = claims.get("approved_args_sha256")
+        approval = (approved_tool, raw_approval_id, approved_args)
+        if any(part is None for part in approval) and any(part is not None for part in approval):
             raise ValueError("incomplete approval claim")
         if approved_tool is not None and not isinstance(approved_tool, str):
             raise ValueError("approved_tool must be a string")
+        if approved_args is not None and not isinstance(approved_args, str):
+            raise ValueError("approved_args_sha256 must be a string")
         approval_id = uuid.UUID(str(raw_approval_id)) if raw_approval_id is not None else None
     except (KeyError, ValueError) as exc:
         raise TokenError("invalid token claims") from exc
@@ -135,4 +158,5 @@ def decode_service_token(token: str, settings: Settings | None = None) -> Servic
         run_id=run_id,
         approved_tool=approved_tool,
         approval_id=approval_id,
+        approved_args_sha256=approved_args,
     )

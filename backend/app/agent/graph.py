@@ -1,0 +1,617 @@
+"""The LangGraph agent (SPEC §8): guard → load_context → agent ⇄ (approval_gate → tools) → verify → respond.
+
+The graph's thread id is the run id; state is checkpointed (Postgres in the api), so a run paused at an
+approval resumes from the checkpoint, also in a fresh process. LangGraph re-executes an interrupted node
+from its start on resume, so `approval_gate` has no side effects: it only calls `interrupt()` once per
+pending approval (in order) and returns the decisions. The runner (`app/agent/service.py`) emits
+`approval.required` when the graph pauses and audits the decision when the user answers.
+
+Node side effects (events, `run_steps`, audit rows, MCP calls, the assistant message) happen in nodes that
+complete in one go, so each runs once per super-step.
+"""
+
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal, NotRequired, TypedDict, cast
+
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langgraph.graph import END, START, StateGraph  # pyright: ignore[reportMissingTypeStubs]
+from langgraph.graph.message import add_messages  # pyright: ignore[reportMissingTypeStubs]
+from langgraph.types import interrupt
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app import learning
+from app.agent.citations import Hit, check_citations, cite_key, hit_from_dict, rewrite_citations, snippet_of
+from app.agent.events import EventBus
+from app.agent.persistence import StepRecorder
+from app.agent.prompts import (
+    EMPTY_ANSWER,
+    INVALID_ARGS_MESSAGE,
+    REJECTED_TOOL_MESSAGE,
+    STEP_LIMIT_NOTE,
+    STEP_LIMIT_TOOL_MESSAGE,
+    TOOL_UNAVAILABLE_MESSAGE,
+    UNKNOWN_TOOL_MESSAGE,
+    UserProfile,
+    render_system_prompt,
+    repair_note,
+)
+from app.agent.tools import McpResult, McpToolClient, McpUnavailable, canonical_from_llm
+from app.api.deps import load_user_context
+from app.audit import budget_status, record
+from app.audit.cost import BUDGET_TZ
+from app.core.fencing import UNTRUSTED_NOTICE
+from app.core.logging import get_logger
+from app.core.security import args_sha256, create_service_token
+from app.llm.chat import ChatModel, stream_turn
+from app.models import Department, Message, Run
+from app.policy import TOOLS, UserContext, check_tool, requires_approval
+
+log = get_logger(__name__)
+
+MAX_TOOL_STEPS = 10
+HISTORY_MESSAGES = 10
+
+BUDGET_BLOCKED = (
+    "Phòng ban của bạn đã dùng hết hạn mức token AI của tháng này, nên yêu cầu chưa được xử lý. "
+    "Vui lòng liên hệ quản trị hệ thống."
+)
+USER_NOT_FOUND = "Không tìm thấy tài khoản người dùng của lượt chạy này."
+
+
+class AgentState(TypedDict):
+    run_id: str
+    user_id: str
+    conversation_id: str
+    question: str
+    messages: Annotated[list[AnyMessage], add_messages]
+    user: NotRequired[dict[str, Any]]
+    """`UserContext` (JSON) loaded by `guard`."""
+    system_prompt: NotRequired[str]
+    hits: NotRequired[dict[str, dict[str, Any]]]
+    """Citable passages returned by docs tools in this run: `doc:<id>#p<n>` → `Hit` fields."""
+    approvals: NotRequired[dict[str, dict[str, Any]]]
+    """tool_call_id → `{approval_id, approve, comment}`."""
+    tool_steps: NotRequired[int]
+    llm_turns: NotRequired[int]
+    tokens_in: NotRequired[int]
+    tokens_out: NotRequired[int]
+    denials: NotRequired[int]
+    repaired: NotRequired[bool]
+    skills_used: NotRequired[list[str]]
+    final: NotRequired[dict[str, Any]]
+    """`{message_id, text, citations}` of the persisted answer."""
+    error: NotRequired[str]
+    """User-facing reason the run ended early (budget block, unknown user)."""
+    end_status: NotRequired[Literal["failed", "denied"]]
+
+
+RetrieveContext = Callable[[AsyncSession, UserContext, str], Awaitable[learning.RetrievedContext]]
+
+
+async def _default_retrieve(session: AsyncSession, ctx: UserContext, query: str) -> learning.RetrievedContext:
+    # Looked up at call time so tests (and task 7) can replace `app.learning.retrieve_context`.
+    return await learning.retrieve_context(session, ctx, query)
+
+
+@dataclass
+class AgentDeps:
+    session_factory: async_sessionmaker[AsyncSession]
+    chat: ChatModel
+    mcp: McpToolClient
+    events: EventBus
+    retrieve_context: RetrieveContext = field(default=_default_retrieve)
+    steps: StepRecorder = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.steps = StepRecorder(self.session_factory)
+
+
+def approval_id_for(run_id: uuid.UUID, tool_call_id: str) -> uuid.UUID:
+    """Deterministic approval id of one tool call (stable across node re-execution and restarts)."""
+    return uuid.uuid5(run_id, tool_call_id)
+
+
+def approval_summary(tool: str, args: dict[str, Any]) -> str:
+    """One-line Vietnamese description of a write action for the approval card."""
+    if tool == "project.create_rfi":
+        return f"Tạo RFI “{args.get('title', '')}” cho dự án {args.get('project_code', '')}"
+    if tool == "hr.submit_leave_request":
+        return f"Gửi đơn nghỉ phép từ {args.get('from_date', '')} đến {args.get('to_date', '')}"
+    if tool == "project.save_acceptance_record":
+        return f"Lưu biên bản nghiệm thu vào hồ sơ dự án {args.get('project_code', '')}"
+    spec = TOOLS.get(tool)
+    return spec.label_vi if spec else tool
+
+
+def records(value: Any) -> list[dict[str, Any]]:
+    """The dict items of a JSON list (anything else yields an empty list)."""
+    if not isinstance(value, list):
+        return []
+    return [cast(dict[str, Any], item) for item in cast(list[Any], value) if isinstance(item, dict)]
+
+
+def tool_summary(tool: str, result: McpResult) -> str:
+    """Short, PII-free summary of a tool result for the trace and `run_steps`."""
+    if not result.ok:
+        return result.text
+    data = result.data
+    if tool == "docs.search":
+        hits = records(data.get("hits"))
+        if not hits:
+            return "Không có kết quả"
+        first = hits[0]
+        return f"{len(hits)} đoạn tài liệu; đầu tiên: {first.get('title')} (tr. {first.get('page_no')})"
+    if tool == "docs.get_page":
+        return f"{data.get('title')}, trang {data.get('page_no')}"
+    if tool in ("hr.directory", "hr.get_salary"):
+        return f"{len(data.get('employees') or [])} nhân viên"
+    if tool == "hr.my_leave_balance":
+        return f"Còn {data.get('remaining')} ngày phép năm {data.get('year')}"
+    if tool == "hr.submit_leave_request":
+        return f"Đã gửi đơn nghỉ {data.get('working_days')} ngày làm việc"
+    if tool == "project.get_project":
+        return f"{data.get('code')} – {data.get('name')} ({data.get('open_rfis')} RFI đang mở)"
+    if tool == "project.list_rfis":
+        return f"{len(data.get('rfis') or [])} RFI"
+    if tool == "project.get_progress":
+        return f"Thực tế {data.get('actual_avg_pct')}% / kế hoạch {data.get('planned_avg_pct')}%"
+    if tool == "project.create_rfi":
+        return f"Đã tạo RFI số {data.get('number')} ({data.get('project_code')})"
+    if tool == "project.save_acceptance_record":
+        return "Đã lưu biên bản nghiệm thu" if data.get("created") else "Đã cập nhật biên bản nghiệm thu"
+    if tool == "extract.acceptance_record":
+        return f"Đã trích xuất biên bản ({len(data.get('warnings') or [])} cảnh báo)"
+    return "OK"
+
+
+def _page_body(text: str) -> str:
+    body = text.removeprefix(UNTRUSTED_NOTICE).strip()
+    lines = body.splitlines()
+    if lines and lines[0].startswith("<untrusted_document"):
+        lines = lines[1:]
+    if lines and lines[-1].startswith("</untrusted_document"):
+        lines = lines[:-1]
+    return "\n".join(lines)
+
+
+def collect_hits(tool: str, result: McpResult) -> list[Hit]:
+    """Citable passages returned by a successful docs tool call."""
+    if not result.ok:
+        return []
+    data = result.data
+    if tool == "docs.search":
+        return [
+            Hit(
+                document_id=str(item["document_id"]),
+                title=str(item.get("title") or ""),
+                page=int(item["page_no"]),
+                snippet=str(item.get("snippet") or ""),
+            )
+            for item in records(data.get("hits"))
+            if "document_id" in item and "page_no" in item
+        ]
+    if tool == "docs.get_page" and "document_id" in data and "page_no" in data:
+        return [
+            Hit(
+                document_id=str(data["document_id"]),
+                title=str(data.get("title") or ""),
+                page=int(data["page_no"]),
+                snippet=snippet_of(_page_body(result.text)),
+            )
+        ]
+    return []
+
+
+def last_ai(state: AgentState) -> AIMessage | None:
+    for message in reversed(state["messages"]):
+        if isinstance(message, AIMessage):
+            return message
+    return None
+
+
+def _ctx(state: AgentState) -> UserContext:
+    return UserContext.model_validate(state.get("user") or {})
+
+
+def _ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)
+
+
+AgentGraph = StateGraph[AgentState, None, AgentState, AgentState]
+
+
+def build_graph(deps: AgentDeps) -> AgentGraph:
+    events, steps = deps.events, deps.steps
+
+    async def guard(state: AgentState) -> dict[str, Any]:
+        run_id = uuid.UUID(state["run_id"])
+        async with deps.session_factory() as session:
+            ctx = await load_user_context(session, uuid.UUID(state["user_id"]))
+            if ctx is None:
+                return {"error": USER_NOT_FOUND, "end_status": "failed"}
+            budget = await budget_status(session, ctx.department_code)
+            if budget.over:
+                await record(
+                    session,
+                    source="api",
+                    ctx=ctx,
+                    event="budget_block",
+                    run_id=run_id,
+                    detail=f"department {budget.department_code}: {budget.used}/{budget.budget} tokens "
+                    f"in {budget.month:%Y-%m}",
+                )
+                await session.commit()
+                log.info("budget_block", run_id=str(run_id), department=budget.department_code)
+                return {"user": ctx.model_dump(mode="json"), "error": BUDGET_BLOCKED, "end_status": "denied"}
+        return {"user": ctx.model_dump(mode="json")}
+
+    def after_guard(state: AgentState) -> str:
+        return END if state.get("error") else "load_context"
+
+    async def load_context(state: AgentState) -> dict[str, Any]:
+        run_id = uuid.UUID(state["run_id"])
+        ctx = _ctx(state)
+        async with deps.session_factory() as session:
+            rows = await session.execute(
+                select(Message)
+                .where(
+                    Message.conversation_id == uuid.UUID(state["conversation_id"]),
+                    (Message.run_id.is_(None)) | (Message.run_id != run_id),
+                )
+                .order_by(Message.created_at.desc())
+                .limit(HISTORY_MESSAGES)
+            )
+            history_rows = list(reversed(list(rows.scalars())))
+            department = await session.scalar(
+                select(Department.name).where(Department.code == ctx.department_code)
+            )
+            retrieved = await deps.retrieve_context(session, ctx, state["question"])
+            await session.execute(
+                update(Run)
+                .where(Run.id == run_id)
+                .values(skills_used=[skill.id for skill in retrieved.skills])
+            )
+            await session.commit()
+        history: list[BaseMessage] = [
+            HumanMessage(row.content) if row.role == "user" else AIMessage(row.content)
+            for row in history_rows
+        ]
+        while history and not isinstance(history[0], HumanMessage):
+            history.pop(0)  # the conversation sent to the model starts with a user turn
+        profile = UserProfile(
+            full_name=ctx.full_name,
+            username=ctx.username,
+            role=ctx.role,
+            department=f"{department} ({ctx.department_code})" if department else ctx.department_code,
+            project_codes=ctx.project_codes,
+            today=datetime.now(UTC).astimezone(BUDGET_TZ).date(),
+        )
+        prompt = render_system_prompt(profile, retrieved.skills, retrieved.experiences)
+        await events.emit(
+            run_id,
+            "context.loaded",
+            {
+                "skills": [{"id": str(s.id), "name": s.name} for s in retrieved.skills],
+                "experiences": [{"id": str(e.id), "lesson": e.lesson} for e in retrieved.experiences],
+            },
+        )
+        return {
+            "system_prompt": prompt,
+            "messages": [*history, HumanMessage(state["question"])],
+            "skills_used": [str(skill.id) for skill in retrieved.skills],
+            "tool_steps": 0,
+            "llm_turns": 0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "denials": 0,
+            "hits": {},
+            "approvals": {},
+            "repaired": False,
+        }
+
+    async def agent(state: AgentState) -> dict[str, Any]:
+        run_id = uuid.UUID(state["run_id"])
+        final_turn = state.get("tool_steps", 0) >= MAX_TOOL_STEPS
+        extra: list[BaseMessage] = [HumanMessage(STEP_LIMIT_NOTE)] if final_turn else []
+        catalog = await deps.mcp.catalog()
+        step = await steps.start(run_id, "llm")
+        await events.emit(run_id, "step.started", {"step": step, "kind": "llm"})
+
+        async def on_text(text: str) -> None:
+            await events.emit(run_id, "message.delta", {"step": step, "text": text})
+
+        started = time.perf_counter()
+        prompt: list[BaseMessage] = [
+            SystemMessage(state.get("system_prompt", "")),
+            *state["messages"],
+            *extra,
+        ]
+        try:
+            turn = await stream_turn(
+                deps.chat.model,
+                prompt,
+                tools=[tool.definition() for tool in catalog],
+                allow_tools=not final_turn,
+                on_text=on_text,
+            )
+        except Exception as exc:
+            await steps.finish(
+                run_id, step, ok=False, summary=f"error: {type(exc).__name__}", ms=_ms(started)
+            )
+            raise
+        calls = [call["name"] for call in turn.message.tool_calls]
+        await steps.finish(
+            run_id,
+            step,
+            ok=True,
+            summary=("tool calls: " + ", ".join(calls)) if calls else f"answer ({turn.stop_reason or 'end'})",
+            tokens_in=turn.tokens_in,
+            tokens_out=turn.tokens_out,
+            ms=_ms(started),
+        )
+        return {
+            "messages": [*extra, turn.message],
+            "llm_turns": state.get("llm_turns", 0) + 1,
+            "tokens_in": state.get("tokens_in", 0) + turn.tokens_in,
+            "tokens_out": state.get("tokens_out", 0) + turn.tokens_out,
+        }
+
+    def after_agent(state: AgentState) -> str:
+        message = last_ai(state)
+        if message is not None and (message.tool_calls or message.invalid_tool_calls):
+            return "approval_gate"
+        return "verify"
+
+    async def approval_gate(state: AgentState) -> dict[str, Any]:
+        """Ask for one approval per permitted write call, in order.
+
+        Side-effect free: LangGraph re-executes this node from the start on resume.
+        """
+        message = last_ai(state)
+        if message is None:
+            return {}
+        run_id = uuid.UUID(state["run_id"])
+        ctx = _ctx(state)
+        approvals = dict(state.get("approvals", {}))
+        remaining = MAX_TOOL_STEPS - state.get("tool_steps", 0)
+        for index, call in enumerate(message.tool_calls):
+            if index >= remaining:
+                break  # beyond the step cap: the tools node refuses these calls
+            call_id = call["id"] or ""
+            canonical = canonical_from_llm(call["name"])
+            if canonical is None or call_id in approvals:
+                continue
+            if not requires_approval(canonical) or not check_tool(ctx, canonical).allowed:
+                continue
+            approval_id = approval_id_for(run_id, call_id)
+            decision: Any = interrupt(
+                {
+                    "approval_id": str(approval_id),
+                    "tool_call_id": call_id,
+                    "tool": canonical,
+                    "args": dict(call["args"]),
+                    "summary": approval_summary(canonical, dict(call["args"])),
+                }
+            )
+            answer = cast(dict[str, Any], decision) if isinstance(decision, dict) else {}
+            approve = bool(answer.get("approve"))
+            comment = answer.get("comment")
+            approvals[call_id] = {
+                "approval_id": str(approval_id),
+                "approve": approve,
+                "comment": str(comment) if comment else None,
+            }
+        return {"approvals": approvals}
+
+    async def tools(state: AgentState) -> dict[str, Any]:
+        message = last_ai(state)
+        if message is None:
+            return {}
+        run_id = uuid.UUID(state["run_id"])
+        ctx = _ctx(state)
+        approvals = state.get("approvals", {})
+        hits = dict(state.get("hits", {}))
+        used = state.get("tool_steps", 0)
+        denials = state.get("denials", 0)
+        results: list[ToolMessage] = [
+            ToolMessage(INVALID_ARGS_MESSAGE, tool_call_id=bad.get("id") or "", status="error")
+            for bad in message.invalid_tool_calls
+        ]
+        for call in message.tool_calls:
+            call_id = call["id"] or ""
+            args: dict[str, Any] = dict(call["args"])
+            if used >= MAX_TOOL_STEPS:
+                results.append(ToolMessage(STEP_LIMIT_TOOL_MESSAGE, tool_call_id=call_id, status="error"))
+                continue
+            used += 1
+            canonical = canonical_from_llm(call["name"])
+            name = canonical or call["name"]
+            step = await steps.start(run_id, "tool", tool=name, args=args)
+            await events.emit(run_id, "step.started", {"step": step, "kind": "tool"})
+            await events.emit(run_id, "tool.call", {"step": step, "tool": name, "args": args})
+            started = time.perf_counter()
+
+            if canonical is None:
+                text = UNKNOWN_TOOL_MESSAGE.format(name=call["name"])
+                await steps.finish(run_id, step, ok=False, summary=text, ms=_ms(started))
+                await events.emit(
+                    run_id, "tool.result", {"step": step, "tool": name, "ok": False, "summary": text}
+                )
+                results.append(ToolMessage(text, tool_call_id=call_id, status="error"))
+                continue
+
+            decision = check_tool(ctx, canonical)
+            if not decision.allowed:
+                async with deps.session_factory() as session:
+                    await record(
+                        session,
+                        source="api",
+                        ctx=ctx,
+                        event="tool_denied",
+                        tool=canonical,
+                        args=args,
+                        run_id=run_id,
+                        detail=decision.reason,
+                    )
+                    await session.commit()
+                denials += 1
+                await steps.finish(run_id, step, ok=False, summary=decision.reason, ms=_ms(started))
+                await events.emit(
+                    run_id, "tool.denied", {"step": step, "tool": canonical, "reason": decision.reason}
+                )
+                results.append(ToolMessage(decision.reason, tool_call_id=call_id, status="error"))
+                continue
+
+            approval_claim: dict[str, Any] = {}
+            if requires_approval(canonical):
+                approval = approvals.get(call_id)
+                if approval is None or not approval.get("approve"):
+                    comment = approval.get("comment") if approval else None
+                    text = REJECTED_TOOL_MESSAGE + (f". Lý do: {comment}" if comment else "")
+                    await steps.finish(run_id, step, ok=False, summary=REJECTED_TOOL_MESSAGE, ms=_ms(started))
+                    await events.emit(
+                        run_id,
+                        "tool.result",
+                        {"step": step, "tool": canonical, "ok": False, "summary": REJECTED_TOOL_MESSAGE},
+                    )
+                    results.append(ToolMessage(text, tool_call_id=call_id, status="error"))
+                    continue
+                approval_claim = {
+                    "approved_tool": canonical,
+                    "approval_id": uuid.UUID(str(approval["approval_id"])),
+                    "approved_args_sha256": args_sha256(args),
+                }
+
+            token = create_service_token(ctx, run_id, **approval_claim)
+            try:
+                result = await deps.mcp.call(canonical, args, token)
+            except McpUnavailable as exc:
+                log.warning("mcp_unavailable", tool=canonical, run_id=str(run_id), error=str(exc))
+                result = McpResult(ok=False, text=TOOL_UNAVAILABLE_MESSAGE, data={}, error_code="internal")
+            summary = tool_summary(canonical, result)
+            await steps.finish(run_id, step, ok=result.ok, summary=summary, ms=_ms(started))
+            if result.ok:
+                for hit in collect_hits(canonical, result):
+                    hits.setdefault(hit.key, hit.as_dict())
+                await events.emit(
+                    run_id, "tool.result", {"step": step, "tool": canonical, "ok": True, "summary": summary}
+                )
+            elif result.error_code in ("denied", "unauthenticated"):
+                denials += 1
+                await events.emit(
+                    run_id, "tool.denied", {"step": step, "tool": canonical, "reason": result.text}
+                )
+            else:
+                await events.emit(
+                    run_id, "tool.result", {"step": step, "tool": canonical, "ok": False, "summary": summary}
+                )
+            results.append(
+                ToolMessage(
+                    result.text,
+                    tool_call_id=call_id,
+                    name=call["name"],
+                    status="success" if result.ok else "error",
+                    artifact=result.data,
+                )
+            )
+        return {"messages": results, "tool_steps": used, "hits": hits, "denials": denials}
+
+    async def verify(state: AgentState) -> dict[str, Any]:
+        run_id = uuid.UUID(state["run_id"])
+        message = last_ai(state)
+        text = str(message.text) if message is not None else ""
+        hits = state.get("hits", {})
+        check = check_citations(text, hits)
+        repair = check.needs_repair(bool(hits)) and not state.get("repaired", False)
+        step = await steps.start(run_id, "verify")
+        await events.emit(run_id, "step.started", {"step": step, "kind": "verify"})
+        if check.invalid:
+            summary = f"invalid citations: {', '.join(check.invalid)}"
+        elif hits and not check.valid:
+            summary = "missing citations"
+        else:
+            summary = f"{len(check.valid)} valid citations"
+        await steps.finish(
+            run_id,
+            step,
+            ok=not check.needs_repair(bool(hits)),
+            summary=summary + ("; repair" if repair else ""),
+        )
+        if not repair:
+            return {}
+        valid_tags = [f"[{key}]" for key in hits]
+        note = repair_note(invalid_tags=check.invalid, valid_tags=valid_tags)
+        return {"messages": [HumanMessage(note)], "repaired": True}
+
+    def after_verify(state: AgentState) -> str:
+        return "agent" if isinstance(state["messages"][-1], HumanMessage) else "respond"
+
+    async def respond(state: AgentState) -> dict[str, Any]:
+        run_id = uuid.UUID(state["run_id"])
+        message = last_ai(state)
+        raw = str(message.text).strip() if message is not None else ""
+        hits = {key: hit_from_dict(value) for key, value in state.get("hits", {}).items()}
+        text, citations = rewrite_citations(raw, hits)
+        text = text or EMPTY_ANSWER
+        async with deps.session_factory() as session:
+            row = Message(
+                id=uuid.uuid4(),
+                conversation_id=uuid.UUID(state["conversation_id"]),
+                role="assistant",
+                content=text,
+                citations=citations,
+                run_id=run_id,
+            )
+            session.add(row)
+            await session.commit()
+            message_id = row.id
+        final = {"message_id": str(message_id), "text": text, "citations": citations}
+        await events.emit(run_id, "message.final", final)
+        return {"final": final}
+
+    graph: AgentGraph = StateGraph(AgentState)
+    nodes = {
+        "guard": guard,
+        "load_context": load_context,
+        "agent": agent,
+        "approval_gate": approval_gate,
+        "tools": tools,
+        "verify": verify,
+        "respond": respond,
+    }
+    for name, node in nodes.items():
+        graph.add_node(name, node)  # pyright: ignore[reportUnknownMemberType]
+    graph.add_edge(START, "guard")
+    graph.add_conditional_edges("guard", after_guard, ["load_context", END])
+    graph.add_edge("load_context", "agent")
+    graph.add_conditional_edges("agent", after_agent, ["approval_gate", "verify"])
+    graph.add_edge("approval_gate", "tools")
+    graph.add_edge("tools", "agent")
+    graph.add_conditional_edges("verify", after_verify, ["agent", "respond"])
+    graph.add_edge("respond", END)
+    return graph
+
+
+__all__ = [
+    "MAX_TOOL_STEPS",
+    "AgentDeps",
+    "AgentState",
+    "approval_id_for",
+    "approval_summary",
+    "build_graph",
+    "cite_key",
+    "collect_hits",
+    "tool_summary",
+]
