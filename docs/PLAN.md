@@ -5,8 +5,8 @@ Status legend: `todo` · `in progress` · `done`. Each task references `docs/SPE
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
 | 1 | Scaffold monorepo | medium | — | done |
-| 2 | Data model, auth, policy, audit | careful | 1 | todo |
-| 3 | Synthetic document generator | medium | 1 | todo |
+| 2 | Data model, auth, policy, audit | careful | 1 | done |
+| 3 | Synthetic document generator | medium | 1 | done |
 | 4 | Ingestion, embeddings, hybrid search | careful | 2, 3 | todo |
 | 5 | MCP tool servers + extraction | careful | 4 | todo |
 | 6 | LangGraph orchestrator + chat API | heavy | 5 | todo |
