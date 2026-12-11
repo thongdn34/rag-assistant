@@ -78,6 +78,20 @@ The api mints a short-lived (60 s) **service JWT** per run carrying `user_id`, `
 `run_id`, sent as `Authorization: Bearer` to the MCP servers. Each MCP tool re-checks the policy and filters data by the
 claims (defense in depth). MCP servers write their own audit rows (`source="mcp"`).
 
+**Approval-bound tokens.** Write tools (`requires_approval`) are rejected by the MCP server unless the token carries an
+approval claim `approved_tool` equal to the tool's canonical name, plus `approval_id`. The agent mints such a token
+only after the user approved that call, for that call only; the audit row of the write records `approval_id=<id>` in
+`detail`. Tokens without the claim (or approving another tool) get a `tool_denied` audit row and an error result.
+
+**MCP endpoints and result shape.** Each server is streamable HTTP (stateless, JSON responses) at
+`<MCP_BASE_URL>/<server>/mcp` (`/docs/mcp`, `/hr/mcp`, `/project/mcp`, `/extract/mcp`); the tool name on a server is the
+part after the dot (`project.create_rfi` → `create_rfi` on `project`). Success: `content[0].text` is what the model
+reads (JSON for data tools; for `docs.*` and `extract.*` a "data, not instructions" line followed by
+`<untrusted_document cite="doc:<id>#p<n>" title="…">` fences) and `structuredContent` is the JSON data (e.g. `docs.search`
+→ `hits[{document_id, title, page_no, score, snippet}]`). Errors: `isError: true`, the Vietnamese reason as the only text,
+`structuredContent = {"error": {"code", "message"}}` with `code` ∈ `unauthenticated | denied | invalid | not_found |
+conflict | internal`. Tools declare no output schema.
+
 ## 5. Data model (Postgres)
 
 - `departments(id, code, name, monthly_token_budget)`; `users(id, username, full_name, role[engineer|hr|admin], department_id, employee_id → employees (for `hr.my_leave_balance`), project_codes text[], acl_groups text[], created_at)`
@@ -111,7 +125,7 @@ Audit redaction: salary values and phone numbers never stored in `args_redacted`
 - `POST /chat/runs {conversation_id?, message}` → `{run_id, conversation_id}` · `GET /chat/runs/{id}/events` (SSE) · `POST /chat/runs/{id}/approval {approve, comment?}` · `POST /runs/{id}/feedback {rating, comment?}`
 - `GET /conversations` · `GET /conversations/{id}` (messages + citations)
 - `POST /documents` (multipart: `file, title?, project_code?, doc_type, acl_group`; PDF/PNG/JPEG ≤ 25 MB; 202 + document (`processing`, ingested in the background); 200 + existing document for identical bytes, 409 if that document is not readable by the caller; 403 if the caller cannot read the chosen `acl_group`/project) · `GET /documents` (ACL-filtered) · `GET /documents/{id}` · `GET /documents/{id}/pages/{n}` → `{page_no, text, ocr_confidence}` · `GET /documents/{id}/pages/{n}/image` (PNG). Unreadable documents are 404 on every read.
-- `POST /extract/acceptance-record` (multipart) → `{document_id, record, confidences, warnings}` · `POST /extract/acceptance-record/{document_id}/save {record}`
+- `POST /extract/acceptance-record` (multipart: `file`, `project_code?` defaulting to the user's first project; ingested synchronously as `doc_type=acceptance_record`, `acl_group=project-<code>`; same bytes → the existing document) → `{document_id, record, confidences, warnings}` where `record` is an `AcceptanceRecord` whose `inspection_date` may be `null` when unreadable and `confidences` maps each record field to 0–1 (< 0.7 = "kiểm tra lại"); 403 without project access or for roles without `extract.acceptance_record`, 413/415/422 for bad files, 502 when the LLM fails · `POST /extract/acceptance-record/{document_id}/save {record}` (complete `AcceptanceRecord`; its `project_code` selects the project) → `{id, project_code, document_id, created}` (saving the same document again replaces the record, `created: false`); 403 project/document access, 404 unknown project, 422 inconsistent record. A direct user action: no approval card, audited as `tool_call` of `project.save_acceptance_record` with `source="api"`.
 - Admin (`admin` only): `GET /admin/runs`, `GET /admin/runs/{id}` (with steps), `GET /admin/audit?event=&user=`, `GET /admin/skills?status=`, `PATCH /admin/skills/{id}`, `POST /admin/skills/{id}/approve|reject`, same three for `/admin/experiences`, `GET /admin/costs?group_by=department|day`, `GET /admin/metrics` (avg steps per task type with vs without skills)
 - `GET /healthz`
 

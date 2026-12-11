@@ -1,50 +1,50 @@
 """ASGI app for the **mcp** process (`uvicorn app.mcp_main:app --port 8100`).
 
-Task 5 mounts the FastMCP servers (`app/mcp_servers/`) here at `/docs`, `/hr`, `/project`, `/extract`.
-Pattern verified against the installed `mcp` SDK (1.30.0, `mcp/server/fastmcp/server.py`):
+Mounts the FastMCP servers (`app/mcp_servers/`) at `/docs`, `/hr`, `/project`, `/extract`; each serves
+streamable HTTP (stateless, JSON responses) at `/<server>/mcp`. Pattern verified against `mcp` 1.30.0:
 
-    docs = FastMCP("docs", stateless_http=True, json_response=True, host="0.0.0.0")
-    # `host` other than localhost disables the SDK's automatic DNS-rebinding protection, which would
-    # otherwise reject `Host: mcp:8100` inside the compose network (or pass `transport_security=` explicitly).
-    routes.append(Mount("/docs", app=docs.streamable_http_app()))   # endpoint: /docs/mcp
-    # (`streamable_http_path` defaults to "/mcp"; set it to "/" to serve at /docs/ instead.)
+    server = FastMCP("docs", stateless_http=True, json_response=True, transport_security=...)
+    Mount("/docs", app=server.streamable_http_app())   # endpoint: /docs/mcp
 
-Starlette does not run the lifespan of mounted sub-apps, so the parent lifespan must enter every
-server's session manager (`streamable_http_app()` creates it lazily, so call that first):
-
-    async with contextlib.AsyncExitStack() as stack:
-        for server in (docs, hr, project, extract):
-            await stack.enter_async_context(server.session_manager.run())
-        yield
+`transport_security` keeps DNS-rebinding protection but allows `Host: mcp:8100` (compose network) and
+localhost. Starlette does not run the lifespan of mounted sub-apps, so this app's lifespan enters every
+server's session manager (`streamable_http_app()` creates it lazily, so the mounts are built first).
+A session manager can only run once: `create_app()` builds fresh server instances each time.
 """
 
+import contextlib
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.routing import BaseRoute, Route
+from starlette.routing import BaseRoute, Mount, Route
 
+from app.core.db import dispose_engine, get_sessionmaker
 from app.core.logging import configure_logging
+from app.mcp_servers import create_servers
 
 
 async def healthz(_request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
-@asynccontextmanager
-async def lifespan(_app: Starlette) -> AsyncGenerator[None]:
-    # TODO(task 5): enter each FastMCP server's `session_manager.run()` here (see module docstring).
-    yield
-
-
-def create_app() -> Starlette:
+def create_app(session_factory: async_sessionmaker[AsyncSession] | None = None) -> Starlette:
     configure_logging()
-    routes: list[BaseRoute] = [
-        Route("/healthz", healthz, methods=["GET"]),
-        # TODO(task 5): Mount("/docs", ...), Mount("/hr", ...), Mount("/project", ...), Mount("/extract", ...)
-    ]
+    servers = create_servers(session_factory or get_sessionmaker())
+    routes: list[BaseRoute] = [Route("/healthz", healthz, methods=["GET"])]
+    routes.extend(Mount(f"/{name}", app=server.streamable_http_app()) for name, server in servers.items())
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncGenerator[None]:
+        async with contextlib.AsyncExitStack() as stack:
+            for server in servers.values():
+                await stack.enter_async_context(server.session_manager.run())
+            yield
+        if session_factory is None:
+            await dispose_engine()
+
     return Starlette(routes=routes, lifespan=lifespan)
 
 

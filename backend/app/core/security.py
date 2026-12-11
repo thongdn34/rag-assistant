@@ -25,6 +25,10 @@ class TokenError(Exception):
 class ServiceIdentity:
     ctx: UserContext
     run_id: uuid.UUID
+    approved_tool: str | None = None
+    """Canonical `server.tool` name the user approved for this call (write tools need it), else None."""
+    approval_id: uuid.UUID | None = None
+    """Id of the approval decision (recorded in the audit detail); set exactly when `approved_tool` is."""
 
 
 def _context_claims(ctx: UserContext) -> dict[str, Any]:
@@ -82,9 +86,27 @@ def create_user_token(ctx: UserContext, settings: Settings | None = None) -> str
     return _encode(_context_claims(ctx), USER_AUDIENCE, timedelta(minutes=settings.jwt_ttl_minutes), settings)
 
 
-def create_service_token(ctx: UserContext, run_id: uuid.UUID, settings: Settings | None = None) -> str:
+def create_service_token(
+    ctx: UserContext,
+    run_id: uuid.UUID,
+    settings: Settings | None = None,
+    *,
+    approved_tool: str | None = None,
+    approval_id: uuid.UUID | None = None,
+) -> str:
+    """Short-lived api→mcp token for one run.
+
+    Write tools (`TOOLS[...].requires_approval`) are rejected by the MCP servers unless the token carries
+    `approved_tool` equal to the tool being called. The agent mints such a token only after the user
+    approved that call, and only for that call (`approval_id` identifies the decision in the audit log).
+    """
+    if (approved_tool is None) != (approval_id is None):
+        raise ValueError("approved_tool and approval_id must be given together")
     settings = settings or get_settings()
-    claims = {**_context_claims(ctx), "run_id": str(run_id)}
+    claims: dict[str, Any] = {**_context_claims(ctx), "run_id": str(run_id)}
+    if approved_tool is not None and approval_id is not None:
+        claims["approved_tool"] = approved_tool
+        claims["approval_id"] = str(approval_id)
     return _encode(claims, SERVICE_AUDIENCE, timedelta(seconds=settings.service_jwt_ttl_seconds), settings)
 
 
@@ -94,10 +116,23 @@ def decode_user_token(token: str, settings: Settings | None = None) -> UserConte
 
 
 def decode_service_token(token: str, settings: Settings | None = None) -> ServiceIdentity:
-    """Validate an api→mcp service token (audience `mhc-mcp`, carries `run_id`). Raises TokenError."""
+    """Validate an api→mcp service token (audience `mhc-mcp`, carries `run_id` and optionally an
+    approval claim `approved_tool` + `approval_id`). Raises TokenError."""
     claims = _decode(token, SERVICE_AUDIENCE, settings or get_settings())
     try:
         run_id = uuid.UUID(str(claims["run_id"]))
+        approved_tool = claims.get("approved_tool")
+        raw_approval_id = claims.get("approval_id")
+        if (approved_tool is None) != (raw_approval_id is None):
+            raise ValueError("incomplete approval claim")
+        if approved_tool is not None and not isinstance(approved_tool, str):
+            raise ValueError("approved_tool must be a string")
+        approval_id = uuid.UUID(str(raw_approval_id)) if raw_approval_id is not None else None
     except (KeyError, ValueError) as exc:
         raise TokenError("invalid token claims") from exc
-    return ServiceIdentity(ctx=_context_from_claims(claims), run_id=run_id)
+    return ServiceIdentity(
+        ctx=_context_from_claims(claims),
+        run_id=run_id,
+        approved_tool=approved_tool,
+        approval_id=approval_id,
+    )

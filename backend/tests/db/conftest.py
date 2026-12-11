@@ -14,17 +14,24 @@ import pytest
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
 from psycopg import sql
+from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
+from starlette.applications import Starlette
 
 from alembic import command
-from app.api.deps import get_db, get_session_factory
+from app.api.deps import get_db, get_session_factory, load_user_context
 from app.core.settings import get_settings
 from app.main import create_app
+from app.mcp_main import create_app as create_mcp_app
+from app.models import User
+from app.policy import UserContext
 from scripts.seed import seed_all
+from tests.mcp_client import running
 
 DEFAULT_TEST_URL = "postgresql+asyncpg://mhc:mhc@localhost:5432/mhc_test"
+TEST_JWT_SECRET = "db-test-secret-0123456789abcdefghijklmnop"
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -125,7 +132,7 @@ async def seeded(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
 async def client(
     sessionmaker: async_sessionmaker[AsyncSession], seeded: None, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[AsyncClient]:
-    monkeypatch.setenv("JWT_SECRET", "db-test-secret-0123456789abcdefghijklmnop")
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
     get_settings.cache_clear()
     app = create_app()
 
@@ -137,3 +144,42 @@ async def client(
     app.dependency_overrides[get_session_factory] = lambda: sessionmaker
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
+
+
+# --- MCP / extraction fixtures (offline providers) ----------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def data_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One DATA_DIR for the whole session: documents dedupe by content hash across test modules, so a
+    document ingested by one test is reused (with its files) by later ones."""
+    return tmp_path_factory.mktemp("data")
+
+
+@pytest.fixture
+def offline_env(monkeypatch: pytest.MonkeyPatch, data_dir: Path) -> Path:
+    """Hash embeddings, mock LLM, a session-wide DATA_DIR and a fixed JWT secret."""
+    from app.llm.structured import get_structured_llm
+
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    monkeypatch.setenv("EMBEDDINGS_PROVIDER", "hash")
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    get_settings.cache_clear()
+    get_structured_llm.cache_clear()
+    return data_dir
+
+
+@pytest.fixture
+async def mcp_app(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: None, offline_env: Path
+) -> AsyncIterator[Starlette]:
+    async with running(create_mcp_app(session_factory=sessionmaker)) as app:
+        yield app
+
+
+async def user_context(session: AsyncSession, username: str) -> UserContext:
+    user_id = (await session.execute(select(User.id).where(User.username == username))).scalar_one()
+    ctx = await load_user_context(session, user_id)
+    assert ctx is not None
+    return ctx

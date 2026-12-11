@@ -186,7 +186,8 @@ def _spool_sync(source: BinaryIO, directory: Path) -> tuple[Path, str, str]:
     return path, digest.hexdigest(), mime
 
 
-async def _spool_upload(upload: UploadFile, directory: Path) -> tuple[Path, str, str]:
+async def spool_upload(upload: UploadFile, directory: Path) -> tuple[Path, str, str]:
+    """Spool an upload to `directory` (≤ 25 MB, PDF/PNG/JPEG) → (temp path, sha256, mime); HTTP errors."""
     try:
         return await asyncio.to_thread(_spool_sync, upload.file, directory)
     except _UploadRejected as exc:
@@ -231,7 +232,7 @@ async def upload_document(
             raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Dự án {project} không tồn tại.")
 
     filename = safe_filename(file.filename or "upload")
-    tmp_path, sha256, mime = await _spool_upload(file, get_settings().data_dir / "tmp")
+    tmp_path, sha256, mime = await spool_upload(file, get_settings().data_dir / "tmp")
     try:
         registration = await register_document(
             session,

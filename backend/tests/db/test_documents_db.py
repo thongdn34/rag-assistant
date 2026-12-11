@@ -39,12 +39,6 @@ SAFETY_B = "safety-plan-mhc-b.pdf"
 TEXT_DOCS = {REBAR, LEAVE, SALARY, SAFETY_B}
 
 
-@pytest.fixture(scope="session")
-def data_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    # Session-scoped: documents ingested by one test are reused (by hash) in later ones.
-    return tmp_path_factory.mktemp("data")
-
-
 @pytest.fixture(autouse=True)
 def _offline_env(monkeypatch: pytest.MonkeyPatch, data_dir: Path) -> None:
     monkeypatch.setenv("DATA_DIR", str(data_dir))

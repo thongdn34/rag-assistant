@@ -120,3 +120,49 @@ def test_missing_or_bad_claims_are_rejected() -> None:
     )
     with pytest.raises(TokenError):
         decode_service_token(service, _settings())  # no run_id
+
+
+def test_service_token_without_approval_has_no_claim() -> None:
+    settings = _settings()
+    identity = decode_service_token(create_service_token(ENGINEER, uuid.uuid4(), settings), settings)
+    assert identity.approved_tool is None
+    assert identity.approval_id is None
+
+
+def test_service_token_carries_approval_claim() -> None:
+    settings = _settings()
+    approval_id = uuid.uuid4()
+    token = create_service_token(
+        ENGINEER, uuid.uuid4(), settings, approved_tool="project.create_rfi", approval_id=approval_id
+    )
+    identity = decode_service_token(token, settings)
+    assert identity.approved_tool == "project.create_rfi"
+    assert identity.approval_id == approval_id
+
+
+def test_service_token_approval_claim_must_be_complete() -> None:
+    settings = _settings()
+    with pytest.raises(ValueError):
+        create_service_token(ENGINEER, uuid.uuid4(), settings, approved_tool="project.create_rfi")
+    with pytest.raises(ValueError):
+        create_service_token(ENGINEER, uuid.uuid4(), settings, approval_id=uuid.uuid4())
+    # A hand-made token with half an approval claim is rejected.
+    now = datetime.now(UTC)
+    forged = jwt.encode(
+        {
+            "sub": str(ENGINEER.user_id),
+            "username": ENGINEER.username,
+            "role": ENGINEER.role,
+            "department": ENGINEER.department_code,
+            "run_id": str(uuid.uuid4()),
+            "approved_tool": "project.create_rfi",
+            "aud": SERVICE_AUDIENCE,
+            "iss": ISSUER,
+            "iat": now,
+            "exp": now + timedelta(seconds=60),
+        },
+        SECRET,
+        algorithm=ALGORITHM,
+    )
+    with pytest.raises(TokenError):
+        decode_service_token(forged, settings)
