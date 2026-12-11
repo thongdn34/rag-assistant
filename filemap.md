@@ -92,9 +92,20 @@
 - `backend/tests/test_learning.py` — reflection eligibility, transcript fencing, mock reflection/experience responders, tool cleanup, steps diff
 - `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
-- `web/src/app/` — `layout.tsx` (Inter + vi subset, providers), `providers.tsx` (QueryClient), `page.tsx` placeholder + test
-- `web/src/components/ui/` — shadcn/ui components (Base UI primitives)
-- `web/src/lib/` — `utils.ts` (`cn`), `env.ts` (`API_URL` from `NEXT_PUBLIC_API_URL`)
+- `web/next.config.ts` — standalone output, `cacheComponents: false` (client-rendered portal), Tailwind turbopack loader
+- `web/src/app/` — `layout.tsx` (Inter + vi subset, `lang="vi"`), `providers.tsx` (next-themes, QueryClient, AuthProvider, Tooltip, sonner Toaster), `globals.css` (design tokens light/dark, focus ring, `.markdown`), `page.tsx` (redirect to `/chat`)
+- `web/src/app/login/page.tsx` — demo login: three hardcoded user cards → `POST /auth/demo-login`
+- `web/src/app/(portal)/` — authenticated shell (`layout.tsx`: `RequireAuth` + `TopBar`); `chat/layout.tsx` hosts `ChatWorkspace` (pages `chat/page.tsx`, `chat/[conversationId]/page.tsx` render nothing), `documents/`, `extract/` and `admin/` (placeholders, task 9; admin redirects non-admins)
+- `web/src/components/app-shell/` — `top-bar.tsx` (logo, nav, active underline), `user-menu.tsx`, `theme-toggle.tsx`, `require-auth.tsx` (client guard → `/login`)
+- `web/src/components/chat/` — `chat-workspace.tsx` (3 columns ≥1280 px, Sheets below; send, approvals, selection), `use-run-streams.ts` (SSE run views keyed by run id), `turns.ts` (messages → turns, phases), `assistant-turn.tsx` (bubbles, streamed text, status line, citation chips), `markdown.tsx` (react-markdown + GFM, no raw HTML, `[n]` → superscript buttons), `approval-card.tsx`, `trace-panel.tsx`, `feedback-bar.tsx`, `conversation-list.tsx`, `composer.tsx`, `empty-state.tsx` (role suggestions), `chat-context.tsx`
+- `web/src/components/documents/` — `documents-page.tsx` (table, 3 s polling while processing), `upload-dialog.tsx` (multipart upload form + client file checks)
+- `web/src/components/common/` — `page-viewer-sheet.tsx` (page image via authorized blob + text with snippet `<mark>`, prev/next), `role-badge.tsx`
+- `web/src/components/ui/` — shadcn/ui components (Base UI primitives; close labels in Vietnamese)
+- `web/src/lib/` — `utils.ts` (`cn`), `env.ts` (`API_URL` from `NEXT_PUBLIC_API_URL`), `format.ts` (vi-VN numbers, dates, relative time, initials), `labels.ts` (roles, departments, ACL groups, doc types, tool labels/activity lines, arg humanizer)
+- `web/src/lib/api/` — `client.ts` (`apiFetch`/`apiJson`: Bearer header, `ApiError` with the backend `detail`, 401 → logout), `endpoints.ts` (typed calls), `types.ts` (zod schemas of SPEC §7 payloads)
+- `web/src/lib/auth/` — `store.ts` (`mhc.session` in localStorage, subscribable), `session.tsx` (`AuthProvider`, `useAuth`, `useSession`)
+- `web/src/lib/sse/` — `events.ts` (zod event schemas, `parseRunEvent`, unknown types tolerated), `reducer.ts` (pure `runReducer` → run view model, seq de-duplication), `stream.ts` (fetch + eventsource-parser, `Last-Event-ID` reconnect with backoff, stops on `run.completed`/`run.failed`)
+- `web/src/lib/chat/` — `citations.ts` (`[n]` marker parsing/linking, `[doc:…]` stripping for streamed text), `highlight.ts` (snippet → page-text range)
 - `web/vitest.config.mts` / `web/vitest.setup.ts` — Vitest + Testing Library (jsdom)
 - `web/Dockerfile` — standalone output image; `NEXT_PUBLIC_API_URL` build arg
 - `web/AGENTS.md` — Next.js-generated agent notes (read `web/node_modules/next/dist/docs/`)
