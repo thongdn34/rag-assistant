@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+# Node
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+# Env / secrets
+.env
+.env.*
+!.env.example
+# Data
+/data/uploads/
+/data/pages/
+/data/models/
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
