@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.pool import NullPool
 
 from alembic import command
-from app.api.deps import get_db
+from app.api.deps import get_db, get_session_factory
 from app.core.settings import get_settings
 from app.main import create_app
 from scripts.seed import seed_all
@@ -118,7 +118,7 @@ async def session(sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncIterat
 @pytest.fixture
 async def seeded(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
     async with sessionmaker() as s:
-        await seed_all(s)
+        await seed_all(s, documents=False)
 
 
 @pytest.fixture
@@ -134,5 +134,6 @@ async def client(
             yield s
 
     app.dependency_overrides[get_db] = _get_db
+    app.dependency_overrides[get_session_factory] = lambda: sessionmaker
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c

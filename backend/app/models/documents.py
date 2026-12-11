@@ -34,6 +34,8 @@ class Document(Base):
     title: Mapped[str] = mapped_column(Text)
     filename: Mapped[str] = mapped_column(Text)
     mime: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str | None] = mapped_column(Text, unique=True)
+    """Hex sha256 of the original file; ingestion is idempotent on it."""
     project_code: Mapped[str | None] = mapped_column(
         Text, ForeignKey("projects.code", ondelete="SET NULL"), index=True
     )

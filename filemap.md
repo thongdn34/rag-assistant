@@ -4,7 +4,7 @@
 - `docs/SPEC.md` — specification: goals, architecture, data model, policy, API/SSE contract, UI, demo scenarios
 - `docs/PLAN.md` — task list with status
 - `Makefile` — up/down/logs/migrate/seed/eval (Docker) and test/lint/typecheck/fmt/dev-* (local uv + pnpm)
-- `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web; volumes `pg_data`, `hf_cache`, `app_data`
+- `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web; volumes `pg_data`, `hf_cache`, `app_data`; `data/seed` mounted read-only at `/seed` (`SEED_DIR`) in api/mcp
 - `.env.example` — every env var with safe defaults (copy to `.env`; compose overrides in-network URLs)
 - `backend/` — uv project (Python 3.12), one image for the api and mcp processes
 - `backend/pyproject.toml` / `backend/uv.lock` — pinned deps; ruff, pyright (strict on `app/`), pytest config
@@ -15,7 +15,7 @@
 - `backend/app/core/logging.py` — structlog JSON config
 - `backend/app/core/db.py` — lazy async engine, session factory, `get_session`, `ping_db`
 - `backend/app/api/health.py` — `/healthz` router (`get_db_ping` dependency for tests)
-- `backend/app/api/deps.py` — FastAPI deps: `get_db`, `current_user` (401), `require_role(*roles)` (403), `load_user_context`
+- `backend/app/api/deps.py` — FastAPI deps: `get_db`, `get_session_factory` (background tasks), `current_user` (401), `require_role(*roles)` (403), `load_user_context`
 - `backend/app/api/auth.py` — `POST /auth/demo-login`, `GET /me` (`UserOut`)
 - `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`)
 - `backend/app/models/base.py` — SQLAlchemy `Base` (naming convention)
@@ -29,14 +29,24 @@
 - `backend/app/models/learning.py` — skills, experiences, feedback (HNSW on embeddings)
 - `backend/app/policy/context.py` — `Role`, `AclGroup`, frozen `UserContext`
 - `backend/app/policy/tools.py` — tool registry `TOOLS` (`server.tool` names, write/approval flags, Vietnamese labels)
-- `backend/app/policy/rules.py` — `allowed_tools`, `check_tool` → `Decision`, `requires_approval`, `can_read_acl`, `readable_acl_groups`, `can_access_project`
+- `backend/app/policy/rules.py` — `allowed_tools`, `check_tool` → `Decision`, `requires_approval`, `can_read_acl`, `readable_acl_groups`, `readable_project_codes`, `can_access_project`, `can_read_document`
 - `backend/app/policy/redact.py` — `redact(tool, value)`: salary/phone keys and phone numbers in text → `"[redacted]"`, JSON-safe
 - `backend/app/audit/writer.py` — `record(...)` audit writer (redacted args, sha256 `result_hash`)
 - `backend/app/audit/cost.py` — price table, `cost_usd`, monthly department token budget (`department_tokens_used`, `is_over_budget`)
-- `backend/app/{llm,embeddings,ingestion,search,mcp_servers,agent,learning}/` — empty modules (SPEC §4)
+- `backend/app/core/text.py` — NFC + whitespace/hyphenation tidy (`tidy_text`), length-preserving `fold_diacritics`, `words`
+- `backend/app/embeddings/` — `Embeddings` protocol (`base.py`), `BgeEmbeddings` http client (`bge.py`: batching, timeout, retry ×2), `HashEmbeddings` (`hashing.py`: signed feature hashing, offline), `get_embeddings()` (`factory.py`, `EMBEDDINGS_PROVIDER`)
+- `backend/app/ingestion/extract.py` — `extract_pages`: pypdfium2 text layer per page, Tesseract `vie+eng` OCR for pages with < 30 chars (300 dpi, mean confidence), 150 dpi viewer PNGs, PNG/JPEG uploads; `sniff_mime`
+- `backend/app/ingestion/chunking.py` — `chunk_pages` (~1,800 chars / ~200 overlap, per page, heading/paragraph-aware), `embedding_text` (title prefix for vectors only)
+- `backend/app/ingestion/pipeline.py` — `register_document` (sha256 dedupe, original under `DATA_DIR/uploads`, commits `processing` row), `process_document` (pages + chunks + `ready` in one transaction, else `failed` + `error`), `ingest_document`
+- `backend/app/search/fusion.py` — pure `rrf_fuse` (k=60), `make_snippet`, `query_terms`
+- `backend/app/search/hybrid.py` — `hybrid_search` → `SearchHit`s: all search SQL (pgvector top-20 + full-text top-20, ACL filter in SQL mirroring `can_read_document`), `access_params`
+- `backend/app/api/documents.py` — `POST/GET /documents`, `GET /documents/{id}`, page text + page image (SPEC §7); 404 for unreadable documents
+- `backend/app/{llm,mcp_servers,agent,learning}/` — empty modules (SPEC §4)
 - `backend/alembic/` + `backend/alembic.ini` — async env.py using settings and `app.models` metadata
 - `backend/alembic/versions/0001_initial_schema.py` — extensions (vector, unaccent, pgcrypto), `immutable_unaccent`, all tables + indexes
-- `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs); `seed_documents()` hook for task 4; `python -m scripts.seed`
+- `backend/alembic/versions/0002_documents_sha256.py` — `documents.sha256` (unique)
+- `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin; `python -m scripts.seed`
+- `backend/scripts/search_cli.py` — `python -m scripts.search_cli --user an.nguyen --query "…"` (manual hybrid-search check)
 - `backend/scripts/run_evals.py` — placeholder (task 10)
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/extraction/schema.py` — `AcceptanceRecord` / `Participant` Pydantic models (ground truth + extraction output)
@@ -44,7 +54,8 @@
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
 - `backend/tests/test_policy.py` / `test_redact.py` / `test_security.py` / `test_cost.py` — pure unit tests (role × tool matrix, redaction, JWT, cost)
-- `backend/tests/db/` — `db`-marked integration tests on a throwaway `mhc_test` DB (`TEST_DATABASE_URL`): migrations, seed, auth API, audit, budget
+- `backend/tests/test_policy_documents.py` / `test_chunking.py` / `test_embeddings.py` / `test_fusion.py` / `test_extract.py` — document policy, chunking + text tidy, hash/bge embeddings, RRF + snippets, extraction/OCR routing (real OCR skipped without `tesseract`)
+- `backend/tests/db/` — `db`-marked integration tests on a throwaway `mhc_test` DB (`TEST_DATABASE_URL`): migrations, seed, auth API, audit, budget, documents (`test_documents_db.py`: ingestion, search ACL, documents API; OCR cases need `tesseract`)
 - `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
 - `web/src/app/` — `layout.tsx` (Inter + vi subset, providers), `providers.tsx` (QueryClient), `page.tsx` placeholder + test

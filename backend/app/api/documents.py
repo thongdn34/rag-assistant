@@ -1,0 +1,318 @@
+"""Document endpoints (SPEC §7): upload (ingested in a background task), ACL-filtered list, detail,
+page text and page image.
+
+Every read applies `app.policy` document rules; a document the caller may not read is a 404 (its
+existence is not revealed). Uploads are limited to PDF/PNG/JPEG (sniffed from the bytes) up to 25 MB.
+"""
+
+import asyncio
+import hashlib
+import re
+import tempfile
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, BinaryIO
+
+import structlog
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.api.deps import CurrentUser, DbSession, SessionFactory
+from app.audit import record
+from app.core.settings import get_settings
+from app.ingestion import (
+    SUPPORTED_MIMES,
+    process_document,
+    register_document,
+    resolve_data_path,
+    safe_filename,
+    sniff_mime,
+)
+from app.models import Document, DocumentPage, Project
+from app.policy import (
+    ACL_GROUPS,
+    UserContext,
+    acl_denied_reason,
+    can_access_project,
+    can_read_acl,
+    can_read_document,
+    project_denied_reason,
+    readable_acl_groups,
+    readable_project_codes,
+)
+
+log = structlog.get_logger(__name__)
+
+router = APIRouter(prefix="/documents", tags=["documents"])
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+_MULTIPART_OVERHEAD = 64 * 1024
+_DOC_TYPE_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+_NOT_FOUND = "Không tìm thấy tài liệu."
+_TOO_LARGE = "Tệp vượt quá dung lượng cho phép (25 MB)."
+
+
+class DocumentOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    project_code: str | None
+    doc_type: str
+    acl_group: str
+    page_count: int
+    ocr_used: bool
+    status: str
+    created_at: datetime
+
+    @classmethod
+    def from_row(cls, doc: Document) -> "DocumentOut":
+        return cls(
+            id=doc.id,
+            title=doc.title,
+            project_code=doc.project_code,
+            doc_type=doc.doc_type,
+            acl_group=doc.acl_group,
+            page_count=doc.page_count,
+            ocr_used=doc.ocr_used,
+            status=doc.status,
+            created_at=doc.created_at,
+        )
+
+
+class DocumentDetailOut(DocumentOut):
+    filename: str
+    mime: str
+    error: str | None
+
+    @classmethod
+    def from_row(cls, doc: Document) -> "DocumentDetailOut":
+        return cls(
+            **DocumentOut.from_row(doc).model_dump(),
+            filename=doc.filename,
+            mime=doc.mime,
+            error=doc.error,
+        )
+
+
+class PageOut(BaseModel):
+    page_no: int
+    text: str
+    ocr_confidence: float | None
+
+
+def readable_documents_clause(ctx: UserContext) -> ColumnElement[bool]:
+    """ORM form of `can_read_document` (any status) for list queries."""
+    conditions: list[ColumnElement[bool]] = [Document.acl_group.in_(readable_acl_groups(ctx))]
+    codes = readable_project_codes(ctx)
+    if codes is not None:
+        conditions.append(or_(Document.project_code.is_(None), Document.project_code.in_(codes)))
+    return and_(*conditions)
+
+
+def _can_read(ctx: UserContext, doc: Document) -> bool:
+    return can_read_document(ctx, acl_group=doc.acl_group, project_code=doc.project_code)
+
+
+async def _readable_document(session: AsyncSession, ctx: UserContext, document_id: uuid.UUID) -> Document:
+    doc = await session.get(Document, document_id)
+    if doc is None or not _can_read(ctx, doc):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
+    return doc
+
+
+async def _process_in_background(
+    session_factory: async_sessionmaker[AsyncSession], document_id: uuid.UUID
+) -> None:
+    try:
+        async with session_factory() as session:
+            await process_document(session, document_id)
+    except Exception:
+        log.exception("background ingestion crashed", document_id=str(document_id))
+
+
+def _error(code: int, detail: str) -> HTTPException:
+    return HTTPException(status_code=code, detail=detail)
+
+
+class _UploadRejected(Exception):
+    def __init__(self, code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+def _spool_sync(source: BinaryIO, directory: Path) -> tuple[Path, str, str]:
+    """Copy the received upload to a temp file (≤ 25 MB) → (path, sha256, sniffed mime)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    size = 0
+    head = b""
+    fd, name = tempfile.mkstemp(prefix="upload-", dir=directory)
+    path = Path(name)
+    try:
+        with open(fd, "wb") as out:
+            source.seek(0)
+            while block := source.read(1 << 20):
+                size += len(block)
+                if size > MAX_UPLOAD_BYTES:
+                    raise _UploadRejected(status.HTTP_413_CONTENT_TOO_LARGE, _TOO_LARGE)
+                if len(head) < 8:
+                    head += block[: 8 - len(head)]
+                digest.update(block)
+                out.write(block)
+        if size == 0:
+            raise _UploadRejected(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tệp tải lên rỗng.")
+        mime = sniff_mime(head)
+        if mime is None or mime not in SUPPORTED_MIMES:
+            raise _UploadRejected(
+                status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Chỉ hỗ trợ tệp PDF, PNG hoặc JPEG."
+            )
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path, digest.hexdigest(), mime
+
+
+async def _spool_upload(upload: UploadFile, directory: Path) -> tuple[Path, str, str]:
+    try:
+        return await asyncio.to_thread(_spool_sync, upload.file, directory)
+    except _UploadRejected as exc:
+        raise _error(exc.code, exc.detail) from exc
+
+
+@router.post("", status_code=status.HTTP_202_ACCEPTED)
+async def upload_document(
+    request: Request,
+    response: Response,
+    background: BackgroundTasks,
+    ctx: CurrentUser,
+    session: DbSession,
+    session_factory: SessionFactory,
+    file: Annotated[UploadFile, File()],
+    doc_type: Annotated[str, Form()],
+    acl_group: Annotated[str, Form()],
+    title: Annotated[str | None, Form()] = None,
+    project_code: Annotated[str | None, Form()] = None,
+) -> DocumentDetailOut:
+    """Store the file, register the document (`processing`) and ingest it in a background task.
+
+    202 for a new document; 200 with the existing document when the same bytes were already uploaded
+    (409 if that existing document is not readable by the caller).
+    """
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD:
+        raise _error(status.HTTP_413_CONTENT_TOO_LARGE, _TOO_LARGE)
+
+    doc_type = doc_type.strip()
+    if not _DOC_TYPE_RE.match(doc_type):
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "Loại tài liệu không hợp lệ.")
+    if acl_group not in ACL_GROUPS:
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "Nhóm quyền truy cập không hợp lệ.")
+    if not can_read_acl(ctx, acl_group):
+        raise _error(status.HTTP_403_FORBIDDEN, acl_denied_reason())
+    project = (project_code or "").strip() or None
+    if project is not None:
+        if not can_access_project(ctx, project):
+            raise _error(status.HTTP_403_FORBIDDEN, project_denied_reason(project))
+        if await session.get(Project, project) is None:
+            raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Dự án {project} không tồn tại.")
+
+    filename = safe_filename(file.filename or "upload")
+    tmp_path, sha256, mime = await _spool_upload(file, get_settings().data_dir / "tmp")
+    try:
+        registration = await register_document(
+            session,
+            file_path=tmp_path,
+            title=(title or "").strip() or Path(filename).stem,
+            filename=filename,
+            mime=mime,
+            project_code=project,
+            doc_type=doc_type,
+            acl_group=acl_group,
+            uploaded_by=ctx.user_id,
+            sha256=sha256,
+        )
+    finally:
+        await asyncio.to_thread(tmp_path.unlink, True)
+
+    doc = registration.document
+    if not registration.created and not _can_read(ctx, doc):
+        raise _error(status.HTTP_409_CONFLICT, "Tài liệu này đã tồn tại trong hệ thống.")
+    await record(
+        session,
+        source="api",
+        ctx=ctx,
+        event="upload",
+        args={
+            "filename": filename,
+            "title": doc.title,
+            "doc_type": doc_type,
+            "acl_group": acl_group,
+            "project_code": project,
+            "sha256": sha256,
+        },
+        detail=f"document_id={doc.id}" + ("" if registration.created else " duplicate"),
+    )
+    await session.commit()
+    if registration.created:
+        background.add_task(_process_in_background, session_factory, doc.id)
+    else:
+        response.status_code = status.HTTP_200_OK
+    return DocumentDetailOut.from_row(doc)
+
+
+@router.get("")
+async def list_documents(ctx: CurrentUser, session: DbSession) -> list[DocumentOut]:
+    rows = (
+        await session.execute(
+            select(Document)
+            .where(readable_documents_clause(ctx))
+            .order_by(Document.created_at.desc(), Document.title)
+        )
+    ).scalars()
+    return [DocumentOut.from_row(doc) for doc in rows]
+
+
+@router.get("/{document_id}")
+async def get_document(document_id: uuid.UUID, ctx: CurrentUser, session: DbSession) -> DocumentDetailOut:
+    return DocumentDetailOut.from_row(await _readable_document(session, ctx, document_id))
+
+
+async def _readable_page(
+    session: AsyncSession, ctx: UserContext, document_id: uuid.UUID, page_no: int
+) -> DocumentPage:
+    await _readable_document(session, ctx, document_id)
+    page = await session.get(DocumentPage, (document_id, page_no))
+    if page is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy trang.")
+    return page
+
+
+@router.get("/{document_id}/pages/{page_no}")
+async def get_page(document_id: uuid.UUID, page_no: int, ctx: CurrentUser, session: DbSession) -> PageOut:
+    page = await _readable_page(session, ctx, document_id, page_no)
+    return PageOut(page_no=page.page_no, text=page.text, ocr_confidence=page.ocr_confidence)
+
+
+@router.get("/{document_id}/pages/{page_no}/image", response_class=FileResponse)
+async def get_page_image(
+    document_id: uuid.UUID, page_no: int, ctx: CurrentUser, session: DbSession
+) -> FileResponse:
+    page = await _readable_page(session, ctx, document_id, page_no)
+    path = resolve_data_path(page.image_path) if page.image_path else None
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy ảnh trang.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})

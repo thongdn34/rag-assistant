@@ -10,8 +10,10 @@ x-backend: &backend
     EMBEDDER_URL: http://embedder:8200
     MCP_BASE_URL: http://mcp:8100
     DATA_DIR: /data
+    SEED_DIR: /seed
   volumes:
     - app_data:/data
+    - ./data/seed:/seed:ro
   restart: unless-stopped
 
 services:

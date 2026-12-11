@@ -1,0 +1,242 @@
+"""Document ingestion: store original → extract pages (text layer / OCR) → chunk → embed → write rows.
+
+Idempotent by content hash (`documents.sha256`, unique). Write order keeps a partial run safe:
+
+1. `register_document` saves the original under `DATA_DIR/uploads/<id>/<filename>` and commits the
+   `documents` row with status `processing` (or returns the existing row for the same bytes).
+2. `process_document` extracts, renders page PNGs to `DATA_DIR/pages/<id>/<page_no>.png`, chunks, embeds,
+   then writes pages + chunks and flips the status to `ready` in **one** transaction. Any failure rolls that
+   back and commits status `failed` with an `error`, so there is never a half-written `ready` document.
+
+`document_pages.image_path` is stored relative to `DATA_DIR` (e.g. `pages/<id>/3.png`); resolve it with
+`resolve_data_path`.
+"""
+
+import asyncio
+import hashlib
+import shutil
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+import structlog
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.settings import get_settings
+from app.core.text import nfc
+from app.embeddings import Embeddings, get_embeddings
+from app.ingestion.chunking import chunk_pages, embedding_text
+from app.ingestion.extract import PageContent, extract_pages
+from app.models import Chunk as ChunkRow
+from app.models import Document, DocumentPage
+
+log = structlog.get_logger(__name__)
+
+ERROR_MAX_CHARS = 500
+_UNSAFE_FILENAME_CHARS = str.maketrans({c: "_" for c in '/\\:*?"<>|\x00'})
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def safe_filename(filename: str) -> str:
+    """Basename only, no path separators or control characters; never empty or a dot-name."""
+    name = nfc(Path(filename.replace("\\", "/")).name).translate(_UNSAFE_FILENAME_CHARS).strip()
+    name = "".join(ch for ch in name if ch.isprintable())
+    if not name or name.startswith("."):
+        name = f"upload{Path(name).suffix}" if name else "upload"
+    return name[:200]
+
+
+def data_dir() -> Path:
+    return get_settings().data_dir.resolve()
+
+
+def resolve_data_path(relative: str) -> Path | None:
+    """Absolute path for a `DATA_DIR`-relative path, or None if it escapes `DATA_DIR`."""
+    root = data_dir()
+    candidate = (root / relative).resolve()
+    return candidate if candidate.is_relative_to(root) else None
+
+
+@dataclass(frozen=True, slots=True)
+class Registration:
+    document: Document
+    created: bool
+    """False when a document with the same content already existed (and was not in a failed state)."""
+
+
+async def register_document(
+    session: AsyncSession,
+    *,
+    file_path: Path,
+    title: str,
+    filename: str,
+    mime: str,
+    project_code: str | None,
+    doc_type: str,
+    acl_group: str,
+    uploaded_by: uuid.UUID | None,
+    sha256: str | None = None,
+) -> Registration:
+    """Store the original and commit a `processing` document row (or return the existing one).
+
+    A previous `failed` attempt for the same bytes is reused: its metadata is refreshed and it is
+    returned with `created=True` so the caller processes it again.
+    """
+    digest = sha256 or sha256_file(file_path)
+    existing = (await session.execute(select(Document).where(Document.sha256 == digest))).scalar_one_or_none()
+    if existing is not None and existing.status != "failed":
+        return Registration(existing, created=False)
+
+    document = existing or Document(id=uuid.uuid4(), sha256=digest)
+    clean_name = safe_filename(filename)
+    document.title = nfc(title).strip() or Path(clean_name).stem
+    document.filename = clean_name
+    document.mime = mime
+    document.project_code = project_code
+    document.doc_type = doc_type
+    document.acl_group = acl_group
+    document.uploaded_by = uploaded_by
+    document.status = "processing"
+    document.error = None
+
+    upload_dir = data_dir() / "uploads" / str(document.id)
+    await asyncio.to_thread(_store_original, file_path, upload_dir / clean_name)
+
+    session.add(document)
+    try:
+        await session.commit()
+    except IntegrityError:
+        # Lost a race with a concurrent upload of the same bytes.
+        await session.rollback()
+        await asyncio.to_thread(shutil.rmtree, upload_dir, True)
+        winner = (await session.execute(select(Document).where(Document.sha256 == digest))).scalar_one()
+        return Registration(winner, created=False)
+    return Registration(document, created=True)
+
+
+def _store_original(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.resolve() != target.resolve():
+        shutil.copyfile(source, target)
+
+
+def original_path(document: Document) -> Path:
+    return data_dir() / "uploads" / str(document.id) / document.filename
+
+
+def _write_page_images(document_id: uuid.UUID, pages: list[PageContent]) -> dict[int, str]:
+    page_dir = data_dir() / "pages" / str(document_id)
+    page_dir.mkdir(parents=True, exist_ok=True)
+    paths: dict[int, str] = {}
+    for page in pages:
+        (page_dir / f"{page.page_no}.png").write_bytes(page.image_png_bytes)
+        paths[page.page_no] = f"pages/{document_id}/{page.page_no}.png"
+    return paths
+
+
+def _error_message(exc: BaseException) -> str:
+    message = f"{type(exc).__name__}: {exc}".strip()
+    return message[:ERROR_MAX_CHARS]
+
+
+async def process_document(
+    session: AsyncSession, document_id: uuid.UUID, *, embeddings: Embeddings | None = None
+) -> Document:
+    """Extract, chunk, embed and store a registered document. Never raises for processing errors:
+    the document ends `ready` or `failed` (with `error`)."""
+    document = await session.get(Document, document_id)
+    if document is None:
+        raise LookupError(f"document {document_id} not found")
+    title, source = document.title, original_path(document)
+    await session.commit()  # no transaction held open during OCR / embedding
+    embedder = embeddings or get_embeddings()
+    started = time.perf_counter()
+    try:
+        pages = await extract_pages(source)
+        image_paths = await asyncio.to_thread(_write_page_images, document_id, pages)
+        chunks = chunk_pages(pages)
+        vectors = await embedder.embed([embedding_text(title, c.text) for c in chunks], "passage")
+
+        document = await session.get(Document, document_id, populate_existing=True)
+        if document is None:
+            raise LookupError(f"document {document_id} was deleted during ingestion")
+        await session.execute(delete(ChunkRow).where(ChunkRow.document_id == document.id))
+        await session.execute(delete(DocumentPage).where(DocumentPage.document_id == document.id))
+        session.add_all(
+            DocumentPage(
+                document_id=document.id,
+                page_no=page.page_no,
+                text=page.text,
+                ocr_confidence=page.ocr_confidence,
+                image_path=image_paths[page.page_no],
+            )
+            for page in pages
+        )
+        session.add_all(
+            ChunkRow(document_id=document.id, page_no=c.page_no, ord=c.ord, text=c.text, embedding=vector)
+            for c, vector in zip(chunks, vectors, strict=True)
+        )
+        document.page_count = len(pages)
+        document.ocr_used = any(page.ocr_used for page in pages)
+        document.status = "ready"
+        document.error = None
+        await session.commit()
+    except Exception as exc:
+        await session.rollback()
+        log.exception("document ingestion failed", document_id=str(document_id))
+        failed = await session.get(Document, document_id)
+        if failed is None:
+            raise
+        failed.status = "failed"
+        failed.error = _error_message(exc)
+        await session.commit()
+        return failed
+    log.info(
+        "document ingested",
+        document_id=str(document.id),
+        pages=document.page_count,
+        chunks=len(chunks),
+        ocr_used=document.ocr_used,
+        seconds=round(time.perf_counter() - started, 2),
+    )
+    return document
+
+
+async def ingest_document(
+    session: AsyncSession,
+    *,
+    file_path: Path,
+    title: str,
+    filename: str,
+    mime: str,
+    project_code: str | None,
+    doc_type: str,
+    acl_group: str,
+    uploaded_by: uuid.UUID | None,
+    embeddings: Embeddings | None = None,
+) -> Document:
+    """Register + process in one call (seed, scripts, tests). Same bytes → the existing document."""
+    registration = await register_document(
+        session,
+        file_path=file_path,
+        title=title,
+        filename=filename,
+        mime=mime,
+        project_code=project_code,
+        doc_type=doc_type,
+        acl_group=acl_group,
+        uploaded_by=uploaded_by,
+    )
+    if not registration.created:
+        return registration.document
+    return await process_document(session, registration.document.id, embeddings=embeddings)

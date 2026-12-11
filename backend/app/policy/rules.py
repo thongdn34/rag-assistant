@@ -80,13 +80,29 @@ def can_read_acl(ctx: UserContext, acl_group: str) -> bool:
     return acl_group in readable_acl_groups(ctx)
 
 
+def readable_project_codes(ctx: UserContext) -> tuple[str, ...] | None:
+    """Projects whose data `ctx` may read; `None` means every project (admin).
+
+    Engineers: only their own projects. HR (and any other role): none. SQL filters use this helper so
+    they cannot drift from `can_access_project`.
+    """
+    if ctx.role == "admin":
+        return None
+    if ctx.role == "engineer":
+        return ctx.project_codes
+    return ()
+
+
 def can_access_project(ctx: UserContext, project_code: str) -> bool:
     """Engineers: only their own projects. HR: no project data. Admin: every project."""
-    if ctx.role == "admin":
-        return True
-    if ctx.role == "engineer":
-        return project_code in ctx.project_codes
-    return False
+    codes = readable_project_codes(ctx)
+    return codes is None or project_code in codes
+
+
+def can_read_document(ctx: UserContext, *, acl_group: str, project_code: str | None) -> bool:
+    """A document is readable when its ACL group is readable and it is company-wide (no project) or
+    belongs to a project the user may access. `app/search` mirrors this rule in SQL."""
+    return can_read_acl(ctx, acl_group) and (project_code is None or can_access_project(ctx, project_code))
 
 
 def project_denied_reason(project_code: str) -> str:

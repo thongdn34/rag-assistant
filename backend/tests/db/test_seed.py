@@ -20,9 +20,9 @@ EXPECTED_COUNTS = {
 
 async def test_seed_is_idempotent(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
     async with sessionmaker() as s:
-        first = await seed_all(s)
+        first = await seed_all(s, documents=False)
     async with sessionmaker() as s:
-        second = await seed_all(s)
+        second = await seed_all(s, documents=False)
     assert first.counts == second.counts == EXPECTED_COUNTS
 
 

@@ -1,4 +1,6 @@
-"""Seed the database with fictional MHC reference data. Idempotent (upserts on natural keys).
+"""Seed the database with fictional MHC reference data and the `data/seed` documents. Idempotent.
+
+Reference data upserts on natural keys; documents (`SEED_DIR/manifest.yaml`) dedupe on their sha256.
 
 Run: `uv run python -m scripts.seed` (host, from backend/) or `python -m scripts.seed` (api container).
 Re-running resets seeded rows to their seed values; rows created during demos (new RFIs, leave
@@ -6,19 +8,26 @@ requests, runs, audit) are left alone.
 """
 
 import asyncio
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 from typing import Any
 
+import yaml
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import dispose_engine, get_sessionmaker
+from app.core.settings import get_settings
+from app.embeddings import Embeddings
+from app.ingestion import ingest_document, sniff_mime
 from app.models import (
     Base,
     Department,
+    Document,
     Employee,
     LeaveBalance,
     ProgressItem,
@@ -316,9 +325,71 @@ async def seed_reference_data(session: AsyncSession) -> None:
     )
 
 
-async def seed_documents(session: AsyncSession) -> None:
-    """Hook for task 4: ingest `data/seed/` documents. Intentionally a no-op for now."""
-    del session
+@dataclass(frozen=True)
+class ManifestDocument:
+    file: str
+    title: str
+    project_code: str | None
+    doc_type: str
+    acl_group: str
+
+
+def load_manifest(seed_dir: Path) -> list[ManifestDocument]:
+    raw = yaml.safe_load((seed_dir / "manifest.yaml").read_text(encoding="utf-8"))
+    return [
+        ManifestDocument(
+            file=str(entry["file"]),
+            title=str(entry["title"]),
+            project_code=entry.get("project_code"),
+            doc_type=str(entry["doc_type"]),
+            acl_group=str(entry["acl_group"]),
+        )
+        for entry in raw["documents"]
+    ]
+
+
+async def seed_documents(
+    session: AsyncSession,
+    *,
+    seed_dir: Path | None = None,
+    only: set[str] | None = None,
+    embeddings: Embeddings | None = None,
+) -> list[Document]:
+    """Ingest every `documents` entry of `SEED_DIR/manifest.yaml` as the admin user.
+
+    Idempotent: ingestion dedupes on the file's sha256, so re-runs return the existing documents
+    (a previously `failed` one is retried). `only` restricts to the given file names (tests).
+    """
+    directory = seed_dir or get_settings().seed_dir
+    admin_id = (
+        await session.execute(select(User.id).where(User.role == "admin").order_by(User.username).limit(1))
+    ).scalar_one()
+    documents: list[Document] = []
+    for entry in load_manifest(directory):
+        if only is not None and entry.file not in only:
+            continue
+        path = directory / entry.file
+        with path.open("rb") as fh:
+            mime = sniff_mime(fh.read(8)) or "application/octet-stream"
+        started = time.perf_counter()
+        doc = await ingest_document(
+            session,
+            file_path=path,
+            title=entry.title,
+            filename=path.name,
+            mime=mime,
+            project_code=entry.project_code,
+            doc_type=entry.doc_type,
+            acl_group=entry.acl_group,
+            uploaded_by=admin_id,
+            embeddings=embeddings,
+        )
+        print(
+            f"  document {entry.file}: {doc.status}, pages={doc.page_count}, ocr={doc.ocr_used}, "
+            f"{time.perf_counter() - started:.1f}s" + (f" error={doc.error}" if doc.error else "")
+        )
+        documents.append(doc)
+    return documents
 
 
 async def table_counts(session: AsyncSession) -> dict[str, int]:
@@ -329,11 +400,12 @@ async def table_counts(session: AsyncSession) -> dict[str, int]:
     return counts
 
 
-async def seed_all(session: AsyncSession) -> SeedSummary:
-    """Seed everything and commit."""
+async def seed_all(session: AsyncSession, *, documents: bool = True) -> SeedSummary:
+    """Seed reference data (committed first), then ingest the seed documents unless `documents=False`."""
     await seed_reference_data(session)
-    await seed_documents(session)
     await session.commit()
+    if documents:
+        await seed_documents(session)
     return SeedSummary(counts=await table_counts(session))
 
 
