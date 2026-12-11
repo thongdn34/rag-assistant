@@ -1,0 +1,144 @@
+"""Reset the demo database to its freshly seeded state, then re-run the (idempotent) seed.
+
+Deletes every conversation, message, run (+ steps, events, feedback, LangGraph checkpoints), learned
+skill and experience, acceptance record, the leave requests and RFIs created by runs
+(`created_by_run IS NOT NULL`), documents that are not in the seed manifest (+ their files under
+`DATA_DIR`) and the audit log. The seed then restores reference rows (leave balances, …).
+
+Run: `uv run python -m scripts.reset_demo --yes` (host, from backend/) or
+`python -m scripts.reset_demo --yes` (api container); `make reset-demo` wraps the latter.
+"""
+
+import argparse
+import asyncio
+import shutil
+import sys
+from pathlib import Path
+
+from sqlalchemy import Delete, delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import dispose_engine, get_sessionmaker
+from app.core.settings import get_settings
+from app.ingestion.pipeline import data_dir as default_data_dir
+from app.ingestion.pipeline import sha256_file
+from app.models import (
+    AcceptanceRecord,
+    AuditLog,
+    Conversation,
+    Document,
+    Experience,
+    Feedback,
+    LeaveRequest,
+    Message,
+    Rfi,
+    Run,
+    RunEvent,
+    RunStep,
+    Skill,
+)
+from scripts.seed import load_manifest, seed_all
+
+CHECKPOINT_SCHEMA = "langgraph"
+CHECKPOINT_KEEP = {"checkpoint_migrations"}
+
+
+def seed_hashes(seed_dir: Path) -> set[str]:
+    """sha256 of every document listed in the seed manifest (the documents a reset keeps)."""
+    return {
+        sha256_file(seed_dir / entry.file)
+        for entry in load_manifest(seed_dir)
+        if (seed_dir / entry.file).is_file()
+    }
+
+
+async def _count_delete(session: AsyncSession, statement: Delete) -> int:
+    result = await session.execute(statement)
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+async def _clear_checkpoints(session: AsyncSession) -> int:
+    tables = (
+        await session.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = :schema AND table_type = 'BASE TABLE'"
+            ),
+            {"schema": CHECKPOINT_SCHEMA},
+        )
+    ).scalars()
+    total = 0
+    for table in sorted(set(tables) - CHECKPOINT_KEEP):
+        result = await session.execute(text(f'DELETE FROM "{CHECKPOINT_SCHEMA}"."{table}"'))
+        total += int(getattr(result, "rowcount", 0) or 0)
+    return total
+
+
+def _remove_files(root: Path, document_ids: list[str]) -> int:
+    removed = 0
+    for document_id in document_ids:
+        for folder in (root / "uploads" / document_id, root / "pages" / document_id):
+            if folder.is_dir():
+                shutil.rmtree(folder, ignore_errors=True)
+                removed += 1
+    return removed
+
+
+async def reset_demo(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -> dict[str, int]:
+    """Delete demo-created rows (one transaction) and files; returns deleted counts per item."""
+    keep = seed_hashes(seed_dir)
+    counts: dict[str, int] = {}
+    # Rows pointing at runs with ON DELETE SET NULL go first, while `created_by_run` is still set.
+    counts["rfis"] = await _count_delete(session, delete(Rfi).where(Rfi.created_by_run.is_not(None)))
+    counts["leave_requests"] = await _count_delete(
+        session, delete(LeaveRequest).where(LeaveRequest.created_by_run.is_not(None))
+    )
+    counts["acceptance_records"] = await _count_delete(session, delete(AcceptanceRecord))
+    counts["feedback"] = await _count_delete(session, delete(Feedback))
+    counts["skills"] = await _count_delete(session, delete(Skill))
+    counts["experiences"] = await _count_delete(session, delete(Experience))
+    counts["run_events"] = await _count_delete(session, delete(RunEvent))
+    counts["run_steps"] = await _count_delete(session, delete(RunStep))
+    counts["messages"] = await _count_delete(session, delete(Message))
+    counts["runs"] = await _count_delete(session, delete(Run))
+    counts["conversations"] = await _count_delete(session, delete(Conversation))
+    counts["checkpoint_rows"] = await _clear_checkpoints(session)
+    extra = (await session.execute(select(Document.id).where(Document.sha256.not_in(keep)))).scalars().all()
+    extra_ids = [str(document_id) for document_id in extra]
+    counts["documents"] = await _count_delete(session, delete(Document).where(Document.id.in_(extra)))
+    counts["audit_log"] = await _count_delete(session, delete(AuditLog))
+    await session.commit()
+    counts["document_folders"] = _remove_files(data_dir, extra_ids)
+    return counts
+
+
+async def _main() -> None:
+    settings = get_settings()
+    try:
+        async with get_sessionmaker()() as session:
+            deleted = await reset_demo(session, seed_dir=settings.seed_dir, data_dir=default_data_dir())
+            print("deleted:", ", ".join(f"{name}={count}" for name, count in deleted.items()))
+            print("re-seeding…")
+            summary = await seed_all(session)
+    finally:
+        await dispose_engine()
+    print("seed complete:", ", ".join(f"{name}={count}" for name, count in summary.counts.items()))
+    print("demo reset done")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--yes", action="store_true", help="confirm deleting all demo activity")
+    args = parser.parse_args(argv)
+    if not args.yes:
+        print(
+            "refusing to reset without --yes (this deletes all conversations, runs, learning and audit rows)"
+        )
+        sys.exit(2)
+    asyncio.run(_main())
+
+
+if __name__ == "__main__":
+    main()

@@ -303,6 +303,7 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             run_id,
             "context.loaded",
             {
+                "history_messages": len(history),
                 "skills": [{"id": str(s.id), "name": s.name} for s in retrieved.skills],
                 "experiences": [{"id": str(e.id), "lesson": e.lesson} for e in retrieved.experiences],
             },
@@ -445,9 +446,12 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
 
             if canonical is None:
                 text = UNKNOWN_TOOL_MESSAGE.format(name=call["name"])
-                await steps.finish(run_id, step, ok=False, summary=text, ms=_ms(started))
+                ms = _ms(started)
+                await steps.finish(run_id, step, ok=False, summary=text, ms=ms)
                 await events.emit(
-                    run_id, "tool.result", {"step": step, "tool": name, "ok": False, "summary": text}
+                    run_id,
+                    "tool.result",
+                    {"step": step, "tool": name, "ok": False, "summary": text, "ms": ms},
                 )
                 results.append(ToolMessage(text, tool_call_id=call_id, status="error"))
                 continue
@@ -467,9 +471,12 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                     )
                     await session.commit()
                 denials += 1
-                await steps.finish(run_id, step, ok=False, summary=decision.reason, ms=_ms(started))
+                ms = _ms(started)
+                await steps.finish(run_id, step, ok=False, summary=decision.reason, ms=ms)
                 await events.emit(
-                    run_id, "tool.denied", {"step": step, "tool": canonical, "reason": decision.reason}
+                    run_id,
+                    "tool.denied",
+                    {"step": step, "tool": canonical, "reason": decision.reason, "ms": ms},
                 )
                 results.append(ToolMessage(decision.reason, tool_call_id=call_id, status="error"))
                 continue
@@ -480,11 +487,18 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                 if approval is None or not approval.get("approve"):
                     comment = approval.get("comment") if approval else None
                     text = REJECTED_TOOL_MESSAGE + (f". Lý do: {comment}" if comment else "")
-                    await steps.finish(run_id, step, ok=False, summary=REJECTED_TOOL_MESSAGE, ms=_ms(started))
+                    ms = _ms(started)
+                    await steps.finish(run_id, step, ok=False, summary=REJECTED_TOOL_MESSAGE, ms=ms)
                     await events.emit(
                         run_id,
                         "tool.result",
-                        {"step": step, "tool": canonical, "ok": False, "summary": REJECTED_TOOL_MESSAGE},
+                        {
+                            "step": step,
+                            "tool": canonical,
+                            "ok": False,
+                            "summary": REJECTED_TOOL_MESSAGE,
+                            "ms": ms,
+                        },
                     )
                     results.append(ToolMessage(text, tool_call_id=call_id, status="error"))
                     continue
@@ -501,21 +515,26 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                 log.warning("mcp_unavailable", tool=canonical, run_id=str(run_id), error=str(exc))
                 result = McpResult(ok=False, text=TOOL_UNAVAILABLE_MESSAGE, data={}, error_code="internal")
             summary = tool_summary(canonical, result)
-            await steps.finish(run_id, step, ok=result.ok, summary=summary, ms=_ms(started))
+            ms = _ms(started)
+            await steps.finish(run_id, step, ok=result.ok, summary=summary, ms=ms)
             if result.ok:
                 for hit in collect_hits(canonical, result):
                     hits.setdefault(hit.key, hit.as_dict())
                 await events.emit(
-                    run_id, "tool.result", {"step": step, "tool": canonical, "ok": True, "summary": summary}
+                    run_id,
+                    "tool.result",
+                    {"step": step, "tool": canonical, "ok": True, "summary": summary, "ms": ms},
                 )
             elif result.error_code in ("denied", "unauthenticated"):
                 denials += 1
                 await events.emit(
-                    run_id, "tool.denied", {"step": step, "tool": canonical, "reason": result.text}
+                    run_id, "tool.denied", {"step": step, "tool": canonical, "reason": result.text, "ms": ms}
                 )
             else:
                 await events.emit(
-                    run_id, "tool.result", {"step": step, "tool": canonical, "ok": False, "summary": summary}
+                    run_id,
+                    "tool.result",
+                    {"step": step, "tool": canonical, "ok": False, "summary": summary, "ms": ms},
                 )
             results.append(
                 ToolMessage(

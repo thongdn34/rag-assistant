@@ -276,9 +276,11 @@ async def test_documents_api_reads_are_acl_filtered(client: AsyncClient, docs: d
             "page_count",
             "ocr_used",
             "status",
+            "error",
             "created_at",
         ]
     )
+    assert item["error"] is None
 
     hr_ids = {item["id"] for item in (await client.get("/documents", headers=hr)).json()}
     assert str(docs[SALARY].id) in hr_ids and str(docs[REBAR].id) not in hr_ids

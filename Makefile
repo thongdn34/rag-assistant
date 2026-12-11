@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate seed test test-backend test-web lint typecheck fmt eval dev-api dev-mcp dev-web
+.PHONY: up down logs migrate seed reset-demo test test-backend test-web lint typecheck fmt eval dev-api dev-mcp dev-web
 
 COMPOSE := docker compose
 BACKEND := cd backend &&
@@ -19,6 +19,10 @@ migrate:
 
 seed:
 	$(COMPOSE) exec api python -m scripts.seed
+
+# Delete all demo activity (conversations, runs, learning, audit, uploads) and re-seed.
+reset-demo:
+	$(COMPOSE) exec api python -m scripts.reset_demo --yes
 
 eval:
 	$(COMPOSE) exec api python scripts/run_evals.py

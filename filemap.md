@@ -3,7 +3,7 @@
 - `CLAUDE.md` — agent instructions (short)
 - `docs/SPEC.md` — specification: goals, architecture, data model, policy, API/SSE contract, UI, demo scenarios
 - `docs/PLAN.md` — task list with status
-- `Makefile` — up/down/logs/migrate/seed/eval (Docker) and test/lint/typecheck/fmt/dev-* (local uv + pnpm)
+- `Makefile` — up/down/logs/migrate/seed/eval/reset-demo (Docker) and test/lint/typecheck/fmt/dev-* (local uv + pnpm)
 - `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web; volumes `pg_data`, `hf_cache`, `app_data`; `data/seed` mounted read-only at `/seed` (`SEED_DIR`) in api/mcp
 - `.env.example` — every env var with safe defaults (copy to `.env`; compose overrides in-network URLs)
 - `backend/` — uv project (Python 3.12), one image for the api and mcp processes
@@ -70,6 +70,7 @@
 - `backend/alembic/versions/0002_documents_sha256.py` — `documents.sha256` (unique)
 - `backend/alembic/versions/0003_run_events.py` — `run_events` (PK `run_id, seq`)
 - `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin; `python -m scripts.seed`
+- `backend/scripts/reset_demo.py` — `python -m scripts.reset_demo --yes` (`make reset-demo`): deletes runs/conversations/checkpoints/audit/skills/experiences/feedback/acceptance records, agent-created RFIs and leave requests, non-seed documents (+ upload/page folders), then re-runs the seed and prints counts
 - `backend/scripts/search_cli.py` — `python -m scripts.search_cli --user an.nguyen --query "…"` (manual hybrid-search check)
 - `backend/scripts/mcp_probe.py` — `python -m scripts.mcp_probe --user an.nguyen --tool docs.search --args '{…}' [--approve]`: mints a service token and calls one tool on the running mcp service
 - `backend/scripts/chat_cli.py` — `python -m scripts.chat_cli --user an.nguyen --message "…" [--approve|--reject]`: logs in, starts a run on the running api and prints its SSE events (end-to-end check)
@@ -93,18 +94,22 @@
 - `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
 - `web/next.config.ts` — standalone output, `cacheComponents: false` (client-rendered portal), Tailwind turbopack loader
-- `web/src/app/` — `layout.tsx` (Inter + vi subset, `lang="vi"`), `providers.tsx` (next-themes, QueryClient, AuthProvider, Tooltip, sonner Toaster), `globals.css` (design tokens light/dark, focus ring, `.markdown`), `page.tsx` (redirect to `/chat`)
+- `web/src/app/` — `layout.tsx` (Inter + vi subset, `lang="vi"`), `providers.tsx` (next-themes, QueryClient, AuthProvider, Tooltip, sonner Toaster), `globals.css` (design tokens light/dark incl. `--warning`/`--chart-bar`, focus ring, `.markdown`), `page.tsx` (redirect to `/chat`)
 - `web/src/app/login/page.tsx` — demo login: three hardcoded user cards → `POST /auth/demo-login`
-- `web/src/app/(portal)/` — authenticated shell (`layout.tsx`: `RequireAuth` + `TopBar`); `chat/layout.tsx` hosts `ChatWorkspace` (pages `chat/page.tsx`, `chat/[conversationId]/page.tsx` render nothing), `documents/`, `extract/` and `admin/` (placeholders, task 9; admin redirects non-admins)
+- `web/src/app/(portal)/` — authenticated shell (`layout.tsx`: `RequireAuth` + `TopBar`); `chat/layout.tsx` hosts `ChatWorkspace` (pages `chat/page.tsx`, `chat/[conversationId]/page.tsx` render nothing), `documents/`, `extract/` (`ExtractPage`) and `admin/` (`AdminConsole` in Suspense; redirects non-admins to `/chat`)
 - `web/src/components/app-shell/` — `top-bar.tsx` (logo, nav, active underline), `user-menu.tsx`, `theme-toggle.tsx`, `require-auth.tsx` (client guard → `/login`)
 - `web/src/components/chat/` — `chat-workspace.tsx` (3 columns ≥1280 px, Sheets below; send, approvals, selection), `use-run-streams.ts` (SSE run views keyed by run id), `turns.ts` (messages → turns, phases), `assistant-turn.tsx` (bubbles, streamed text, status line, citation chips), `markdown.tsx` (react-markdown + GFM, no raw HTML, `[n]` → superscript buttons), `approval-card.tsx`, `trace-panel.tsx`, `feedback-bar.tsx`, `conversation-list.tsx`, `composer.tsx`, `empty-state.tsx` (role suggestions), `chat-context.tsx`
 - `web/src/components/documents/` — `documents-page.tsx` (table, 3 s polling while processing), `upload-dialog.tsx` (multipart upload form + client file checks)
-- `web/src/components/common/` — `page-viewer-sheet.tsx` (page image via authorized blob + text with snippet `<mark>`, prev/next), `role-badge.tsx`
+- `web/src/components/extract/` — `extract-page.tsx` (project select, drop zone, OCR progress, 55/45 split review, save, read-only saved state), `record-form.tsx` (fields, low-confidence amber outline + "Kiểm tra lại (n%)"), `drop-zone.tsx`
+- `web/src/components/admin/` — `admin-console.tsx` (tabs bound to `?tab=`), `overview-tab.tsx` (KPIs, skill impact table), `cost-chart.tsx` (budget bars per department, tooltip, table view), `runs-tab.tsx` + `run-sheet.tsx` (read-only trace replayed via `runReducer`), `audit-tab.tsx`, `skills-tab.tsx` (draft/approved/archive, diff view, edit), `experiences-tab.tsx`, `common.tsx` (status badge, filter select, pagination, query state)
+- `web/src/components/common/` — `page-viewer-sheet.tsx` (page image via authorized blob + text with snippet `<mark>`, prev/next; exports `PageImage`), `role-badge.tsx`
 - `web/src/components/ui/` — shadcn/ui components (Base UI primitives; close labels in Vietnamese)
-- `web/src/lib/` — `utils.ts` (`cn`), `env.ts` (`API_URL` from `NEXT_PUBLIC_API_URL`), `format.ts` (vi-VN numbers, dates, relative time, initials), `labels.ts` (roles, departments, ACL groups, doc types, tool labels/activity lines, arg humanizer)
+- `web/src/lib/` — `utils.ts` (`cn`), `env.ts` (`API_URL` from `NEXT_PUBLIC_API_URL`), `format.ts` (vi-VN numbers, dates, relative time, initials), `labels.ts` (roles, departments, ACL groups, doc types, tool labels/activity lines, arg humanizer, run status, audit events/sources)
 - `web/src/lib/api/` — `client.ts` (`apiFetch`/`apiJson`: Bearer header, `ApiError` with the backend `detail`, 401 → logout), `endpoints.ts` (typed calls), `types.ts` (zod schemas of SPEC §7 payloads)
 - `web/src/lib/auth/` — `store.ts` (`mhc.session` in localStorage, subscribable), `session.tsx` (`AuthProvider`, `useAuth`, `useSession`)
 - `web/src/lib/sse/` — `events.ts` (zod event schemas, `parseRunEvent`, unknown types tolerated), `reducer.ts` (pure `runReducer` → run view model, seq de-duplication), `stream.ts` (fetch + eventsource-parser, `Last-Event-ID` reconnect with backoff, stops on `run.completed`/`run.failed`)
+- `web/src/lib/extract/form.ts` — record form model, zod validation, confidence threshold (0.7)
+- `web/src/lib/admin/` — `cost-chart.ts` (budget status, axis scaling, vi number/USD formatting, step delta), `diff.ts` (unified diff line classes)
 - `web/src/lib/chat/` — `citations.ts` (`[n]` marker parsing/linking, `[doc:…]` stripping for streamed text), `highlight.ts` (snippet → page-text range)
 - `web/vitest.config.mts` / `web/vitest.setup.ts` — Vitest + Testing Library (jsdom)
 - `web/Dockerfile` — standalone output image; `NEXT_PUBLIC_API_URL` build arg

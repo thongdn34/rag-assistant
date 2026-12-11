@@ -75,6 +75,7 @@ class DocumentOut(BaseModel):
     page_count: int
     ocr_used: bool
     status: str
+    error: str | None
     created_at: datetime
 
     @classmethod
@@ -88,6 +89,7 @@ class DocumentOut(BaseModel):
             page_count=doc.page_count,
             ocr_used=doc.ocr_used,
             status=doc.status,
+            error=doc.error,
             created_at=doc.created_at,
         )
 
@@ -95,7 +97,6 @@ class DocumentOut(BaseModel):
 class DocumentDetailOut(DocumentOut):
     filename: str
     mime: str
-    error: str | None
 
     @classmethod
     def from_row(cls, doc: Document) -> "DocumentDetailOut":
@@ -103,7 +104,6 @@ class DocumentDetailOut(DocumentOut):
             **DocumentOut.from_row(doc).model_dump(),
             filename=doc.filename,
             mime=doc.mime,
-            error=doc.error,
         )
 
 

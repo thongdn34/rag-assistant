@@ -87,9 +87,6 @@ export function ChatWorkspace() {
   const selectedPhase = selectedTurn
     ? turnPhase(runs[selectedTurn.runId ?? ""]?.phase, selectedTurn.runStatus)
     : "idle";
-  const priorMessages = turns
-    .slice(0, Math.max(0, selectedIndex))
-    .reduce((count, turn) => count + (turn.userText ? 1 : 0) + (turn.assistant ? 1 : 0), 0);
 
   const phases = turns.map((turn) => turnPhase(turn.runId ? runs[turn.runId]?.phase : undefined, turn.runStatus));
   const busy = phases.some(isActivePhase);
@@ -172,7 +169,6 @@ export function ChatWorkspace() {
       runId={selectedRunId}
       run={selectedRunId ? runs[selectedRunId] : undefined}
       phase={selectedPhase}
-      priorMessages={priorMessages}
     />
   );
 

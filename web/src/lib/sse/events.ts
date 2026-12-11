@@ -8,6 +8,7 @@ const args = z.record(z.string(), z.unknown()).catch({});
 export const eventSchemas = {
   "run.started": z.object({ run_id: z.string() }),
   "context.loaded": z.object({
+    history_messages: z.number().int().nullish().catch(null),
     skills: z.array(z.object({ id: z.string(), name: z.string() })).catch([]),
     experiences: z.array(z.object({ id: z.string(), lesson: z.string() })).catch([]),
   }),
@@ -18,8 +19,14 @@ export const eventSchemas = {
     tool: z.string(),
     ok: z.boolean(),
     summary: z.string().nullable().catch(null),
+    ms: z.number().nullish().catch(null),
   }),
-  "tool.denied": z.object({ step: z.number().int(), tool: z.string(), reason: z.string().catch("") }),
+  "tool.denied": z.object({
+    step: z.number().int(),
+    tool: z.string(),
+    reason: z.string().catch(""),
+    ms: z.number().nullish().catch(null),
+  }),
   "approval.required": z.object({
     step: z.number().int(),
     approval_id: z.string(),

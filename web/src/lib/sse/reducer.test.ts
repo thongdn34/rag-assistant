@@ -15,11 +15,11 @@ function scenario1(): RunEvent[] {
   seq = 0;
   return [
     ev("run.started", { run_id: "r1" }),
-    ev("context.loaded", { skills: [], experiences: [] }),
+    ev("context.loaded", { history_messages: 2, skills: [], experiences: [] }),
     ev("step.started", { kind: "llm", step: 1 }),
     ev("step.started", { kind: "tool", step: 2 }),
     ev("tool.call", { args: { query: "tiêu chuẩn nghiệm thu bê tông móng", project_code: "MHC-A" }, step: 2, tool: "docs.search" }),
-    ev("tool.result", { ok: true, step: 2, tool: "docs.search", summary: "6 đoạn tài liệu" }),
+    ev("tool.result", { ok: true, step: 2, tool: "docs.search", summary: "6 đoạn tài liệu", ms: 412 }),
     ev("step.started", { kind: "llm", step: 3 }),
     ev("step.started", { kind: "tool", step: 4 }),
     ev("tool.call", { args: { status: "open", project_code: "MHC-A" }, step: 4, tool: "project.list_rfis" }),
@@ -42,10 +42,10 @@ describe("runReducer", () => {
     const state = reduce(scenario1());
     expect(state.phase).toBe("completed");
     expect(state.lastSeq).toBe(16);
-    expect(state.context).toEqual({ skills: [], experiences: [] });
-    expect(state.steps.map((s) => [s.step, s.tool, s.status, s.summary])).toEqual([
-      [2, "docs.search", "ok", "6 đoạn tài liệu"],
-      [4, "project.list_rfis", "ok", "4 RFI"],
+    expect(state.context).toEqual({ history_messages: 2, skills: [], experiences: [] });
+    expect(state.steps.map((s) => [s.step, s.tool, s.status, s.summary, s.ms])).toEqual([
+      [2, "docs.search", "ok", "6 đoạn tài liệu", 412],
+      [4, "project.list_rfis", "ok", "4 RFI", null],
     ]);
     expect(state.steps[0].args).toEqual({ query: "tiêu chuẩn nghiệm thu bê tông móng", project_code: "MHC-A" });
     expect(state.stream).toBeNull();
@@ -126,7 +126,7 @@ describe("runReducer", () => {
       ev("run.started", { run_id: "r4" }),
       ev("step.started", { kind: "tool", step: 2 }),
       ev("tool.call", { args: { employee_query: "Trần Thị Lan" }, step: 2, tool: "hr.get_salary" }),
-      ev("tool.denied", { step: 2, tool: "hr.get_salary", reason: "Vai trò Kỹ sư không được phép." }),
+      ev("tool.denied", { step: 2, tool: "hr.get_salary", reason: "Vai trò Kỹ sư không được phép.", ms: 3 }),
     ]);
     expect(state.steps).toEqual([
       expect.objectContaining({
@@ -134,6 +134,7 @@ describe("runReducer", () => {
         tool: "hr.get_salary",
         status: "denied",
         summary: "Vai trò Kỹ sư không được phép.",
+        ms: 3,
         args: { employee_query: "Trần Thị Lan" },
       }),
     ]);

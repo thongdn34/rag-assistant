@@ -10,6 +10,8 @@ export type ToolStep = {
   args: Record<string, unknown>;
   status: "running" | "ok" | "failed" | "denied";
   summary: string | null;
+  /** Server-measured duration (`tool.result`/`tool.denied` `ms`); null until known or when absent. */
+  ms: number | null;
   startedAt?: number;
   endedAt?: number;
 };
@@ -91,13 +93,14 @@ export function runReducer(state: RunState, event: RunEvent): RunState {
           args,
           status: current?.status ?? "running",
           summary: current?.summary ?? null,
+          ms: current?.ms ?? null,
           startedAt: current?.startedAt ?? at,
           endedAt: current?.endedAt,
         })),
       };
     }
     case "tool.result": {
-      const { step, tool, ok, summary } = event.data;
+      const { step, tool, ok, summary, ms } = event.data;
       return {
         ...state,
         steps: upsertStep(state.steps, step, (current) => ({
@@ -106,13 +109,14 @@ export function runReducer(state: RunState, event: RunEvent): RunState {
           args: current?.args ?? {},
           status: ok ? "ok" : "failed",
           summary,
+          ms: ms ?? null,
           startedAt: current?.startedAt,
           endedAt: at,
         })),
       };
     }
     case "tool.denied": {
-      const { step, tool, reason } = event.data;
+      const { step, tool, reason, ms } = event.data;
       return {
         ...state,
         steps: upsertStep(state.steps, step, (current) => ({
@@ -121,6 +125,7 @@ export function runReducer(state: RunState, event: RunEvent): RunState {
           args: current?.args ?? {},
           status: "denied",
           summary: reason,
+          ms: ms ?? null,
           startedAt: current?.startedAt,
           endedAt: at,
         })),

@@ -2,6 +2,18 @@ import { z } from "zod";
 
 import { apiFetch, apiJson } from "./client";
 import {
+  adminRunDetailSchema,
+  adminRunsPageSchema,
+  auditPageSchema,
+  costsSchema,
+  experienceSchema,
+  extractionResultSchema,
+  metricsSchema,
+  saveRecordOutSchema,
+  skillSchema,
+  type AcceptanceRecordDraft,
+  type ExperiencePatch,
+  type SkillPatch,
   conversationDetailSchema,
   conversationSummarySchema,
   documentDetailSchema,
@@ -67,3 +79,64 @@ export function uploadDocument(input: UploadInput) {
   if (input.projectCode) form.append("project_code", input.projectCode);
   return apiJson("/documents", documentDetailSchema, { method: "POST", form });
 }
+
+// --- extraction --------------------------------------------------------------------------------
+
+export function extractAcceptanceRecord(file: File, projectCode?: string, signal?: AbortSignal) {
+  const form = new FormData();
+  form.append("file", file);
+  if (projectCode) form.append("project_code", projectCode);
+  return apiJson("/extract/acceptance-record", extractionResultSchema, { method: "POST", form, signal });
+}
+
+/** Save a reviewed record (complete `AcceptanceRecord`: `inspection_date` set). */
+export const saveAcceptanceRecord = (documentId: string, record: AcceptanceRecordDraft & { inspection_date: string }) =>
+  apiJson(`/extract/acceptance-record/${encodeURIComponent(documentId)}/save`, saveRecordOutSchema, {
+    json: { record },
+  });
+
+// --- admin -------------------------------------------------------------------------------------
+
+/** Query string from defined, non-empty params. */
+function qs(params: Record<string, string | number | null | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== "") search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : "";
+}
+
+export type RunFilters = { user?: string; status?: string; page?: number; pageSize?: number };
+
+export const listAdminRuns = ({ user, status, page = 1, pageSize = 20 }: RunFilters) =>
+  apiJson(`/admin/runs${qs({ user, status, page, page_size: pageSize })}`, adminRunsPageSchema);
+
+export const getAdminRun = (id: string) =>
+  apiJson(`/admin/runs/${encodeURIComponent(id)}`, adminRunDetailSchema);
+
+export type AuditFilters = { event?: string; user?: string; tool?: string; page?: number; pageSize?: number };
+
+export const listAudit = ({ event, user, tool, page = 1, pageSize = 20 }: AuditFilters) =>
+  apiJson(`/admin/audit${qs({ event, user, tool, page, page_size: pageSize })}`, auditPageSchema);
+
+export const listSkills = () => apiJson("/admin/skills", z.array(skillSchema));
+
+export const patchSkill = (id: string, patch: SkillPatch) =>
+  apiJson(`/admin/skills/${encodeURIComponent(id)}`, skillSchema, { method: "PATCH", json: patch });
+
+export const reviewSkill = (id: string, action: "approve" | "reject") =>
+  apiJson(`/admin/skills/${encodeURIComponent(id)}/${action}`, skillSchema, { method: "POST" });
+
+export const listExperiences = () => apiJson("/admin/experiences", z.array(experienceSchema));
+
+export const patchExperience = (id: string, patch: ExperiencePatch) =>
+  apiJson(`/admin/experiences/${encodeURIComponent(id)}`, experienceSchema, { method: "PATCH", json: patch });
+
+export const reviewExperience = (id: string, action: "approve" | "reject") =>
+  apiJson(`/admin/experiences/${encodeURIComponent(id)}/${action}`, experienceSchema, { method: "POST" });
+
+export const getCostsByDepartment = (month?: string) =>
+  apiJson(`/admin/costs${qs({ group_by: "department", month })}`, costsSchema);
+
+export const getMetrics = (month?: string) => apiJson(`/admin/metrics${qs({ month })}`, metricsSchema);

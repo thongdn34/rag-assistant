@@ -67,6 +67,8 @@ async def test_docs_question_cites_numbered_sources_and_lists_rfis(
     assert out.types[1] == "context.loaded"
     assert _tools_called(out) == ["docs.search", "project.list_rfis"]
     assert all(e["ok"] for e in out.of("tool.result"))
+    assert all(isinstance(e["ms"], int) and e["ms"] >= 0 for e in out.of("tool.result"))
+    assert out.of("context.loaded")[0]["history_messages"] == 0
     assert out.of("tool.call")[1]["args"] == {"project_code": "MHC-A", "status": "open"}
     kinds = [e["kind"] for e in out.of("step.started")]
     assert kinds == ["llm", "tool", "llm", "tool", "llm", "verify"]
@@ -124,6 +126,7 @@ async def test_salary_question_is_denied_for_engineer(
     assert out.of("tool.call")[0]["args"] == {"employee_query": "Phạm Đức Hùng"}
     denied = out.of("tool.denied")
     assert len(denied) == 1 and denied[0]["tool"] == "hr.get_salary" and denied[0]["reason"]
+    assert isinstance(denied[0]["ms"], int)
     assert out.of("tool.result") == []
     text = out.final["text"]
     assert "Xin lỗi" in text and "Phòng Nhân sự" in text
@@ -256,6 +259,7 @@ async def test_rfi_approval_round_trip_reject(
         "tool": "project.create_rfi",
         "ok": False,
         "summary": REJECTED_TOOL_MESSAGE,
+        "ms": result["ms"],
     }
     assert "Bạn đã từ chối" in done.final["text"]
 
@@ -407,6 +411,7 @@ async def test_history_is_loaded_for_follow_ups(
     first = await _run(service, ctx, Q_SALARY)
     second = await _run(service, ctx, Q_TET, first.run.conversation_id)
     assert second.run.conversation_id == first.run.conversation_id
+    assert second.of("context.loaded")[0]["history_messages"] == 2
     state = await service.graph.aget_state(_config(second.run.id))
     messages = state.values["messages"]
     assert [m.type for m in messages[:3]] == ["human", "ai", "human"]

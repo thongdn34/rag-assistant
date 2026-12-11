@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { getDocument, getDocumentPage, getDocumentPageImage } from "@/lib/api/endpoints";
 import { findSnippetRange } from "@/lib/chat/highlight";
+import { cn } from "@/lib/utils";
 
 export type PageTarget = {
   documentId: string;
@@ -47,7 +48,6 @@ function PageViewer({ target }: { target: PageTarget }) {
     queryKey: ["document", target.documentId, "page", page],
     queryFn: () => getDocumentPage(target.documentId, page),
   });
-  const imageUrl = usePageImage(target.documentId, page);
 
   const doc = documentQuery.data;
   const title = doc?.title ?? target.title ?? "Tài liệu";
@@ -87,20 +87,7 @@ function PageViewer({ target }: { target: PageTarget }) {
         </div>
       </SheetHeader>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-        <figure className="shrink-0 overflow-hidden rounded-lg border bg-muted">
-          {imageUrl.status === "ready" ? (
-            // eslint-disable-next-line @next/next/no-img-element -- blob URL fetched with auth
-            <img src={imageUrl.url} alt={`${title}, trang ${page}`} className="h-auto w-full" />
-          ) : (
-            <div className="flex aspect-[3/4] items-center justify-center text-muted-foreground">
-              {imageUrl.status === "loading" ? (
-                <Loader2Icon className="size-5 animate-spin" aria-label="Đang tải ảnh trang" />
-              ) : (
-                <span>Không có ảnh trang.</span>
-              )}
-            </div>
-          )}
-        </figure>
+        <PageImage documentId={target.documentId} page={page} title={title} />
         <section aria-label="Nội dung trang">
           {pageQuery.isPending ? (
             <Loader2Icon className="size-4 animate-spin text-muted-foreground" aria-label="Đang tải nội dung" />
@@ -112,6 +99,37 @@ function PageViewer({ target }: { target: PageTarget }) {
         </section>
       </div>
     </>
+  );
+}
+
+/** A document page image fetched with auth (blob URL), with loading and missing states. */
+export function PageImage({
+  documentId,
+  page,
+  title,
+  className,
+}: {
+  documentId: string;
+  page: number;
+  title: string;
+  className?: string;
+}) {
+  const imageUrl = usePageImage(documentId, page);
+  return (
+    <figure className={cn("shrink-0 overflow-hidden rounded-lg border bg-muted", className)}>
+      {imageUrl.status === "ready" ? (
+        // eslint-disable-next-line @next/next/no-img-element -- blob URL fetched with auth
+        <img src={imageUrl.url} alt={`${title}, trang ${page}`} className="h-auto w-full" />
+      ) : (
+        <div className="flex aspect-[3/4] items-center justify-center text-muted-foreground">
+          {imageUrl.status === "loading" ? (
+            <Loader2Icon className="size-5 animate-spin" aria-label="Đang tải ảnh trang" />
+          ) : (
+            <span>Không có ảnh trang.</span>
+          )}
+        </div>
+      )}
+    </figure>
   );
 }
 

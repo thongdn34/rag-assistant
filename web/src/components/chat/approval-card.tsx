@@ -14,7 +14,7 @@ import { useChatActions } from "./chat-context";
 type Props = {
   runId: string;
   approval: ApprovalItem;
-  /** Compact layout for the trace timeline. */
+  /** Compact layout for the trace timeline: title, summary and actions only (no args list). */
   compact?: boolean;
 };
 
@@ -34,7 +34,7 @@ export function ApprovalCard({ runId, approval, compact = false }: Props) {
           : "rejected"
         : "pending";
   const busy = local?.pending ?? false;
-  const args = humanizeArgs(approval.args);
+  const args = compact ? [] : humanizeArgs(approval.args);
 
   return (
     <section
@@ -46,7 +46,11 @@ export function ApprovalCard({ runId, approval, compact = false }: Props) {
       )}
     >
       <h3 className="font-semibold">Cần duyệt: {toolLabel(approval.tool)}</h3>
-      {approval.summary && <p className="mt-1 leading-[1.6]">{approval.summary}</p>}
+      {approval.summary && (
+        <p className={cn("mt-1 leading-[1.6]", compact && "truncate")} title={compact ? approval.summary : undefined}>
+          {approval.summary}
+        </p>
+      )}
       {args.length > 0 && (
         <dl className="mt-3 grid grid-cols-[minmax(0,max-content)_1fr] gap-x-4 gap-y-1">
           {args.map((arg) => (
@@ -58,7 +62,7 @@ export function ApprovalCard({ runId, approval, compact = false }: Props) {
         </dl>
       )}
       {status === "pending" ? (
-        <div className="mt-4 flex flex-col gap-3">
+        <div className={cn("flex flex-col gap-3", compact ? "mt-3" : "mt-4")}>
           {noteOpen && (
             <div className="grid gap-1.5">
               <label htmlFor={noteId} className="text-muted-foreground">
@@ -89,7 +93,7 @@ export function ApprovalCard({ runId, approval, compact = false }: Props) {
               <XIcon />
               Từ chối
             </Button>
-            {!noteOpen && (
+            {!noteOpen && !compact && (
               <Button
                 variant="link"
                 className="px-1"
@@ -102,17 +106,44 @@ export function ApprovalCard({ runId, approval, compact = false }: Props) {
           </div>
         </div>
       ) : (
-        <p
-          className={cn(
-            "mt-3 flex items-center gap-1.5 font-medium",
-            status === "approved" ? "text-success" : "text-muted-foreground",
-          )}
-          aria-disabled
-        >
-          {status === "approved" ? <CheckIcon className="size-4" /> : <XIcon className="size-4" />}
-          {status === "approved" ? "Đã duyệt" : "Đã từ chối"}
-          {approval.comment && <span className="font-normal text-muted-foreground">— {approval.comment}</span>}
+        <OutcomeLine approved={status === "approved"} comment={approval.comment} />
+      )}
+    </section>
+  );
+}
+
+function OutcomeLine({ approved, comment }: { approved: boolean; comment: string | null }) {
+  return (
+    <p
+      className={cn(
+        "mt-3 flex items-center gap-1.5 font-medium",
+        approved ? "text-success" : "text-muted-foreground",
+      )}
+    >
+      {approved ? <CheckIcon className="size-4" /> : <XIcon className="size-4" />}
+      {approved ? "Đã duyệt" : "Đã từ chối"}
+      {comment && <span className="font-normal text-muted-foreground">— {comment}</span>}
+    </p>
+  );
+}
+
+/** Read-only approval entry (admin run replay): title, one-line summary and the recorded outcome. */
+export function ApprovalOutcome({ approval }: { approval: ApprovalItem }) {
+  return (
+    <section
+      aria-label={`Phê duyệt: ${toolLabel(approval.tool)}`}
+      className="rounded-lg border border-border bg-muted/50 p-3"
+    >
+      <h3 className="font-semibold">Cần duyệt: {toolLabel(approval.tool)}</h3>
+      {approval.summary && (
+        <p className="mt-1 truncate leading-[1.6]" title={approval.summary}>
+          {approval.summary}
         </p>
+      )}
+      {approval.status === "pending" ? (
+        <p className="mt-3 font-medium text-primary">Đang chờ người dùng duyệt</p>
+      ) : (
+        <OutcomeLine approved={approval.status === "approved"} comment={approval.comment} />
       )}
     </section>
   );

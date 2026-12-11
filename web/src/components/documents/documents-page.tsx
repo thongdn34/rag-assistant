@@ -8,7 +8,7 @@ import { PageViewerSheet, type PageTarget } from "@/components/common/page-viewe
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { getDocument, listDocuments } from "@/lib/api/endpoints";
+import { listDocuments } from "@/lib/api/endpoints";
 import type { DocumentSummary } from "@/lib/api/types";
 import { formatDate } from "@/lib/format";
 import { aclGroupLabel, docTypeLabel } from "@/lib/labels";
@@ -116,12 +116,11 @@ function DocumentStatus({ doc }: { doc: DocumentSummary }) {
       </span>
     );
   }
-  if (doc.status === "failed") return <FailedStatus id={doc.id} />;
+  if (doc.status === "failed") return <FailedStatus error={doc.error} />;
   return <span className="text-success">Sẵn sàng</span>;
 }
 
-function FailedStatus({ id }: { id: string }) {
-  const detail = useQuery({ queryKey: ["document", id], queryFn: () => getDocument(id) });
+function FailedStatus({ error }: { error: string | null }) {
   return (
     <Tooltip>
       <TooltipTrigger
@@ -130,7 +129,7 @@ function FailedStatus({ id }: { id: string }) {
       >
         Lỗi
       </TooltipTrigger>
-      <TooltipContent>{detail.data?.error ?? "Xử lý tài liệu thất bại."}</TooltipContent>
+      <TooltipContent>{error ?? "Xử lý tài liệu thất bại."}</TooltipContent>
     </Tooltip>
   );
 }

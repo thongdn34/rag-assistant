@@ -96,3 +96,32 @@ export function argValue(value: unknown): string {
 export function humanizeArgs(args: Record<string, unknown>): { key: string; label: string; value: string }[] {
   return Object.entries(args).map(([key, value]) => ({ key, label: argLabel(key), value: argValue(value) }));
 }
+
+/** Run statuses (SPEC §5 `runs.status`). */
+export const RUN_STATUS_LABELS: Record<string, string> = {
+  running: "Đang chạy",
+  awaiting_approval: "Chờ duyệt",
+  completed: "Hoàn thành",
+  failed: "Lỗi",
+  denied: "Bị chặn",
+};
+
+export const runStatusLabel = (status: string) => RUN_STATUS_LABELS[status] ?? status;
+
+/** Audit events (SPEC §5 `audit_log.event`). */
+export const AUDIT_EVENT_LABELS: Record<string, string> = {
+  login: "Đăng nhập",
+  tool_call: "Gọi công cụ",
+  tool_denied: "Bị từ chối",
+  approval: "Phê duyệt",
+  upload: "Tải lên",
+  admin_action: "Quản trị",
+  budget_block: "Chặn ngân sách",
+};
+
+export const auditEventLabel = (event: string) => AUDIT_EVENT_LABELS[event] ?? event;
+
+export const AUDIT_SOURCE_LABELS: Record<string, string> = { api: "API", mcp: "MCP" };
+
+/** Demo users, for admin filters (SPEC §6). */
+export const DEMO_USERNAMES = ["an.nguyen", "lan.tran", "minh.le"] as const;

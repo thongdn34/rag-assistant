@@ -9,7 +9,7 @@ import { toolLabel } from "@/lib/labels";
 import type { ApprovalItem, LearningItem, RunPhase, RunState, ToolStep } from "@/lib/sse/reducer";
 import { cn } from "@/lib/utils";
 
-import { ApprovalCard } from "./approval-card";
+import { ApprovalCard, ApprovalOutcome } from "./approval-card";
 
 const PHASE_LABELS: Partial<Record<RunPhase, { label: string; className: string }>> = {
   running: { label: "Đang chạy", className: "border-info/40 text-info" },
@@ -46,23 +46,27 @@ type Props = {
   run: RunState | undefined;
   /** Phase fallback from the stored run status while the replay loads. */
   phase: RunPhase;
-  /** Messages in the conversation before this run's question (not in the SSE contract). */
-  priorMessages: number;
+  /** Read-only replay (admin run sheet): approvals show their outcome, never decision buttons. */
+  readOnly?: boolean;
+  /** Hide the panel's own title bar (when the host already has one). */
+  hideHeader?: boolean;
 };
 
 /** Agent trace of one run: context, tool steps, approvals, learning, totals (SPEC §9). */
-export function TracePanel({ runId, run, phase, priorMessages }: Props) {
+export function TracePanel({ runId, run, phase, readOnly = false, hideHeader = false }: Props) {
   const status = PHASE_LABELS[phase];
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4">
-        <h2 className="font-semibold">Agent trace</h2>
-        {runId && status && (
-          <Badge variant="outline" className={status.className}>
-            {status.label}
-          </Badge>
-        )}
-      </div>
+      {!hideHeader && (
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4">
+          <h2 className="font-semibold">Agent trace</h2>
+          {runId && status && (
+            <Badge variant="outline" className={status.className}>
+              {status.label}
+            </Badge>
+          )}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {!runId ? (
           <p className="text-muted-foreground">Chưa có lượt chạy nào.</p>
@@ -74,7 +78,11 @@ export function TracePanel({ runId, run, phase, priorMessages }: Props) {
           <ol className="relative flex flex-col gap-4 before:absolute before:top-1 before:bottom-1 before:left-[3px] before:w-0.5 before:bg-border">
             {run.context && (
               <TimelineItem dot="info">
-                <p>Ngữ cảnh: {formatNumber(priorMessages)} tin nhắn trước</p>
+                <p>
+                  {typeof run.context.history_messages === "number"
+                    ? `Ngữ cảnh: ${formatNumber(run.context.history_messages)} tin nhắn trước`
+                    : "Đã tải ngữ cảnh"}
+                </p>
                 {run.context.skills.length > 0 && (
                   <p className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     <span className="text-muted-foreground">Kỹ năng:</span>
@@ -106,7 +114,11 @@ export function TracePanel({ runId, run, phase, priorMessages }: Props) {
                         : "danger"
                   }
                 >
-                  <ApprovalCard runId={runId} approval={entry.approval} compact />
+                  {readOnly ? (
+                    <ApprovalOutcome approval={entry.approval} />
+                  ) : (
+                    <ApprovalCard runId={runId} approval={entry.approval} compact />
+                  )}
                 </TimelineItem>
               ) : (
                 <TimelineItem key={`l${entry.item.id}`} dot="info">
@@ -159,10 +171,8 @@ const STEP_DOT: Record<ToolStep["status"], Dot> = {
 };
 
 function ToolItem({ step }: { step: ToolStep }) {
-  // Durations come from receive timestamps of live events; a replayed burst arrives at once (0 ms) and
-  // the SSE contract carries no step timing, so a zero span is shown as unknown.
-  const span = step.startedAt !== undefined && step.endedAt !== undefined ? step.endedAt - step.startedAt : 0;
-  const duration = span > 0 ? span : null;
+  // The server-measured `ms` of tool.result/tool.denied; hidden only when the event carried none.
+  const duration = step.ms;
   return (
     <TimelineItem dot={STEP_DOT[step.status]}>
       <div className="flex items-baseline justify-between gap-2">
@@ -170,13 +180,11 @@ function ToolItem({ step }: { step: ToolStep }) {
           {step.tool}
         </code>
         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-          {step.status === "denied"
-            ? "Bị từ chối"
-            : step.status === "running"
-              ? "Đang chạy…"
-              : duration !== null
-                ? formatDuration(duration)
-                : null}
+          {step.status === "running"
+            ? "Đang chạy…"
+            : [step.status === "denied" ? "Bị từ chối" : null, duration !== null ? formatDuration(duration) : null]
+                .filter(Boolean)
+                .join(" · ")}
         </span>
       </div>
       {step.summary && (
