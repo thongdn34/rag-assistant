@@ -4,7 +4,7 @@ Status legend: `todo` · `in progress` · `done`. Each task references `docs/SPE
 
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
-| 1 | Scaffold monorepo | medium | — | todo |
+| 1 | Scaffold monorepo | medium | — | done |
 | 2 | Data model, auth, policy, audit | careful | 1 | todo |
 | 3 | Synthetic document generator | medium | 1 | todo |
 | 4 | Ingestion, embeddings, hybrid search | careful | 2, 3 | todo |
