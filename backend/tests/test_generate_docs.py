@@ -1,6 +1,7 @@
 """Checks for the synthetic seed documents in data/seed and their generator (offline, no network)."""
 
 import json
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -12,7 +13,20 @@ from pydantic import BaseModel, ConfigDict
 from app.extraction.schema import AcceptanceRecord
 from scripts.generate_docs import find_font_dir, generate
 
-SEED_DIR = Path(__file__).resolve().parents[2] / "data" / "seed"
+
+def _find_seed_dir() -> Path:
+    """The seed folder in every context: `SEED_DIR` (the compose containers mount it at /seed), else the
+    repo checkout's `data/seed` (host and CI), else /seed."""
+    candidates = [Path(os.environ["SEED_DIR"])] if os.environ.get("SEED_DIR") else []
+    candidates += [parent / "data" / "seed" for parent in Path(__file__).resolve().parents]
+    candidates.append(Path("/seed"))
+    for candidate in candidates:
+        if (candidate / "manifest.yaml").is_file():
+            return candidate.resolve()
+    raise RuntimeError(f"data/seed not found (tried {', '.join(map(str, candidates))}); set SEED_DIR")
+
+
+SEED_DIR = _find_seed_dir()
 
 
 class ManifestDocument(BaseModel):

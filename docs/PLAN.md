@@ -13,7 +13,7 @@ Status legend: `todo` · `in progress` · `done`. Each task references `docs/SPE
 | 7 | Learning loop + admin API | careful | 6 | done |
 | 8 | Portal: login, chat, documents | medium | 6 | done |
 | 9 | Portal: extract mini-app, admin | medium | 7, 8 | done |
-| 10 | Evals, CI, deploy files, README | medium | 9 | todo |
+| 10 | Evals, CI, deploy files, README | medium | 9 | done |
 
 ## 1. Scaffold monorepo (medium)
 Layout from SPEC §4: `backend/` (uv project, Python 3.12, package `app`, Alembic, pytest, ruff, pyright), `embedder/`

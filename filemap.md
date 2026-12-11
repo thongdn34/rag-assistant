@@ -64,7 +64,7 @@
 - `backend/app/api/admin.py` — admin API (SPEC §7): runs (+ steps/events), audit, skills (parent + diff), experiences, costs by department/day, metrics (KPIs, steps with vs without skill per task type)
 - `backend/app/api/chat.py` — chat API (SPEC §7): `POST /chat/runs`, `GET /chat/runs/{id}/events` (SSE replay + live), `POST /chat/runs/{id}/approval`, `POST /runs/{id}/feedback` (awaits `on_feedback` → `experience_id`), `GET /conversations[/{id}]`
 - `backend/app/llm/chat.py` — `create_chat_model` (`ChatAnthropic` streaming, retries ×2; or the mock), `stream_turn` (text deltas, merged message, usage, `tool_choice: none` final turn)
-- `backend/app/llm/mock_chat.py` — `MockChatModel`: deterministic keyword-scripted chat model (tool calls, streaming, usage) for every demo scenario; test variants (citation repair, tool loop)
+- `backend/app/llm/mock_chat.py` — `MockChatModel`: deterministic keyword-scripted chat model (tool calls, streaming, usage) for every demo scenario and eval case (docs, RFI, salary, leave balance/request, progress, out of scope); test variants (citation repair, tool loop)
 - `backend/alembic/` + `backend/alembic.ini` — async env.py using settings and `app.models` metadata
 - `backend/alembic/versions/0001_initial_schema.py` — extensions (vector, unaccent, pgcrypto), `immutable_unaccent`, all tables + indexes
 - `backend/alembic/versions/0002_documents_sha256.py` — `documents.sha256` (unique)
@@ -75,13 +75,13 @@
 - `backend/scripts/mcp_probe.py` — `python -m scripts.mcp_probe --user an.nguyen --tool docs.search --args '{…}' [--approve]`: mints a service token and calls one tool on the running mcp service
 - `backend/scripts/chat_cli.py` — `python -m scripts.chat_cli --user an.nguyen --message "…" [--approve|--reject]`: logs in, starts a run on the running api and prints its SSE events (end-to-end check)
 - `backend/scripts/admin_cli.py` — `python -m scripts.admin_cli skills|approve-skill <id>|reject-skill <id>|experiences|approve-experience <id>|metrics|costs|runs`: admin API from the terminal (logs in as `minh.le`)
-- `backend/scripts/run_evals.py` — placeholder (task 10)
+- `backend/scripts/run_evals.py` — golden-set runner (`make eval`): per case login → run → SSE → auto approve/reject → checks (tools, denials, citations, text, steps, approvals) → `evals/report.{md,json}`; `--base-url`, `--only`, `--reset`; exit 1 on failure
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/extraction/schema.py` — `AcceptanceRecord` / `Participant` (ground truth + saved record), `RecordReading` + `FieldConfidences` + `AcceptanceExtraction` (LLM output schema), `AcceptanceRecordDraft` / `ExtractionResult` (API result)
 - `backend/app/extraction/checks.py` — pure post-checks: diacritic-insensitive OCR-tolerant `fuzzy_contains`, `parse_date`, `date_in_text`, `result_in_text`
 - `backend/app/extraction/mock.py` — mock responder: seed scan (or its text original) sha256 → ground truth, 0.95 confidences (002 `location` 0.65)
 - `backend/app/extraction/service.py` — `extract_acceptance_record` (fenced pages → light model → post-checks/warnings), `save_acceptance_record` (shared by REST and MCP), `readable_document`
-- `backend/tests/test_generate_docs.py` — manifest, ground truth, text-layer and determinism checks for `data/seed`
+- `backend/tests/test_generate_docs.py` — manifest, ground truth, text-layer and determinism checks for `data/seed` (found via `SEED_DIR`, the repo checkout or `/seed`)
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
 - `backend/tests/test_policy.py` / `test_redact.py` / `test_security.py` / `test_cost.py` — pure unit tests (role × tool matrix, redaction, JWT, cost)
@@ -118,4 +118,11 @@
 - `data/seed/manifest.yaml` — `documents` to ingest (file, title, project_code, doc_type, acl_group) and `acceptance` scans with ground truth
 - `data/seed/originals/` — text-layer sources of the scanned PDFs (not ingested; for comparison)
 - `data/seed/acceptance/` — scanned acceptance records `bbnt-mhc-a-00N-scan.pdf` + ground truth `bbnt-mhc-a-00N.json`
-- `evals/` — golden set + report (task 10)
+- `evals/golden.yaml` — 17 golden cases (SPEC §10 scenarios, ACL, injection, approvals, out of scope); `evals/report.md` / `report.json` — latest committed run (mock)
+- `.github/workflows/ci.yml` — CI: backend (Postgres service, tesseract, ruff, pyright, pytest), web (lint, typecheck, test, build), docker image builds on main
+- `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
+- `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
+- `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, seed, updates, backups, JWT rotation)
+- `README.md` — project overview, architecture, JD → feature map, quick start, demo walkthrough, screenshots
+- `docs/ROADMAP.md` — AI agent rollout roadmap for a construction company (one page)
+- `docs/screenshots/` — README screenshots (login, chat + trace, citation sheet, approval, extract, admin)

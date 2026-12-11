@@ -24,8 +24,10 @@ seed:
 reset-demo:
 	$(COMPOSE) exec api python -m scripts.reset_demo --yes
 
+# Golden-set evals against the running stack (host → api on localhost:$API_PORT); writes evals/report.{md,json}.
+# Extra flags: make eval EVAL_ARGS="--reset --only s1-concrete-spec-and-open-rfis"
 eval:
-	$(COMPOSE) exec api python scripts/run_evals.py
+	$(BACKEND) uv run python -m scripts.run_evals $(EVAL_ARGS)
 
 # Regenerate the synthetic seed documents in data/seed (scripts and app are mounted, so no image rebuild needed).
 .PHONY: gen-docs

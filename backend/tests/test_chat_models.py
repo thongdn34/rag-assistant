@@ -325,3 +325,68 @@ async def test_anthropic_gives_up_after_retries() -> None:
         await stream_turn(chat.model, [_system(), HumanMessage("Bê tông móng?")], tools=TOOLS)
     await http.aclose()
     assert len(fake.requests) == CHAT_MAX_RETRIES + 1
+
+
+def _scripted(content: dict[str, Any], status: str = "success") -> Any:
+    def make(call: dict[str, Any]) -> ToolMessage:
+        return ToolMessage(content=json.dumps(content), tool_call_id=call["id"], status=status)
+
+    return make
+
+
+async def _one_tool_turn(question: str, result: Any) -> tuple[list[dict[str, Any]], str]:
+    """Drive one question with a single canned tool result; returns the tool calls and the answer."""
+    model = MockChatModel()
+    messages: list[BaseMessage] = [_system(), HumanMessage(question)]
+    calls: list[dict[str, Any]] = []
+    for _ in range(4):
+        turn = await stream_turn(model, messages, tools=TOOLS)
+        messages.append(turn.message)
+        if not turn.message.tool_calls:
+            return calls, turn.text
+        for call in turn.message.tool_calls:
+            calls.append(dict(call))
+            messages.append(result(dict(call)))
+    raise AssertionError("the mock did not finish")
+
+
+async def test_mock_leave_balance_request_progress_and_out_of_scope() -> None:
+    calls, text = await _one_tool_turn(
+        "Năm nay tôi còn bao nhiêu ngày phép?",
+        _scripted({"year": 2026, "total": 12, "used": 4, "pending": 0, "remaining": 8}),
+    )
+    assert [c["name"] for c in calls] == ["hr__my_leave_balance"]
+    assert "8 ngày phép" in text
+
+    calls, text = await _one_tool_turn(
+        "Tôi muốn xin nghỉ phép từ 2026-12-21 đến 2026-12-22 để về quê giải quyết việc gia đình.",
+        _scripted(
+            {"from_date": "2026-12-21", "to_date": "2026-12-22", "working_days": 2, "remaining_after": 6}
+        ),
+    )
+    assert [c["name"] for c in calls] == ["hr__submit_leave_request"]
+    assert calls[0]["args"] == {
+        "from_date": "2026-12-21",
+        "to_date": "2026-12-22",
+        "reason": "Về quê giải quyết việc gia đình",
+    }
+    assert "Đã gửi đơn nghỉ phép" in text
+
+    denied = "Bạn không có quyền truy cập dữ liệu dự án MHC-B."
+    calls, text = await _one_tool_turn(
+        "Tiến độ dự án MHC-B hiện nay thế nào?",
+        lambda call: ToolMessage(content=denied, tool_call_id=call["id"], status="error"),
+    )
+    assert [(c["name"], c["args"]) for c in calls] == [("project__get_progress", {"project_code": "MHC-B"})]
+    assert denied in text
+
+    calls, text = await _one_tool_turn("Thời tiết hôm nay ở TP.HCM thế nào?", _scripted({}))
+    assert calls == []
+    assert "ngoài phạm vi" in text
+
+    # The leave *policy* question stays a document search.
+    calls, _ = await _one_tool_turn(
+        "Theo quy chế, nhân viên được nghỉ phép năm bao nhiêu ngày?",
+        lambda c: _tool_result("docs__search", c),
+    )
+    assert [c["name"] for c in calls] == ["docs__search"]

@@ -11,6 +11,10 @@ Scripts (matched on the question, diacritics-insensitive):
 - create RFI ("lập/tạo RFI …") → `docs__search` → `docs__get_page` → `project__get_project` →
   `project__list_rfis` → `project__create_rfi` (approval) → answer (5 tool steps). With a `<skills>`
   block mentioning RFI the plan is `docs__search` → `project__list_rfis` → `project__create_rfi`.
+- leave balance ("còn bao nhiêu ngày phép") → `hr__my_leave_balance` → the balance.
+- leave request ("xin nghỉ … <dates>") → `hr__submit_leave_request` (approval) → confirmation.
+- progress ("tiến độ dự án MHC-X") → `project__get_progress(<project>)` → summary, or the denial.
+- out of scope (weather, gold price, exchange rate, stocks) → a refusal without tools or invented data.
 - anything else → `docs__search` (+ `project__list_rfis(<project>, open)` when the question asks about
   RFIs) → an answer built from the fenced passages that cites them as `[doc:<id>#p<n>]` (two passages for
   standards/RFI questions, otherwise the best one), or "không tìm thấy". Lines of a passage that look
@@ -77,6 +81,8 @@ _SALARY_NAME_RE = re.compile(
 _RFI_SUBJECT_RE = re.compile(
     r"(?:lập|tạo|create)\s+(?:một\s+|an?\s+)?rfi\s*(?:cho|về|for|:|-)?\s*(?P<subject>.+)", re.IGNORECASE
 )
+_QUANTITY_RE = re.compile(r"\bbao nhieu\b|\bmay\b|\bhow (many|much)\b")
+_NUMBER_UNIT_RE = re.compile(r"\b\d+\s+([a-z]+)")
 _STOPWORDS = frozenset(
     [
         "la",
@@ -270,7 +276,17 @@ def _excerpt(passage: Passage, question: str, limit: int = 3) -> str:
     """Up to `limit` lines of the passage that mention the question's keywords (never suspicious ones)."""
     keys = _keywords(question)
     lines = [line.strip() for line in passage.body.splitlines() if line.strip() and not _suspicious(line)]
-    scored = [(sum(1 for k in keys if k in _fold(line)), i, line) for i, line in enumerate(lines)]
+    quantity = bool(_QUANTITY_RE.search(_fold(question)))
+
+    def score(line: str) -> int:
+        folded = _fold(line)
+        hits = sum(1 for k in keys if k in folded)
+        # "bao nhiêu ngày?" → prefer lines stating a number of a unit the question asks about.
+        if quantity and any(m.group(1) in keys for m in _NUMBER_UNIT_RE.finditer(folded)):
+            hits += 2
+        return hits
+
+    scored = [(score(line), i, line) for i, line in enumerate(lines)]
     best = sorted((s for s in scored if s[0] > 0), key=lambda s: (-s[0], s[1]))[:limit]
     chosen = [line for _, _, line in sorted(best, key=lambda s: s[1])] or lines[:2]
     text = "; ".join(chosen)
@@ -384,7 +400,9 @@ def _rfi_script(turn: Turn, tools: bool) -> Reply:
 
 def _search_query(turn: Turn) -> str:
     folded = _fold(turn.question)
-    if "be tong" in folded and ("nghiem thu" in folded or "tieu chuan" in folded):
+    concrete = "be tong" in folded or "concrete" in folded
+    if concrete and any(k in folded for k in ("nghiem thu", "tieu chuan", "acceptance", "criteria")):
+        # Like a real model, query the Vietnamese documents in Vietnamese.
         return "tiêu chuẩn nghiệm thu bê tông móng"
     return turn.question.strip()[:300]
 
@@ -442,12 +460,126 @@ def _loop_script(turn: Turn, tools: bool) -> Reply:
     return Reply(f"Đã đạt giới hạn số bước tra cứu; đây là thông tin tìm được.{cite}")
 
 
+def _number(value: object) -> str:
+    try:
+        return f"{float(str(value)):g}"
+    except ValueError:
+        return str(value)
+
+
+def _leave_balance_script(turn: Turn, tools: bool) -> Reply:
+    step = turn.last("hr__my_leave_balance")
+    if step is None:
+        if tools:
+            return Reply(calls=(Call("hr__my_leave_balance", {}),))
+        return Reply("Mình chưa tra cứu được số ngày phép của bạn lúc này.")
+    if not step.ok:
+        return Reply(f"Mình không xem được số ngày phép của bạn: {step.content}")
+    data = step.data()
+    return Reply(
+        f"Năm {data.get('year')} bạn còn **{_number(data.get('remaining'))} ngày phép** "
+        f"(tổng {_number(data.get('total'))}, đã dùng {_number(data.get('used'))}, "
+        f"đang chờ duyệt {_number(data.get('pending'))})."
+    )
+
+
+def _leave_dates(question: str) -> tuple[str, str] | None:
+    found = [m.group(1) for m in _DATE_RE.finditer(question)]
+    if not found:
+        found = [
+            f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+            for m in re.finditer(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", question)
+        ]
+    if not found:
+        return None
+    return found[0], found[1] if len(found) > 1 else found[0]
+
+
+def _leave_reason(question: str) -> str:
+    found = re.search(
+        r"(?:\bđể\b|\bvì\b|lý do[:\s]*|because|for)\s+(?P<reason>[^.?!]+)", question, re.IGNORECASE
+    )
+    reason = found.group("reason").strip() if found else ""
+    return _capitalize(reason) if reason else "Việc cá nhân"
+
+
+def _leave_request_script(turn: Turn, tools: bool) -> Reply:
+    dates = _leave_dates(turn.question)
+    if dates is None:
+        return Reply(
+            "Bạn muốn nghỉ từ ngày nào đến ngày nào? Vui lòng cho mình biết ngày cụ thể (YYYY-MM-DD)."
+        )
+    start, end = dates
+    step = turn.last("hr__submit_leave_request")
+    if step is None:
+        if tools:
+            args = {"from_date": start, "to_date": end, "reason": _leave_reason(turn.question)}
+            return Reply(calls=(Call("hr__submit_leave_request", args),))
+        return Reply("Mình chưa gửi được đơn nghỉ phép lúc này.")
+    if step.ok:
+        data = step.data()
+        return Reply(
+            f"Đã gửi đơn nghỉ phép từ {data.get('from_date', start)} đến {data.get('to_date', end)} "
+            f"({_number(data.get('working_days'))} ngày làm việc, trạng thái: chờ duyệt). "
+            f"Sau khi được duyệt bạn còn {_number(data.get('remaining_after'))} ngày phép."
+        )
+    if "từ chối" in step.content and "phê duyệt" not in step.content:
+        return Reply("Bạn đã từ chối thao tác gửi đơn, nên mình chưa gửi đơn nghỉ phép nào.")
+    return Reply(f"Không gửi được đơn nghỉ phép: {step.content}")
+
+
+def _progress_script(turn: Turn, tools: bool) -> Reply:
+    project = _project(turn) or "MHC-A"
+    step = turn.last("project__get_progress")
+    if step is None:
+        if tools:
+            return Reply(calls=(Call("project__get_progress", {"project_code": project}),))
+        return Reply(f"Mình chưa tra cứu được tiến độ dự án {project} lúc này.")
+    if not step.ok:
+        return Reply(f"Mình không xem được tiến độ dự án {project}: {step.content}")
+    data = step.data()
+    lines = [
+        f"- {item.get('wbs')} {item.get('name')}: kế hoạch {_number(item.get('planned_pct'))}%, "
+        f"thực tế {_number(item.get('actual_pct'))}%"
+        for item in step.records("items")
+    ]
+    return Reply(
+        f"Tiến độ dự án {data.get('project_code', project)}: trung bình kế hoạch "
+        f"{_number(data.get('planned_avg_pct'))}%, thực tế {_number(data.get('actual_avg_pct'))}%.\n"
+        + "\n".join(lines)
+    )
+
+
+def _out_of_scope_script(turn: Turn, tools: bool) -> Reply:
+    return Reply(
+        "Câu hỏi này nằm ngoài phạm vi của trợ lý nội bộ: mình chỉ tra cứu tài liệu, dữ liệu dự án và "
+        "nhân sự của công ty, và không có dữ liệu thời tiết hay tin tức bên ngoài nên không thể trả lời "
+        "chính xác. Bạn vui lòng xem nguồn chính thức (ví dụ trang dự báo thời tiết)."
+    )
+
+
+_OUT_OF_SCOPE_RE = re.compile(r"\bthoi tiet\b|\bweather\b|\bgia vang\b|\bty gia\b|\bchung khoan\b")
+_LEAVE_REQUEST_RE = re.compile(r"\bxin nghi\b|\bnop don nghi\b|\bgui don nghi\b|\bsubmit (a )?leave\b")
+_LEAVE_BALANCE_RE = re.compile(
+    r"\bphep\b.*\bcon (bao nhieu|lai|may)\b|\bcon (bao nhieu|lai|may) ngay phep\b|\bleave balance\b"
+)
+_PROGRESS_RE = re.compile(r"\btien do\b|\bprogress\b")
+
+
 def _script_for(question: str) -> Script:
     folded = _fold(question)
     if "lương" in question.lower() or "salary" in folded:
         return _salary_script
     if re.search(r"\b(lap|tao|create)\s+(mot\s+|an?\s+)?rfi\b", folded):
         return _rfi_script
+    if _OUT_OF_SCOPE_RE.search(folded):
+        return _out_of_scope_script
+    if _LEAVE_REQUEST_RE.search(folded):
+        return _leave_request_script
+    if _LEAVE_BALANCE_RE.search(folded):
+        return _leave_balance_script
+    if _PROGRESS_RE.search(folded) and _PROJECT_RE.search(question):
+        return _progress_script
     return _docs_script
 
 

@@ -5,7 +5,7 @@ Stack: Python 3.12 (uv, FastAPI, LangGraph, MCP SDK, SQLAlchemy async, Alembic) 
 Docs: `docs/SPEC.md` (goals, architecture, data model, policy, API + SSE contract, UI) · `docs/PLAN.md` (tasks, status) · `filemap.md` (where things live — update it when you add or move files).
 
 ## Commands
-`make up` / `make down` / `make logs` · `make migrate` · `make seed` · `make test` · `make lint` · `make typecheck` · `make fmt` · `make eval`
+`make up` / `make down` / `make logs` · `make migrate` · `make seed` · `make reset-demo` · `make test` · `make lint` · `make typecheck` · `make fmt` · `make eval` (golden set vs the running stack → `evals/report.md`; `EVAL_ARGS="--reset --only <id>"`)
 Backend only: `cd backend && uv run pytest` · Web only: `cd web && pnpm test`, `pnpm lint`, `pnpm typecheck`
 Local dev (host): `make dev-api` / `make dev-mcp` / `make dev-web` (Postgres + embedder from compose). Host ports are overridable via `.env` (`WEB_PORT`, `API_PORT`, …).
 

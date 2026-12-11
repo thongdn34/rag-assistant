@@ -1,0 +1,37 @@
+# Production reverse proxy (docker-compose.prod.yml). Caddy obtains and renews the TLS certificate for $DOMAIN.
+#   https://$DOMAIN/api/*  → api:8000 with the /api prefix stripped (FastAPI routes stay at /auth, /chat, …)
+#   https://$DOMAIN/*      → web:3000 (Next.js standalone)
+# Same origin for web and api, so the browser needs no CORS preflight; CORS_ORIGINS still lists the domain.
+
+{$DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		-Server
+	}
+
+	# API: no compression and immediate flushing so the SSE run stream (`GET /chat/runs/{id}/events`)
+	# reaches the browser event by event. Uploads are capped by the api (25 MB); allow a little overhead.
+	handle_path /api/* {
+		request_body {
+			max_size 30MB
+		}
+		reverse_proxy api:8000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy web:3000
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
