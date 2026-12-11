@@ -8,7 +8,7 @@ Status legend: `todo` · `in progress` · `done`. Each task references `docs/SPE
 | 2 | Data model, auth, policy, audit | careful | 1 | done |
 | 3 | Synthetic document generator | medium | 1 | done |
 | 4 | Ingestion, embeddings, hybrid search | careful | 2, 3 | done |
-| 5 | MCP tool servers + extraction | careful | 4 | todo |
+| 5 | MCP tool servers + extraction | careful | 4 | done |
 | 6 | LangGraph orchestrator + chat API | heavy | 5 | todo |
 | 7 | Learning loop + admin API | careful | 6 | todo |
 | 8 | Portal: login, chat, documents | medium | 6 | todo |
