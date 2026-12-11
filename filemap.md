@@ -3,8 +3,30 @@
 - `CLAUDE.md` — agent instructions (short)
 - `docs/SPEC.md` — specification: goals, architecture, data model, policy, API/SSE contract, UI, demo scenarios
 - `docs/PLAN.md` — task list with status
-- `backend/` — Python package `app` (api + mcp processes), Alembic, scripts, tests (created by task 1)
-- `embedder/` — bge-m3 embedding service (task 1)
-- `web/` — Next.js portal (task 1)
+- `Makefile` — up/down/logs/migrate/seed/eval (Docker) and test/lint/typecheck/fmt/dev-* (local uv + pnpm)
+- `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web; volumes `pg_data`, `hf_cache`, `app_data`
+- `.env.example` — every env var with safe defaults (copy to `.env`; compose overrides in-network URLs)
+- `backend/` — uv project (Python 3.12), one image for the api and mcp processes
+- `backend/pyproject.toml` / `backend/uv.lock` — pinned deps; ruff, pyright (strict on `app/`), pytest config
+- `backend/Dockerfile` — python:3.12-slim + tesseract (vie, eng) + DejaVu fonts, uv install, non-root
+- `backend/app/main.py` — api FastAPI app factory: CORS, `GET /healthz` (DB `SELECT 1`, 503 if down)
+- `backend/app/mcp_main.py` — mcp Starlette app: `/healthz`; FastMCP mount pattern documented (task 5)
+- `backend/app/core/settings.py` — pydantic-settings `Settings`, cached `get_settings()`
+- `backend/app/core/logging.py` — structlog JSON config
+- `backend/app/core/db.py` — lazy async engine, session factory, `get_session`, `ping_db`
+- `backend/app/api/health.py` — `/healthz` router (`get_db_ping` dependency for tests)
+- `backend/app/models/base.py` — SQLAlchemy `Base` (naming convention); models added in task 2
+- `backend/app/{policy,audit,llm,embeddings,ingestion,search,extraction,mcp_servers,agent,learning}/` — empty modules (SPEC §4)
+- `backend/alembic/` + `backend/alembic.ini` — async env.py using settings and `Base.metadata`; `versions/` empty
+- `backend/scripts/` — `seed.py`, `generate_docs.py`, `run_evals.py` placeholders
+- `backend/tests/` — healthz smoke tests (api + mcp), settings tests
+- `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
+- `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
+- `web/src/app/` — `layout.tsx` (Inter + vi subset, providers), `providers.tsx` (QueryClient), `page.tsx` placeholder + test
+- `web/src/components/ui/` — shadcn/ui components (Base UI primitives)
+- `web/src/lib/` — `utils.ts` (`cn`), `env.ts` (`API_URL` from `NEXT_PUBLIC_API_URL`)
+- `web/vitest.config.mts` / `web/vitest.setup.ts` — Vitest + Testing Library (jsdom)
+- `web/Dockerfile` — standalone output image; `NEXT_PUBLIC_API_URL` build arg
+- `web/AGENTS.md` — Next.js-generated agent notes (read `web/node_modules/next/dist/docs/`)
 - `data/seed/` — synthetic documents + manifest (task 3)
 - `evals/` — golden set + report (task 10)

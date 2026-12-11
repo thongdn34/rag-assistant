@@ -7,6 +7,7 @@ Docs: `docs/SPEC.md` (goals, architecture, data model, policy, API + SSE contrac
 ## Commands
 `make up` / `make down` / `make logs` · `make migrate` · `make seed` · `make test` · `make lint` · `make typecheck` · `make fmt` · `make eval`
 Backend only: `cd backend && uv run pytest` · Web only: `cd web && pnpm test`, `pnpm lint`, `pnpm typecheck`
+Local dev (host): `make dev-api` / `make dev-mcp` / `make dev-web` (Postgres + embedder from compose). Host ports are overridable via `.env` (`WEB_PORT`, `API_PORT`, …).
 
 ## Rules
 - All data is fictional (company "Công ty CP Xây dựng Minh Họa", MHC). Never use a real company's name, data or branding.

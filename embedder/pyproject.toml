@@ -1,0 +1,30 @@
+[project]
+name = "mhc-embedder"
+version = "0.1.0"
+description = "bge-m3 embedding service (sentence-transformers, CPU)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.167.0",
+    "pydantic==2.14.4",
+    "sentence-transformers==6.3.0",
+    "torch==2.15.0",
+    "uvicorn[standard]==0.56.0",
+]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC"]

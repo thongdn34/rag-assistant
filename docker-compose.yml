@@ -1,0 +1,109 @@
+name: construction-agent-demo
+
+x-backend: &backend
+  build: ./backend
+  image: construction-agent-demo-backend
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mhc}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
+    DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-mhc}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
+    EMBEDDER_URL: http://embedder:8200
+    MCP_BASE_URL: http://mcp:8100
+    DATA_DIR: /data
+  volumes:
+    - app_data:/data
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mhc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mhc}
+      POSTGRES_DB: ${POSTGRES_DB:-mhc}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  embedder:
+    build: ./embedder
+    image: construction-agent-demo-embedder
+    environment:
+      HF_HOME: /models/hf
+      EMBEDDER_BATCH_SIZE: ${EMBEDDER_BATCH_SIZE:-16}
+    ports:
+      - "${EMBEDDER_PORT:-8200}:8200"
+    volumes:
+      - hf_cache:/models/hf
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8200/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
+
+  api:
+    <<: *backend
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      embedder:
+        condition: service_started
+      mcp:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  mcp:
+    <<: *backend
+    command: ["uvicorn", "app.mcp_main:app", "--host", "0.0.0.0", "--port", "8100"]
+    ports:
+      - "${MCP_PORT:-8100}:8100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8100/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    image: construction-agent-demo-web
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  hf_cache:
+  app_data:
