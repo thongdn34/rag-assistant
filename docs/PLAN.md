@@ -12,7 +12,7 @@ Status legend: `todo` · `in progress` · `done`. Each task references `docs/SPE
 | 6 | LangGraph orchestrator + chat API | heavy | 5 | done |
 | 7 | Learning loop + admin API | careful | 6 | done |
 | 8 | Portal: login, chat, documents | medium | 6 | done |
-| 9 | Portal: extract mini-app, admin | medium | 7, 8 | todo |
+| 9 | Portal: extract mini-app, admin | medium | 7, 8 | done |
 | 10 | Evals, CI, deploy files, README | medium | 9 | todo |
 
 ## 1. Scaffold monorepo (medium)
