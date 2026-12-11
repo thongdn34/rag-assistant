@@ -15,14 +15,36 @@
 - `backend/app/core/logging.py` — structlog JSON config
 - `backend/app/core/db.py` — lazy async engine, session factory, `get_session`, `ping_db`
 - `backend/app/api/health.py` — `/healthz` router (`get_db_ping` dependency for tests)
-- `backend/app/models/base.py` — SQLAlchemy `Base` (naming convention); models added in task 2
-- `backend/app/{policy,audit,llm,embeddings,ingestion,search,extraction,mcp_servers,agent,learning}/` — empty modules (SPEC §4)
-- `backend/alembic/` + `backend/alembic.ini` — async env.py using settings and `Base.metadata`; `versions/` empty
-- `backend/scripts/` — `seed.py`, `run_evals.py` placeholders
+- `backend/app/api/deps.py` — FastAPI deps: `get_db`, `current_user` (401), `require_role(*roles)` (403), `load_user_context`
+- `backend/app/api/auth.py` — `POST /auth/demo-login`, `GET /me` (`UserOut`)
+- `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`)
+- `backend/app/models/base.py` — SQLAlchemy `Base` (naming convention)
+- `backend/app/models/__init__.py` — imports every model (registers all tables on `Base.metadata`)
+- `backend/app/models/_types.py` — shared column helpers (UUID PK, `created_at`, text arrays, `Vector(1024)`, CHECK builder)
+- `backend/app/models/org.py` — departments, users, employees, leave_balances, leave_requests, salaries
+- `backend/app/models/projects.py` — projects, progress_items, rfis, acceptance_records
+- `backend/app/models/documents.py` — documents, document_pages, chunks (HNSW embedding, generated `tsv` + GIN)
+- `backend/app/models/chat.py` — conversations, messages, runs, run_steps
+- `backend/app/models/audit.py` — audit_log (no FKs, append-only)
+- `backend/app/models/learning.py` — skills, experiences, feedback (HNSW on embeddings)
+- `backend/app/policy/context.py` — `Role`, `AclGroup`, frozen `UserContext`
+- `backend/app/policy/tools.py` — tool registry `TOOLS` (`server.tool` names, write/approval flags, Vietnamese labels)
+- `backend/app/policy/rules.py` — `allowed_tools`, `check_tool` → `Decision`, `requires_approval`, `can_read_acl`, `readable_acl_groups`, `can_access_project`
+- `backend/app/policy/redact.py` — `redact(tool, value)`: salary/phone keys and phone numbers in text → `"[redacted]"`, JSON-safe
+- `backend/app/audit/writer.py` — `record(...)` audit writer (redacted args, sha256 `result_hash`)
+- `backend/app/audit/cost.py` — price table, `cost_usd`, monthly department token budget (`department_tokens_used`, `is_over_budget`)
+- `backend/app/{llm,embeddings,ingestion,search,mcp_servers,agent,learning}/` — empty modules (SPEC §4)
+- `backend/alembic/` + `backend/alembic.ini` — async env.py using settings and `app.models` metadata
+- `backend/alembic/versions/0001_initial_schema.py` — extensions (vector, unaccent, pgcrypto), `immutable_unaccent`, all tables + indexes
+- `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs); `seed_documents()` hook for task 4; `python -m scripts.seed`
+- `backend/scripts/run_evals.py` — placeholder (task 10)
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/extraction/schema.py` — `AcceptanceRecord` / `Participant` Pydantic models (ground truth + extraction output)
 - `backend/tests/test_generate_docs.py` — manifest, ground truth, text-layer and determinism checks for `data/seed`
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
+- `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
+- `backend/tests/test_policy.py` / `test_redact.py` / `test_security.py` / `test_cost.py` — pure unit tests (role × tool matrix, redaction, JWT, cost)
+- `backend/tests/db/` — `db`-marked integration tests on a throwaway `mhc_test` DB (`TEST_DATABASE_URL`): migrations, seed, auth API, audit, budget
 - `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
 - `web/src/app/` — `layout.tsx` (Inter + vi subset, providers), `providers.tsx` (QueryClient), `page.tsx` placeholder + test

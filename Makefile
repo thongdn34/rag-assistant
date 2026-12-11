@@ -18,7 +18,7 @@ migrate:
 	$(COMPOSE) exec api alembic upgrade head
 
 seed:
-	$(COMPOSE) exec api python scripts/seed.py
+	$(COMPOSE) exec api python -m scripts.seed
 
 eval:
 	$(COMPOSE) exec api python scripts/run_evals.py

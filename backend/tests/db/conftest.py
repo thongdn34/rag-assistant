@@ -1,0 +1,138 @@
+"""DB integration fixtures: a throwaway `mhc_test` database on the local Postgres, migrated to head.
+
+Set TEST_DATABASE_URL to point elsewhere. Every test here is marked `db` and is skipped (with the
+reason) when Postgres is unreachable.
+"""
+
+import os
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import psycopg
+import pytest
+from alembic.config import Config
+from httpx import ASGITransport, AsyncClient
+from psycopg import sql
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from alembic import command
+from app.api.deps import get_db
+from app.core.settings import get_settings
+from app.main import create_app
+from scripts.seed import seed_all
+
+DEFAULT_TEST_URL = "postgresql+asyncpg://mhc:mhc@localhost:5432/mhc_test"
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        if Path(str(item.fspath)).is_relative_to(Path(__file__).parent):
+            item.add_marker(pytest.mark.db)
+
+
+def _libpq_url(url: str, database: str | None = None) -> str:
+    parsed = make_url(url).set(drivername="postgresql")
+    if database is not None:
+        parsed = parsed.set(database=database)
+    return parsed.render_as_string(hide_password=False)
+
+
+@contextmanager
+def _database_url_env(url: str) -> Iterator[None]:
+    """Point app settings (used by alembic/env.py) at `url` for the duration of the block."""
+    previous = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = url
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = previous
+        get_settings.cache_clear()
+
+
+def alembic_config() -> Config:
+    return Config(str(BACKEND_DIR / "alembic.ini"))
+
+
+def run_alembic(url: str, action: str, revision: str = "head") -> None:
+    cfg = alembic_config()
+    with _database_url_env(url):
+        if action == "upgrade":
+            command.upgrade(cfg, revision)
+        elif action == "downgrade":
+            command.downgrade(cfg, revision)
+        elif action == "check":
+            command.check(cfg)
+        else:
+            raise ValueError(action)
+
+
+@pytest.fixture(scope="session")
+def database_url() -> Iterator[str]:
+    url = os.environ.get("TEST_DATABASE_URL", DEFAULT_TEST_URL)
+    db_name = make_url(url).database
+    assert db_name and db_name != "mhc", "refusing to use the main database for tests"
+    admin_url = _libpq_url(url, database="postgres")
+    try:
+        admin = psycopg.connect(admin_url, autocommit=True, connect_timeout=3)
+    except psycopg.OperationalError as exc:
+        where = f"{make_url(url).host}:{make_url(url).port}"
+        pytest.skip(f"Postgres unreachable at {where} ({exc}); DB tests skipped")
+    ident = sql.Identifier(db_name)
+    with admin:
+        admin.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(ident))
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(ident))
+    try:
+        run_alembic(url, "upgrade")
+        yield url
+    finally:
+        with psycopg.connect(admin_url, autocommit=True, connect_timeout=3) as admin:
+            admin.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(ident))
+
+
+@pytest.fixture
+async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
+    eng = create_async_engine(database_url, poolclass=NullPool)
+    yield eng
+    await eng.dispose()
+
+
+@pytest.fixture
+def sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(engine, expire_on_commit=False)
+
+
+@pytest.fixture
+async def session(sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
+    async with sessionmaker() as s:
+        yield s
+
+
+@pytest.fixture
+async def seeded(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    async with sessionmaker() as s:
+        await seed_all(s)
+
+
+@pytest.fixture
+async def client(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: None, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[AsyncClient]:
+    monkeypatch.setenv("JWT_SECRET", "db-test-secret-0123456789abcdefghijklmnop")
+    get_settings.cache_clear()
+    app = create_app()
+
+    async def _get_db() -> AsyncIterator[AsyncSession]:
+        async with sessionmaker() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _get_db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c

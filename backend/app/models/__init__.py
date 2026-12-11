@@ -1,0 +1,38 @@
+"""SQLAlchemy models (SPEC §5). Importing this package registers every table on `Base.metadata`."""
+
+from app.models.audit import AUDIT_EVENTS, AUDIT_SOURCES, AuditLog
+from app.models.base import Base
+from app.models.chat import Conversation, Message, Run, RunStep
+from app.models.documents import ACL_GROUPS, Chunk, Document, DocumentPage
+from app.models.learning import Experience, Feedback, Skill
+from app.models.org import ROLES, Department, Employee, LeaveBalance, LeaveRequest, Salary, User
+from app.models.projects import AcceptanceRecord, ProgressItem, Project, Rfi
+
+__all__ = [
+    "ACL_GROUPS",
+    "AUDIT_EVENTS",
+    "AUDIT_SOURCES",
+    "ROLES",
+    "AcceptanceRecord",
+    "AuditLog",
+    "Base",
+    "Chunk",
+    "Conversation",
+    "Department",
+    "Document",
+    "DocumentPage",
+    "Employee",
+    "Experience",
+    "Feedback",
+    "LeaveBalance",
+    "LeaveRequest",
+    "Message",
+    "ProgressItem",
+    "Project",
+    "Rfi",
+    "Run",
+    "RunStep",
+    "Salary",
+    "Skill",
+    "User",
+]

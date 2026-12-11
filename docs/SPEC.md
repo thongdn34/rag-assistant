@@ -80,17 +80,19 @@ claims (defense in depth). MCP servers write their own audit rows (`source="mcp"
 
 ## 5. Data model (Postgres)
 
-- `departments(id, code, name, monthly_token_budget)`; `users(id, username, full_name, role, department_id, project_codes text[], acl_groups text[])`
-- `employees(id, code, full_name, title, department_id, email, phone)` · `leave_balances(employee_id, year, total, used)` · `leave_requests(id, employee_id, from_date, to_date, reason, status, created_by_run)` · `salaries(employee_id, base_salary_vnd, allowance_vnd)` (HR only)
-- `projects(code, name, location, status, start_date, planned_end)` · `progress_items(id, project_code, wbs, name, planned_pct, actual_pct, updated_at)` · `rfis(id, project_code, number, title, status, raised_by, due_date, created_by_run)` · `acceptance_records(id, project_code, document_id, data jsonb, created_by)`
-- `documents(id, title, filename, mime, project_code, doc_type, acl_group, page_count, ocr_used bool, status, uploaded_by, created_at)` · `document_pages(document_id, page_no, text, ocr_confidence, image_path)` · `chunks(id, document_id, page_no, ord, text, embedding vector(1024), tsv tsvector)` (HNSW on embedding, GIN on tsv)
-- `conversations(id, user_id, title, created_at)` · `messages(id, conversation_id, role, content, citations jsonb, run_id)`
-- `runs(id, conversation_id, user_id, status[running|awaiting_approval|completed|failed|denied], steps, tokens_in, tokens_out, cost_usd, latency_ms, skills_used uuid[], created_at)` · `run_steps(id, run_id, ord, kind[llm|tool|approval|verify], tool, args jsonb, result_summary, ok, tokens_in, tokens_out, ms)`
-- `audit_log(id, ts, source[api|mcp], user_id, role, run_id, event[login|tool_call|tool_denied|approval|upload|admin_action|budget_block], tool, args_redacted jsonb, result_hash, detail)`
+- `departments(id, code, name, monthly_token_budget)`; `users(id, username, full_name, role[engineer|hr|admin], department_id, employee_id → employees (for `hr.my_leave_balance`), project_codes text[], acl_groups text[], created_at)`
+- `employees(id, code, full_name, title, department_id, email, phone)` · `leave_balances(employee_id, year, total, used)` · `leave_requests(id, employee_id, from_date, to_date, reason, status[pending|approved|rejected|cancelled], created_by_run, created_at)` · `salaries(employee_id, base_salary_vnd, allowance_vnd, updated_at)` (HR only)
+- `projects(code, name, location, status[planning|in_progress|on_hold|completed], start_date, planned_end)` · `progress_items(id, project_code, wbs, name, planned_pct, actual_pct, updated_at)` (unique `project_code, wbs`) · `rfis(id, project_code, number int, title, description, status[open|answered|closed], raised_by → employees, due_date, created_by_run, created_at)` (unique `project_code, number`) · `acceptance_records(id, project_code, document_id, data jsonb, created_by, created_at)`
+- `documents(id, title, filename, mime, project_code, doc_type, acl_group, page_count, ocr_used bool, status[pending|processing|ready|failed], error, uploaded_by, created_at)` · `document_pages(document_id, page_no, text, ocr_confidence, image_path)` · `chunks(id, document_id, page_no, ord, text, embedding vector(1024), tsv tsvector)` (HNSW cosine on embedding; `tsv` GENERATED ALWAYS AS `to_tsvector('simple', immutable_unaccent(text))` STORED, GIN)
+- `conversations(id, user_id, title, created_at)` · `messages(id, conversation_id, role[user|assistant], content, citations jsonb, run_id, created_at)`
+- `runs(id, conversation_id, user_id, status[running|awaiting_approval|completed|failed|denied], task_type (nullable, for metrics), steps, tokens_in, tokens_out, cost_usd, latency_ms, skills_used uuid[], created_at)` · `run_steps(id, run_id, ord, kind[llm|tool|approval|verify], tool, args jsonb, result_summary, ok, tokens_in, tokens_out, ms)`
+- `audit_log(id, ts, source[api|mcp], user_id, role, run_id, event[login|tool_call|tool_denied|approval|upload|admin_action|budget_block], tool, args_redacted jsonb, result_hash, detail)` (no FKs: rows outlive users/runs; `result_hash` = sha256 of canonical JSON, raw results never stored)
 - `skills(id, name, description, when_to_use, steps_md, tools text[], department_scope, status[draft|approved|rejected|retired], version, parent_id, embedding vector(1024), usage_count, success_count, created_from_run, approved_by, created_at)`
 - `experiences(id, trigger, lesson, polarity[do|avoid], status, embedding vector(1024), source_run, created_at)`
-- `feedback(id, run_id, user_id, rating[up|down], comment)`
+- `feedback(id, run_id, user_id, rating[up|down], comment, created_at)` (unique `run_id, user_id`)
 - LangGraph checkpointer tables (created by the library).
+
+Conventions: UUID PKs (`gen_random_uuid()`) except `projects.code` and composite keys; `timestamptz`; status-like columns are `text` + CHECK (no PG enums); extensions `vector`, `unaccent`, `pgcrypto`; department budgets are tokens per calendar month in Vietnam time (UTC+7), summed from `runs`.
 
 ## 6. Roles and policy
 
@@ -105,7 +107,7 @@ Audit redaction: salary values and phone numbers never stored in `args_redacted`
 
 ## 7. API contract (FastAPI, JSON, `Authorization: Bearer <jwt>`)
 
-- `POST /auth/demo-login {username}` → `{token, user}` · `GET /me`
+- `POST /auth/demo-login {username}` → `{token, user}` (404 unknown username) · `GET /me` → `user`. `user = {id, username, full_name, role, department_code, project_codes[], acl_groups[]}`
 - `POST /chat/runs {conversation_id?, message}` → `{run_id, conversation_id}` · `GET /chat/runs/{id}/events` (SSE) · `POST /chat/runs/{id}/approval {approve, comment?}` · `POST /runs/{id}/feedback {rating, comment?}`
 - `GET /conversations` · `GET /conversations/{id}` (messages + citations)
 - `POST /documents` (multipart: `file, title?, project_code?, doc_type, acl_group`) · `GET /documents` (ACL-filtered) · `GET /documents/{id}` · `GET /documents/{id}/pages/{n}` → `{text, ocr_confidence}` · `GET /documents/{id}/pages/{n}/image` (PNG)

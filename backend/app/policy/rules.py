@@ -1,0 +1,97 @@
+"""Role → tool permissions and data-access rules. Pure functions: no DB, no I/O."""
+
+from dataclasses import dataclass
+
+from app.policy.context import ACL_GROUPS, ROLE_LABELS_VI, Role, UserContext
+from app.policy.tools import TOOL_NAMES, TOOLS
+
+_ENGINEER_TOOLS: frozenset[str] = frozenset(
+    {
+        "docs.search",
+        "docs.get_page",
+        "project.get_project",
+        "project.list_rfis",
+        "project.get_progress",
+        "project.create_rfi",
+        "project.save_acceptance_record",
+        "hr.directory",
+        "hr.my_leave_balance",
+        "hr.submit_leave_request",
+        "extract.acceptance_record",
+    }
+)
+_HR_TOOLS: frozenset[str] = frozenset(
+    {
+        "docs.search",
+        "docs.get_page",
+        "hr.directory",
+        "hr.my_leave_balance",
+        "hr.submit_leave_request",
+        "hr.get_salary",
+    }
+)
+
+ROLE_TOOLS: dict[Role, frozenset[str]] = {
+    "engineer": _ENGINEER_TOOLS,
+    "hr": _HR_TOOLS,
+    "admin": frozenset(TOOL_NAMES),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    allowed: bool
+    reason: str
+    """User-facing explanation in Vietnamese (empty when allowed)."""
+
+
+def allowed_tools(role: Role) -> frozenset[str]:
+    return ROLE_TOOLS.get(role, frozenset())
+
+
+def check_tool(ctx: UserContext, tool: str) -> Decision:
+    """May `ctx` call `tool` at all? Per-record checks (ACL, project) are separate."""
+    spec = TOOLS.get(tool)
+    if spec is None:
+        return Decision(False, f"Công cụ “{tool}” không tồn tại.")
+    if tool not in allowed_tools(ctx.role):
+        role_label = ROLE_LABELS_VI.get(ctx.role, ctx.role)
+        return Decision(
+            False,
+            f"Vai trò {role_label} không được phép dùng công cụ “{spec.label_vi}” ({tool}).",
+        )
+    return Decision(True, "")
+
+
+def requires_approval(tool: str) -> bool:
+    """Write tools that must be confirmed by the user before they run. Unknown tools → True (fail safe)."""
+    spec = TOOLS.get(tool)
+    return True if spec is None else spec.requires_approval
+
+
+def readable_acl_groups(ctx: UserContext) -> tuple[str, ...]:
+    """ACL groups whose documents `ctx` may read (for SQL filters). Admin reads every group."""
+    if ctx.role == "admin":
+        return tuple(dict.fromkeys((*ACL_GROUPS, *ctx.acl_groups)))
+    return ctx.acl_groups
+
+
+def can_read_acl(ctx: UserContext, acl_group: str) -> bool:
+    return acl_group in readable_acl_groups(ctx)
+
+
+def can_access_project(ctx: UserContext, project_code: str) -> bool:
+    """Engineers: only their own projects. HR: no project data. Admin: every project."""
+    if ctx.role == "admin":
+        return True
+    if ctx.role == "engineer":
+        return project_code in ctx.project_codes
+    return False
+
+
+def project_denied_reason(project_code: str) -> str:
+    return f"Bạn không có quyền truy cập dữ liệu dự án {project_code}."
+
+
+def acl_denied_reason() -> str:
+    return "Bạn không có quyền xem tài liệu này."
