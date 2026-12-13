@@ -1,29 +1,51 @@
 #!/usr/bin/env bash
 # Restore a backup made by deploy/backup.sh.
-#   deploy/restore.sh --check db-….dump.age KEY            restore into a scratch database, count rows, drop it
-#   deploy/restore.sh --yes   db-….dump.age KEY [files-….tgz.age]   overwrite the live database (and files)
-# KEY is the age identity file (the private key).
+#   deploy/restore.sh --check db-….dump.age KEY [files-….tgz.age]   restore into a scratch database, count rows, drop it
+#   deploy/restore.sh --yes   db-….dump.age KEY [files-….tgz.age]   replace the live database (and put the files back)
+# KEY is the age identity file (the private key). Paths are relative to the repository root.
+# --check needs only a running postgres service; it uses no production settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-}
 dump=${2:-}
 key=${3:-}
 files=${4:-}
-if { [ "$mode" != --check ] && [ "$mode" != --yes ]; } || [ ! -f "$dump" ] || [ ! -f "$key" ]; then
-  sed -n '2,5p' "$0" >&2
+if { [ "$mode" != --check ] && [ "$mode" != --yes ]; } || [ ! -f "$dump" ] || [ ! -f "$key" ] ||
+  { [ -n "$files" ] && [ ! -f "$files" ]; }; then
+  sed -n '2,6p' "$0" >&2
   exit 2
 fi
 
-COMPOSE=${COMPOSE:-docker compose -f docker-compose.yml -f docker-compose.prod.yml}
+if [ "$mode" = --check ]; then
+  COMPOSE=${COMPOSE:-docker compose}
+  scratch=mhc_restore_check
+else
+  COMPOSE=${COMPOSE:-docker compose -f docker-compose.yml -f docker-compose.prod.yml}
+  scratch=mhc_restore
+fi
 AGE=${AGE:-age}
-psql() { $COMPOSE exec -T postgres psql -U mhc -v ON_ERROR_STOP=1 "$@"; }
-restore_into() { $AGE -d -i "$key" <"$dump" | $COMPOSE exec -T postgres pg_restore -U mhc --exit-on-error "$@"; }
+psql() {
+  $COMPOSE exec -T -e PGOPTIONS=--client-min-messages=warning postgres psql -U mhc -v ON_ERROR_STOP=1 "$@"
+}
+
+# Read both archives to the end before anything changes: a wrong key or a cut-off file stops here.
+$AGE -d -i "$key" <"$dump" >/dev/null
+if [ -n "$files" ]; then
+  $AGE -d -i "$key" <"$files" | tar tzf - >/dev/null
+fi
+
+# The dump always goes into a new, empty database. That also restores a backup from before a schema upgrade
+# (the api migrates it on start), and a failure leaves the live database as it was.
+stopped=false
+cleanup() {
+  if [ "$stopped" = true ]; then $COMPOSE start api mcp || echo "api and mcp did not start" >&2; fi
+  psql -d postgres -qc "DROP DATABASE IF EXISTS $scratch WITH (FORCE)" >/dev/null || true
+}
+psql -d postgres -qc "DROP DATABASE IF EXISTS $scratch WITH (FORCE)" -c "CREATE DATABASE $scratch"
+trap cleanup EXIT
+$AGE -d -i "$key" <"$dump" | $COMPOSE exec -T postgres pg_restore -U mhc --exit-on-error -d "$scratch"
 
 if [ "$mode" = --check ]; then
-  scratch=mhc_restore_check
-  psql -d postgres -qc "DROP DATABASE IF EXISTS $scratch" -c "CREATE DATABASE $scratch"
-  trap 'psql -d postgres -qc "DROP DATABASE IF EXISTS $scratch" >/dev/null' EXIT
-  restore_into -d "$scratch"
   psql -d "$scratch" -At -F ' ' -c "
     SELECT 'users', count(*) FROM users UNION ALL
     SELECT 'documents', count(*) FROM documents UNION ALL
@@ -32,11 +54,19 @@ if [ "$mode" = --check ]; then
     SELECT 'audit_log', count(*) FROM audit_log"
   echo "restore check passed"
 else
+  stopped=true
   $COMPOSE stop api mcp
-  restore_into -d mhc --clean --if-exists
-  $COMPOSE start api mcp
   if [ -n "$files" ]; then
-    $AGE -d -i "$key" <"$files" | $COMPOSE exec -T api tar xzf - -C /data
+    $AGE -d -i "$key" <"$files" | $COMPOSE run --rm --no-deps -T api tar xzf - -C /data
   fi
-  echo "restored $dump"
+  # Swap the databases in one transaction: there is always a complete "mhc".
+  psql -d postgres -qc "DROP DATABASE IF EXISTS mhc_previous WITH (FORCE)"
+  psql -d postgres -1 -q -o /dev/null \
+    -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('mhc', '$scratch')" \
+    -c "ALTER DATABASE mhc RENAME TO mhc_previous" \
+    -c "ALTER DATABASE $scratch RENAME TO mhc"
+  psql -d postgres -qc "DROP DATABASE mhc_previous WITH (FORCE)"
+  $COMPOSE start api mcp
+  stopped=false
+  echo "restored $dump; the api migrates it on start, check that api and mcp become healthy"
 fi

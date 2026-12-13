@@ -130,7 +130,9 @@
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
 - `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
-- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (and restore check), nightly backup + demo reset
+- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in; and restore check), nightly backup + demo reset + failure alert
+- `backend/scripts/send_alert.py` — `python -m scripts.send_alert "…"`: post an operations alert to `ALERT_WEBHOOK_URL` (used by `nightly.sh`)
+- `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), `nightly.sh`/`restore.sh` against stand-ins, the alert script
 - `.github/workflows/uptime.yml` — health check of the hosted demo when the `DEMO_URL` repository variable is set
 - `backend/app/audit/usage.py` — global daily token budget (`llm_usage` table, `usage_counter` commits billed tokens on their own) and 50/80/100 % alerts
 - `README.md` — project overview, architecture, JD → feature map, quick start, demo walkthrough, screenshots

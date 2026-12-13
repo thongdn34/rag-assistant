@@ -24,7 +24,13 @@ Internet ──443──▶ caddy ──/api/*──▶ api:8000 ──▶ mcp:8
 
 - Firewall: allow 22, 80 and 443 only (`sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw allow 443/udp && sudo ufw enable`).
 - SSH keys only: after checking that your key works, set `PasswordAuthentication no` and `PermitRootLogin no` in
-  `/etc/ssh/sshd_config.d/hardening.conf`, then `sudo systemctl reload ssh` (keep the session open and test a new one).
+  `/etc/ssh/sshd_config.d/00-hardening.conf`, then `sudo systemctl reload ssh` (keep the session open and test a new
+  one). The `00-` matters: sshd keeps the first value it reads, and cloud images often ship a `50-cloud-init.conf` that
+  turns password login on. Check the effective settings, both lines must end in `no`:
+
+  ```bash
+  sudo sshd -T | grep -E '^(passwordauthentication|permitrootlogin)'
+  ```
 
 ## 2. DNS
 
@@ -48,12 +54,22 @@ Edit `.env`:
 | `ANTHROPIC_API_KEY` | your key (server-side only; never a `NEXT_PUBLIC_*` variable) |
 | `LLM_MODEL` / `LLM_LIGHT_MODEL` | optional overrides |
 | `ADMIN_PASSWORD` | at least 12 characters (`openssl rand -base64 18`); unset = the admin account cannot log in |
-| `DAILY_TOKEN_BUDGET` | model tokens a day across all users, default 500000 in production |
+| `PUBLIC_DEMO` | leave commented out (production default `true`); `false` only behind a VPN or identity-aware proxy |
+| `DAILY_TOKEN_BUDGET` | model tokens a day across all users; leave commented out for the production default, 500000 |
 | `ALERT_WEBHOOK_URL` | optional: receives the 50/80/100 % budget alerts (Slack-compatible `{"text": …}`) |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | optional tracing; content is redacted unless `LANGFUSE_CAPTURE_CONTENT=true` |
 
 The production override runs a **public demo** (`PUBLIC_DEMO=true`): engineer and HR accounts are one click, admin
 needs the password, uploads are limited (5 MB, 10 pages, 20 documents) and the interactive API docs are off.
+
+**A value in `.env` beats that default.** If your `.env` was copied from an earlier `.env.example`, delete its
+`PUBLIC_DEMO=false` and `DAILY_TOKEN_BUDGET=0` lines: with them the admin login needs no password, uploads are not
+limited and there is no daily budget. (Do not leave them empty either.) Check what the containers will get, expecting
+`"true"` and `"500000"`:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml config | grep -E 'PUBLIC_DEMO|DAILY_TOKEN_BUDGET'
+```
 
 **Cap the spend at the source too:** in the Anthropic console, give this deployment its own workspace and key and set
 a monthly spend limit and email alerts on it. The daily token budget is the app's brake; the console limit is the one
@@ -73,8 +89,9 @@ make seed                                                                 # user
 The first start downloads bge-m3 (~2.3 GB) into the `hf_cache` volume; the embedder is healthy only after that.
 Open `https://$DOMAIN`, log in as one of the demo users. Tip: `alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml'`.
 
-Smoke test: `curl -fsS https://$DOMAIN/api/healthz` → `{"status":"ok"}`; then the golden set against the live stack
-(about $1 with the real model, and about 360k tokens of the day's budget):
+Smoke test: `curl -fsS https://$DOMAIN/api/healthz` → `{"status":"ok"}`, and
+`curl -fsS https://$DOMAIN/api/auth/demo-config` → `"public_demo":true` (if not, see section 3); then the golden set
+against the live stack (about $1 with the real model, and about 360k tokens of the day's budget):
 
 ```bash
 cd backend && ADMIN_PASSWORD=… uv run python -m scripts.run_evals --base-url https://$DOMAIN/api --out-dir /tmp/eval
@@ -88,13 +105,18 @@ dcp up -d --build          # migrations run automatically when the api starts (a
 docker image prune -f
 ```
 
+After updating a deployment set up before this runbook told you to leave `PUBLIC_DEMO` and `DAILY_TOKEN_BUDGET`
+commented out, remove those lines from `.env` (section 3) and run `dcp up -d`.
+
 ## 6. Backups and the nightly reset
 
 All state lives in named volumes: `pg_data` (database), `app_data` (uploads, page images), `caddy_data`
 (certificates), `hf_cache` (model, re-downloadable). `deploy/backup.sh` dumps the database and the uploaded files,
 encrypts both with [age](https://age-encryption.org) and copies them off the server with [rclone](https://rclone.org).
-`deploy/nightly.sh` runs it and then resets the public demo to its seed data (`NIGHTLY_RESET=false` keeps the data);
-if the backup fails, nothing is reset.
+`deploy/nightly.sh` runs it and then puts the demo back to its seed data.
+
+**The cron line in step 4 is required for a public demo:** the portal tells visitors that the demo data is deleted
+every night, and nothing else does that.
 
 1. On the server: `sudo apt install age rclone`, then `rclone config` to add a remote at another provider.
 2. On **your** machine: `age-keygen -o mhc-backup.key`. Keep that file there, not on the server.
@@ -103,18 +125,49 @@ if the backup fails, nothing is reset.
    ```bash
    BACKUP_AGE_RECIPIENT=age1...        # the public key age-keygen printed
    BACKUP_REMOTE=offsite:mhc-backups   # the rclone remote and folder
+   # NIGHTLY_RESET=false               # keep the data (only when PUBLIC_DEMO=false)
    ```
 
 4. Run `deploy/backup.sh` once by hand, then add the cron line (`crontab -e`):
-   `15 2 * * * cd /srv/construction-agent-demo && deploy/nightly.sh >>nightly.log 2>&1`
+   `15 19 * * * cd /srv/construction-agent-demo && deploy/nightly.sh >>nightly.log 2>&1`
+   This is 02:15 in Vietnam on a server whose clock is UTC (the usual VPS default; `timedatectl` shows it). cron uses
+   the server's time zone, so on a server set to `Asia/Ho_Chi_Minh` write `15 2 * * *`.
 
-Test a restore regularly (it uses a scratch database and leaves the live one alone). The private key is needed, so
-copy a backup to a machine that has it, or bring the key to the server only for the test:
+What `nightly.sh` does:
+
+- It stops `api` and `mcp` for the reset (the site answers errors for about a minute) and starts them again, also when
+  the reset fails.
+- When the backup fails, a public demo (`PUBLIC_DEMO=true`) is **still reset**, without a new copy; with
+  `PUBLIC_DEMO=false` the data is kept.
+- A failed backup or reset exits non-zero, is written to `nightly.log` and posted to `ALERT_WEBHOOK_URL`. Set that
+  variable: without it a failure is only in the log. No alert can tell you that cron never ran, so look at
+  `nightly.log` after the first night.
+- The reset deletes the run history that the monthly department budgets are counted from, so with a nightly reset
+  those caps work per day. Across days, spend is bounded by `DAILY_TOKEN_BUDGET` and the Anthropic console limit.
+
+Visitor chats and uploads are in the backups too. Local copies older than 14 days (`KEEP_DAYS`) are removed after a
+successful backup; **copies on the remote are never removed** by these scripts. Delete old ones yourself, for example
+`rclone delete --min-age 14d offsite:mhc-backups`, or with a lifecycle rule at the provider.
+
+Test a restore regularly. `--check` restores into a scratch database and leaves the live one alone. The private key is
+needed, so copy a backup to a machine that has it, or bring the key to the server only for the test:
 
 ```bash
-deploy/restore.sh --check backups/db-<stamp>.dump.age mhc-backup.key
+deploy/restore.sh --check backups/db-<stamp>.dump.age mhc-backup.key backups/files-<stamp>.tgz.age
 deploy/restore.sh --yes   backups/db-<stamp>.dump.age mhc-backup.key backups/files-<stamp>.tgz.age   # overwrites
 ```
+
+On another machine `--check` needs no production settings, only this repository, Docker and `age`:
+
+```bash
+cp -n .env.example .env && docker compose up -d --wait postgres
+deploy/restore.sh --check db-<stamp>.dump.age mhc-backup.key
+```
+
+`--yes` first reads both archives to the end, then restores into a new database and swaps it in only when that
+succeeded, so a wrong key or a damaged dump leaves the live database as it was (it needs disk space for a second
+copy). `api` and `mcp` are stopped for the swap. A backup taken before a schema upgrade is migrated when the api starts.
+The files archive is unpacked over the current files.
 
 Uptime: set the repository variable `DEMO_URL` (`gh variable set DEMO_URL --body https://agent.example.com`);
 `.github/workflows/uptime.yml` then checks `/api/healthz` every 15 minutes and GitHub emails you when it fails.
@@ -134,14 +187,21 @@ Rotate immediately if the secret may have leaked, and whenever someone with serv
 
 - Logs: `dcp logs -f api mcp caddy` (JSON). Audit trail and costs: the **Quản trị** pages (`minh.le`).
 - Monthly token budgets per department are in `departments.monthly_token_budget` (seeded); runs over budget end with
-  `run.failed` instead of calling the model.
+  `run.failed` instead of calling the model. The nightly reset starts them from zero again (section 6).
 - Reset the demo data: `make reset-demo` (deletes all runs, learning, audit and uploads, then re-seeds).
 - Not covered here (out of scope for the demo): SSO (the login is a demo user picker — put the site behind your
   identity-aware proxy or VPN before exposing real data) and rotating old backups on the remote.
 
 ## 9. Gate check after the first deploy
 
-From another machine: TLS grade (`testssl.sh $DOMAIN`), open ports (`nmap -Pn $DOMAIN` shows 22, 80, 443 only) and
+First, the demo protections are on. This must print the answer and exit 0; if it does not, stop and fix `.env`
+(section 3):
+
+```bash
+curl -fsS https://$DOMAIN/api/auth/demo-config | grep '"public_demo":true'
+```
+
+Then, from another machine: TLS grade (`testssl.sh $DOMAIN`), open ports (`nmap -Pn $DOMAIN` shows 22, 80, 443 only) and
 `docker run --rm -t ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t https://$DOMAIN`. Then, as a guest, try the
 admin login, a salary question and another project's data: all must fail and appear in **Quản trị → Nhật ký** as
-`access_denied` or `tool_denied`. Finish with `deploy/restore.sh --check`.
+`access_denied` or `tool_denied`. Finish with `deploy/restore.sh --check` (section 6).
