@@ -1,6 +1,7 @@
 """Every MCP tool called through the real streamable-HTTP MCP client against the in-process mcp app,
 with engineer / hr / admin service tokens (hash embeddings, mock LLM, throwaway Postgres DB)."""
 
+import asyncio
 import json
 import uuid
 from datetime import date, timedelta
@@ -9,7 +10,7 @@ from typing import Any
 
 import pytest
 from mcp.types import CallToolResult
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.applications import Starlette
 
@@ -20,7 +21,7 @@ from app.embeddings import HashEmbeddings
 from app.extraction.schema import AcceptanceRecord
 from app.ingestion import ingest_document
 from app.models import AcceptanceRecord as AcceptanceRecordRow
-from app.models import AuditLog, Document, LeaveRequest, Rfi, Run, User
+from app.models import AuditLog, Document, LeaveRequest, Rfi, Run, UsedApproval, User
 from app.policy import UserContext
 from scripts.seed import seed_documents
 from tests.db.conftest import user_context
@@ -452,3 +453,91 @@ async def test_extract_then_save_acceptance_record(
     token = _approved(an, "project.save_acceptance_record", mismatched)
     result = await call_tool(mcp_app, token, "project", "save_acceptance_record", mismatched)
     assert _error_code(result) == "invalid"
+
+
+# --- invalid arguments and single-use approvals ---------------------------------------------------
+
+
+async def test_invalid_arguments_are_audited(
+    mcp_app: Starlette, users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    an = users["an.nguyen"]
+    before = await session.scalar(select(func.count()).select_from(Rfi))
+
+    # An approved write that fails the schema: nothing runs, one row under its approval.
+    args = {"project_code": "MHC-A", "title": "x" * 700, "description": "Cao độ lệch 15 mm."}
+    run_id, approval_id = uuid.uuid4(), uuid.uuid4()
+    token = _approved(an, "project.create_rfi", args, run_id=run_id, approval_id=approval_id)
+    result = await call_tool(mcp_app, token, "project", "create_rfi", args)
+    assert _error_code(result) == "invalid"
+    assert "title" in text_of(result) and "xxx" not in text_of(result)
+    [row] = await _audit_rows(session, run_id)
+    assert (row.event, row.tool) == ("tool_call", "project.create_rfi")
+    assert row.detail is not None and row.detail.startswith(f"approval_id={approval_id}; error: ")
+    assert (
+        row.args_redacted is not None and row.args_redacted["title"] == "x" * 500
+    )  # cut: no schema bounded it
+    assert await session.scalar(select(func.count()).select_from(Rfi)) == before
+
+    # A tool the role may not call is a denial, whatever its arguments look like.
+    run_id = uuid.uuid4()
+    result = await call_tool(mcp_app, _token(an, run_id), "hr", "get_salary", {"query": ""})
+    assert _error_code(result) == "denied"
+    [row] = await _audit_rows(session, run_id)
+    assert (row.event, row.tool) == ("tool_denied", "hr.get_salary")
+
+    # So is a write nobody approved, and a call without a token.
+    run_id = uuid.uuid4()
+    result = await call_tool(mcp_app, _token(an, run_id), "project", "create_rfi", {"project_code": []})
+    assert _error_code(result) == "denied"
+    [row] = await _audit_rows(session, run_id)
+    assert (row.event, row.detail) == ("tool_denied", "approval required")
+
+    unauthenticated = select(func.count()).select_from(AuditLog).where(AuditLog.detail == "unauthenticated")
+    count = await session.scalar(unauthenticated)
+    result = await call_tool(mcp_app, None, "docs", "search", {"query": "a", "k": 999})
+    assert _error_code(result) == "unauthenticated"
+    assert await session.scalar(unauthenticated) == (count or 0) + 1
+
+
+@pytest.mark.parametrize("together", [False, True], ids=["one after another", "at once"])
+async def test_one_approval_writes_once(
+    mcp_app: Starlette, users: dict[str, UserContext], session: AsyncSession, together: bool
+) -> None:
+    an = users["an.nguyen"]
+    title = f"Một phê duyệt, một lần ghi (together={together})"
+    args = {"project_code": "MHC-A", "title": title, "description": "Kiểm tra."}
+    run_id, approval_id = uuid.uuid4(), uuid.uuid4()
+    token = _approved(an, "project.create_rfi", args, run_id=run_id, approval_id=approval_id)
+
+    async def once() -> CallToolResult:
+        return await call_tool(mcp_app, token, "project", "create_rfi", args)
+
+    if together:
+        results = list(await asyncio.gather(once(), once(), once()))
+    else:
+        results = [await once(), await once(), await once()]
+
+    assert sorted(result.isError for result in results) == [False, True, True]
+    assert all(_error_code(result) == "denied" for result in results if result.isError)
+    count = select(func.count()).select_from(Rfi).where(Rfi.title == title)
+    assert await session.scalar(count) == 1
+    await session.execute(delete(Rfi).where(Rfi.title == title))  # others count the project's RFIs
+    await session.commit()
+    rows = await _audit_rows(session, run_id)
+    assert sorted(row.event for row in rows) == ["tool_call", "tool_denied", "tool_denied"]
+    assert {row.detail for row in rows if row.event == "tool_denied"} == {
+        f"approval_id={approval_id}; approval already used"
+    }
+
+
+async def test_a_write_that_fails_does_not_use_up_its_approval(
+    mcp_app: Starlette, users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    an = users["an.nguyen"]
+    args = {"from_date": "2026-12-15", "to_date": "2026-12-14", "reason": "Sai thứ tự ngày"}
+    approval_id = uuid.uuid4()
+    token = _approved(an, "hr.submit_leave_request", args, approval_id=approval_id)
+    result = await call_tool(mcp_app, token, "hr", "submit_leave_request", args)
+    assert _error_code(result) == "invalid"
+    assert await session.get(UsedApproval, approval_id) is None

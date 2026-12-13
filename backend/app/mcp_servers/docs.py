@@ -86,6 +86,7 @@ def build_docs_server(runner: ToolRunner) -> FastMCP:
         "docs",
         "Company document knowledge base (MHC): hybrid search and page reading, "
         "filtered by the user's access.",
+        runner,
     )
 
     @server.tool(name="search", description=SEARCH_DESCRIPTION)

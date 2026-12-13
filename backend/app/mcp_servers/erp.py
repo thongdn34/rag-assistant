@@ -96,7 +96,7 @@ def _output(entry: Entry, data: dict[str, Any], next_step: str) -> ToolOutput:
 
 def build_erp_server(runner: ToolRunner, browser: BrowserClient | None) -> FastMCP:
     server = new_server(
-        "erp", "The company ERP, driven through its web pages: timesheets and material requisitions."
+        "erp", "The company ERP, driven through its web pages: timesheets and material requisitions.", runner
     )
 
     async def run_draft(ctx: McpContext, kind: Kind, args: dict[str, Any]) -> CallToolResult:

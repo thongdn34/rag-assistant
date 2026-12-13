@@ -22,6 +22,7 @@ everything.
 | Ratings and comments | `feedback` | operator; admin sees counts, and the experiences drafted from comments | `RETENTION_CHAT_DAYS` |
 | Audit trail: who did what, redacted arguments (names looked up, RFI texts, approval comments) | `audit_log` | admin | `RETENTION_AUDIT_DAYS` |
 | Tokens per day, no person | `llm_usage` | operator | kept |
+| Ids of approvals whose write has run, no person | `used_approvals` | none (the MCP server) | kept |
 | Accounts, roles, projects, directory ids, last sign-in | `users` | the user (own profile); operator (`manage_users list`, access review) | kept |
 | Web sessions of company sign-on (hash of the cookie, user, times) | `auth_sessions` | operator | when expired |
 | Staff, departments, contacts | `employees`, `departments` | `hr.directory` (phone numbers for HR and admin) | kept |

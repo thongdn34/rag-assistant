@@ -11,7 +11,8 @@ Every tool body runs through `ToolRunner.run(...)`:
    `args_sha256` of the raw JSON arguments of this call (minted by the agent after the user approved
    exactly these arguments). `ToolServer.call_tool` keeps the raw arguments in a context variable for
    the duration of the call (the tool function only sees the validated, converted values).
-3. **Run** the handler with a DB session. Per-record checks inside handlers raise `AccessDenied`;
+3. **Run** the handler with a DB session. An approval is claimed first, in the same transaction
+   (`used_approvals`), so it writes once. Per-record checks inside handlers raise `AccessDenied`;
    validation problems raise `InvalidInput` / `NotFound` / `Conflict`.
 4. **Audit** (`source="mcp"`): `tool_call` (success or failed call) or `tool_denied`, redacted args,
    result hash only, `run_id`, and `approval_id=…` in `detail` for approved writes. Writes and their audit
@@ -21,6 +22,9 @@ Results: success → `CallToolResult(content=[TextContent(text)], structuredCont
 `isError=True`, the Vietnamese reason as the only text, and `structuredContent={"error": {"code",
 "message"}}` with `code` in `unauthenticated | denied | invalid | not_found | conflict | internal`.
 Tools declare no `outputSchema` (so error results need no structured payload to pass validation).
+
+Arguments that do not match a tool's schema never reach the tool function: `ToolServer.call_tool` sends such a
+call through the same steps, so it is audited and answered `invalid`.
 """
 
 import hmac
@@ -30,14 +34,17 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.session import ServerSession
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ContentBlock, TextContent
+from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
@@ -47,7 +54,7 @@ from app.core.errors import AccessDenied, Conflict, DomainError, InvalidInput, N
 from app.core.logging import get_logger
 from app.core.security import ServiceIdentity, TokenError, args_sha256, decode_service_token
 from app.core.settings import get_settings
-from app.models import Run
+from app.models import Run, UsedApproval
 from app.policy import UserContext, check_tool, get_tool
 
 log = get_logger(__name__)
@@ -64,6 +71,10 @@ APPROVAL_REQUIRED = (
 APPROVAL_ARGS_MISMATCH = (
     "Tham số của thao tác “{label}” khác với nội dung người dùng đã phê duyệt, nên thao tác bị từ chối."
 )
+APPROVAL_USED = "Phê duyệt cho thao tác “{label}” đã được dùng rồi, nên thao tác bị từ chối."
+INVALID_ARGUMENTS = "Tham số của công cụ không hợp lệ: {fields}."
+MAX_AUDITED_ITEMS = 20
+MAX_AUDITED_CHARS = 500
 INTERNAL_ERROR = "Đã xảy ra lỗi khi thực hiện công cụ. Vui lòng thử lại sau."
 WRITE_NOTE = "Requires user approval: propose it, the system will ask the user before it runs."
 
@@ -102,11 +113,16 @@ _RAW_ARGUMENTS: ContextVar[dict[str, Any] | None] = ContextVar("mcp_raw_argument
 
 
 class ToolServer(FastMCP[Any]):
-    """FastMCP that exposes the raw JSON arguments of the current tool call to `ToolRunner`.
+    """FastMCP that exposes the raw JSON arguments of the current tool call to `ToolRunner`, and audits
+    calls whose arguments fail validation.
 
     The tool function runs inside `call_tool` (same task), so the context variable is visible to it and
     reset afterwards. Used to check that an approved write runs with exactly the approved arguments.
     """
+
+    def __init__(self, name: str, runner: "ToolRunner", **settings: Any) -> None:
+        super().__init__(name, **settings)
+        self._runner = runner
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any]
@@ -114,8 +130,40 @@ class ToolServer(FastMCP[Any]):
         token = _RAW_ARGUMENTS.set(dict(arguments))
         try:
             return await super().call_tool(name, arguments)
+        except ToolError as exc:
+            cause, tool = exc.__cause__, canonical_tool_name(self.name, name)
+            if not isinstance(cause, ValidationError) or get_tool(tool) is None:
+                raise
+            refused = await self._refuse_arguments(tool, arguments, cause)
+            # A `CallToolResult` is passed through by the server, as the ones the tools return are.
+            return cast("dict[str, Any]", refused)
         finally:
             _RAW_ARGUMENTS.reset(token)
+
+    async def _refuse_arguments(
+        self, tool: str, arguments: dict[str, Any], error: ValidationError
+    ) -> CallToolResult:
+        fields = ", ".join(sorted({str(item["loc"][0]) for item in error.errors() if item["loc"]}))
+
+        async def refuse(call: ToolCall) -> ToolOutput:
+            raise InvalidInput(INVALID_ARGUMENTS.format(fields=fields))
+
+        # Through `run`, so it is authenticated, checked against the policy and audited like any call.
+        return await self._runner.run(self.get_context(), tool, _clip(arguments), refuse)
+
+
+def _clip(value: Any, depth: int = 0) -> Any:
+    """What the audit row keeps of arguments no schema has bounded."""
+    if isinstance(value, str):
+        return value[:MAX_AUDITED_CHARS]
+    if depth >= 3 and isinstance(value, dict | list):
+        return "…"
+    if isinstance(value, dict):
+        items = list(cast("dict[str, Any]", value).items())[:MAX_AUDITED_ITEMS]
+        return {key[:MAX_AUDITED_CHARS]: _clip(item, depth + 1) for key, item in items}
+    if isinstance(value, list):
+        return [_clip(item, depth + 1) for item in cast("list[Any]", value)[:MAX_AUDITED_ITEMS]]
+    return value
 
 
 def raw_arguments() -> dict[str, Any] | None:
@@ -134,9 +182,10 @@ def approval_matches(identity: ServiceIdentity, arguments: dict[str, Any] | None
     return hmac.compare_digest(digest, identity.approved_args_sha256)
 
 
-def new_server(name: str, instructions: str) -> FastMCP:
+def new_server(name: str, instructions: str, runner: "ToolRunner") -> FastMCP:
     return ToolServer(
         name,
+        runner,
         instructions=instructions,
         stateless_http=True,
         json_response=True,
@@ -285,6 +334,11 @@ class ToolRunner:
                 return error_result("denied", reason)
 
             approval = f"approval_id={identity.approval_id}" if spec.requires_approval else None
+            if spec.requires_approval and not await self._claim(session, identity.approval_id, tool):
+                reason = APPROVAL_USED.format(label=spec.label_vi)
+                detail = f"{approval}; approval already used"
+                await self._audit(session, identity, "tool_denied", tool, args, detail=detail)
+                return error_result("denied", reason)
             try:
                 output = await handler(ToolCall(identity=identity, session=session))
             except AccessDenied as exc:
@@ -330,6 +384,17 @@ class ToolRunner:
             await session.commit()
             log.info("mcp_tool_call", tool=tool, run_id=str(identity.run_id), user=identity.ctx.username)
             return _ok_result(output)
+
+    async def _claim(self, session: AsyncSession, approval_id: uuid.UUID | None, tool: str) -> bool:
+        """Take the approval for this write, in its transaction: a rollback frees it, a second use waits for
+        the first and is refused once that commits."""
+        statement = (
+            insert(UsedApproval)
+            .values(approval_id=approval_id, tool=tool)
+            .on_conflict_do_nothing()
+            .returning(UsedApproval.approval_id)
+        )
+        return (await session.execute(statement)).scalar_one_or_none() is not None
 
     async def _audit(
         self,

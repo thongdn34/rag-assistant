@@ -104,6 +104,7 @@ def build_project_server(runner: ToolRunner) -> FastMCP:
     server = new_server(
         "project",
         "Construction project data (dữ liệu dự án): projects, RFIs, progress, acceptance records.",
+        runner,
     )
 
     @server.tool(name="get_project", description=GET_PROJECT_DESCRIPTION)
