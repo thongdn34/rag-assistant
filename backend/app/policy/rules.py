@@ -135,6 +135,11 @@ def can_quote_outside(*, acl_group: str, project_code: str | None) -> bool:
     return acl_group == "all-staff" and project_code is None
 
 
+def can_review_learning(ctx: UserContext) -> bool:
+    """May `ctx` approve and replay-test learned skills and experiences? Admins only."""
+    return ctx.role == "admin"
+
+
 def project_denied_reason(project_code: str) -> str:
     return f"Bạn không có quyền truy cập dữ liệu dự án {project_code}."
 

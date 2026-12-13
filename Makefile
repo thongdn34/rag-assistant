@@ -43,6 +43,15 @@ eval-baseline:
 check-baseline:
 	$(BACKEND) uv run python -m scripts.check_baseline
 
+# Replay the critical cases with one draft skill and record the result (SPEC §12). A new api container, so it
+# has the stack's model and database; on the real model it spends API money. ADMIN is the reviewing admin.
+ADMIN ?= minh.le
+.PHONY: eval-skill
+eval-skill:
+	@test -n "$(SKILL)" || { echo "usage: make eval-skill SKILL=<skill id> [ADMIN=<username>]"; exit 2; }
+	$(COMPOSE) run --rm --no-deps -v "$(CURDIR)/evals:/evals:ro" api \
+		python -m scripts.eval_skill "$(SKILL)" --as "$(ADMIN)" $(EVAL_SKILL_ARGS)
+
 # Check the runs stored in the running stack (no model call); the report goes to DATA_DIR/evals.
 .PHONY: trace-eval
 trace-eval:

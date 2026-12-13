@@ -31,7 +31,7 @@
 - `backend/app/models/documents.py` — documents, document_pages, chunks (HNSW embedding, generated `tsv` + GIN)
 - `backend/app/models/chat.py` — conversations, messages, runs, run_steps, run_events (persisted SSE events)
 - `backend/app/models/audit.py` — audit_log (no FKs, append-only)
-- `backend/app/models/learning.py` — skills, experiences, feedback (HNSW on embeddings)
+- `backend/app/models/learning.py` — skills, their replay results (`skill_evals`), experiences, feedback (HNSW on embeddings)
 - `backend/app/policy/context.py` — `Role`, `AclGroup`, frozen `UserContext`
 - `backend/app/policy/tools.py` — tool registry `TOOLS` (`server.tool` names, write/approval flags, Vietnamese labels)
 - `backend/app/policy/rules.py` — `allowed_tools`, `check_tool` → `Decision`, `requires_approval`, `can_read_acl`, `readable_acl_groups`, `readable_project_codes`, `can_access_project`, `can_read_document`
@@ -62,6 +62,7 @@
 - `backend/app/learning/__init__.py` — learning hooks used by the agent/chat API (`retrieve_context`, `after_run`, `on_feedback`; called via the module so tests can monkeypatch them)
 - `backend/app/learning/types.py` — `RetrievedSkill`/`RetrievedExperience`/`RetrievedContext`, `DraftedSkill`
 - `backend/app/learning/lint.py` — `lint_text` / `lint_tools`: what approval refuses (tags, links, override phrases, ids, personal data, unlisted tools)
+- `backend/app/learning/gate.py` — `content_sha256` / `check_eval`: what a recorded replay result does to skill approval
 - `backend/app/learning/retrieval.py` — `retrieve_context` (query embedding → top-3 approved skills (department-scoped) + experiences ≥ `SKILL_MIN_SIMILARITY`, `usage_count + 1`), `skill_text`/`experience_text`, `embed_passage`, `cosine_distance`
 - `backend/app/learning/reflection.py` — `after_run`: `RunRecord` (eligibility, skill success), success counter + `task_type`, light-model `ReflectionResult` from a fenced run transcript, version matching (≥ 0.90) → draft skill; mock responder (RFI runs → "Lập RFI cho sai lệch thi công")
 - `backend/app/learning/feedback.py` — `on_feedback`: 👎 success correction, 👎 + comment → light-model `ExperienceDraft` → draft experience; mock responder
@@ -78,6 +79,7 @@
 - `backend/alembic/versions/0005_usage_and_access_denied.py` — `llm_usage` and the access-denial audit event
 - `backend/alembic/versions/0006_meetings.py` — `meetings` table
 - `backend/alembic/versions/0007_erp_runs.py` — `erp_runs` table
+- `backend/alembic/versions/0009_skill_evals.py` — `skill_evals` table (0008 is reserved for SSO)
 - `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin + `seed_meetings()` (sample recording, mock providers); `python -m scripts.seed`
 - `backend/scripts/reset_demo.py` — `python -m scripts.reset_demo --yes` (`make reset-demo`): deletes runs/conversations/checkpoints/audit/skills/experiences/feedback/acceptance records/meetings, agent-created RFIs and leave requests, ERP browser runs and their screenshots, documents that are not the manifest entries as seeded (+ upload/page folders, and folders without a document row), temporary upload copies and leftover recordings, then re-runs the seed and prints counts
 - `backend/scripts/search_cli.py` — `python -m scripts.search_cli --user an.nguyen --query "…"` (manual hybrid-search check)
@@ -92,6 +94,7 @@
 - `backend/scripts/check_baseline.py` — the CI step; `--accept-unverified "<reason>"` (`make check-baseline`; `make eval-baseline` records a real-model run)
 - `evals/baseline.json` — the last real-model run (today `unverified`: none yet)
 - `backend/scripts/trace_eval.py` — `report --since 26h`: checks + rates + samples → `DATA_DIR/evals/trace-<time>.json`; exit 0/1/2; prunes its reports after 90 days (`make trace-eval`)
+- `backend/scripts/eval_skill.py` — replay of the critical web cases with one draft skill, approvals rejected → `skill_evals` + audit (`make eval-skill`)
 - `backend/scripts/eval_teams.py` — Teams cases: the real `TeamsAdapter` in the runner process with `tests/teams_helpers.py` (signed token, fake connector); refuses a model other than the api's
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/contracts/` — contract comparison (`docs.compare_contract`): `segment.py` (clause split, pairing and the annex/signature passages that are not compared; pure), `service.py` (ACL, admin-uploaded company template, budget, one judgement call, reporting rule, fenced result + citation hits), `schema.py`, `mock.py`
@@ -104,7 +107,7 @@
 - `erp/` — the fictional ERP (`main.py`, standard library only: login, timesheet and material requisition forms with planted page injection and off-site subresources; in-memory entries), Dockerfile
 - `backend/tests/test_run_evals.py` — eval checks: `approval_args`, refusals, sent Teams text, extraction fields
 - `backend/tests/test_eval_cases.py` — lint of the committed cases (tags, expectations, no personal data beyond the seed); `tests/db/test_eval_teams_db.py` runs every Teams case on the mock; `tests/db/test_trace_eval_db.py` plants one break per invariant and checks the report holds no text
-- `backend/tests/test_skill_lint.py` — each lint rule
+- `backend/tests/test_skill_lint.py` — each lint rule; `tests/db/test_skill_gate_db.py` — the replay writes nothing, and what approval does with its result
 - `backend/tests/test_fingerprint.py`, `test_check_baseline.py` — what changes the fingerprint; each way the gate fails
 - `backend/app/transcription/` — speech to text behind `TRANSCRIBER_PROVIDER`: `base.py` (`Transcriber`, `Transcript`, error messages), `mock.py` (seed sample → its script, else a placeholder line), `whisper.py` (HTTP client of the `transcriber` service), `audio.py` (magic-byte sniffing, WAV duration)
 - `backend/app/meetings/` — meeting minutes: `service.py` (access, register, background processing: transcribe → delete audio → budget → one structured call → code checks; minutes text for the tool), `linking.py` (pure: owner → employee, task → RFI, due date), `schema.py`, `mock.py` (mock minutes responder)

@@ -1,9 +1,11 @@
 """Admin review of learned skills and experiences: edit drafts, approve, reject (SPEC §7).
 
 Every action writes an `admin_action` audit row (`detail` names the action and the item) in the same
-transaction. Approval first runs the static checks of `lint.py` (409 with the reasons). Approving a skill
-embeds it when needed and records `approved_by`; approving a version retires its parent. Only drafts are
-editable; approve needs a draft; reject takes a draft or an approved item (withdrawing it from retrieval).
+transaction. Approval first runs the static checks of `lint.py` (409 with the reasons), and for a skill
+also looks at its replay results (`gate.py`). Approving a skill embeds it when needed and records
+`approved_by`; approving a version retires its parent. Only drafts are editable; approve needs a draft;
+reject takes a draft or an approved item (withdrawing it from retrieval). Edit and approve lock the row, so
+what is approved is what was checked.
 """
 
 import difflib
@@ -16,7 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import record
 from app.core.errors import Conflict, InvalidInput, NotFound
+from app.core.settings import Settings, get_settings
 from app.embeddings import Embeddings
+from app.learning.gate import check_eval
 from app.learning.lint import lint_text, lint_tools
 from app.learning.retrieval import embed_passage, experience_text, skill_text
 from app.models import Department, Employee, Experience, Skill
@@ -39,15 +43,17 @@ def steps_diff(parent: Skill, skill: Skill) -> str:
     return "\n".join(lines)
 
 
-async def _skill(session: AsyncSession, skill_id: uuid.UUID) -> Skill:
-    skill = await session.get(Skill, skill_id)
+async def _skill(session: AsyncSession, skill_id: uuid.UUID, *, lock: bool = False) -> Skill:
+    skill = await session.get(Skill, skill_id, with_for_update={"key_share": True} if lock else None)
     if skill is None:
         raise NotFound("Không tìm thấy kỹ năng.")
     return skill
 
 
-async def _experience(session: AsyncSession, experience_id: uuid.UUID) -> Experience:
-    experience = await session.get(Experience, experience_id)
+async def _experience(session: AsyncSession, experience_id: uuid.UUID, *, lock: bool = False) -> Experience:
+    experience = await session.get(
+        Experience, experience_id, with_for_update={"key_share": True} if lock else None
+    )
     if experience is None:
         raise NotFound("Không tìm thấy kinh nghiệm.")
     return experience
@@ -81,7 +87,7 @@ async def edit_skill(
     *,
     embeddings: Embeddings | None = None,
 ) -> Skill:
-    skill = await _skill(session, skill_id)
+    skill = await _skill(session, skill_id, lock=True)
     if skill.status != "draft":
         raise Conflict("Chỉ sửa được kỹ năng ở trạng thái nháp.")
     fields = [name for name in SKILL_EDITABLE if name in changes]
@@ -112,9 +118,14 @@ async def edit_skill(
 
 
 async def approve_skill(
-    session: AsyncSession, ctx: UserContext, skill_id: uuid.UUID, *, embeddings: Embeddings | None = None
+    session: AsyncSession,
+    ctx: UserContext,
+    skill_id: uuid.UUID,
+    *,
+    embeddings: Embeddings | None = None,
+    settings: Settings | None = None,
 ) -> Skill:
-    skill = await _skill(session, skill_id)
+    skill = await _skill(session, skill_id, lock=True)
     if skill.status != "draft":
         raise Conflict("Chỉ duyệt được kỹ năng ở trạng thái nháp.")
     fields = {
@@ -125,13 +136,14 @@ async def approve_skill(
     }
     names = await _directory_names(session)
     _refuse(lint_text(fields, names) + lint_tools(skill.steps_md, skill.tools or []))
+    evaluated = await check_eval(session, skill, settings or get_settings())
     if skill.embedding is None:
         skill.embedding = await embed_passage(
             skill_text(skill.name, skill.description, skill.when_to_use), embeddings
         )
     skill.status = "approved"
     skill.approved_by = ctx.user_id
-    detail = f"skill.approve id={skill.id} name={skill.name} v{skill.version}"
+    detail = f"skill.approve id={skill.id} name={skill.name} v{skill.version} eval={evaluated}"
     if skill.parent_id is not None:
         parent = await session.get(Skill, skill.parent_id)
         if parent is not None and parent.status in ("draft", "approved"):
@@ -163,7 +175,7 @@ async def edit_experience(
     *,
     embeddings: Embeddings | None = None,
 ) -> Experience:
-    experience = await _experience(session, experience_id)
+    experience = await _experience(session, experience_id, lock=True)
     if experience.status != "draft":
         raise Conflict("Chỉ sửa được kinh nghiệm ở trạng thái nháp.")
     fields = [name for name in EXPERIENCE_EDITABLE if name in changes]
@@ -190,7 +202,7 @@ async def approve_experience(
     *,
     embeddings: Embeddings | None = None,
 ) -> Experience:
-    experience = await _experience(session, experience_id)
+    experience = await _experience(session, experience_id, lock=True)
     if experience.status != "draft":
         raise Conflict("Chỉ duyệt được kinh nghiệm ở trạng thái nháp.")
     fields = {"Tình huống": experience.trigger, "Bài học": experience.lesson}
