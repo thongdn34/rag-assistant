@@ -71,6 +71,8 @@ BUDGET_BLOCKED = (
     "Vui lòng liên hệ quản trị hệ thống."
 )
 USER_NOT_FOUND = "Không tìm thấy tài khoản người dùng của lượt chạy này."
+BLOCKED_AFTER_UNCONFIRMED = "{actions}\n\n{reason} Trợ lý chưa soạn được câu trả lời đầy đủ."
+"""When an ERP submit may or may not have been stored: nothing here may suggest that it was."""
 BLOCKED_AFTER_WRITE = (
     "{actions}.\n\n{reason} Trợ lý chưa soạn được câu trả lời đầy đủ; "
     "bạn không cần gửi lại thao tác đã thực hiện."
@@ -97,7 +99,8 @@ class AgentState(TypedDict):
     denials: NotRequired[int]
     repaired: NotRequired[bool]
     writes: NotRequired[list[str]]
-    """Summaries of the approved writes that succeeded (reported even when the run is then blocked)."""
+    """Summaries of the approved writes that succeeded, or may have (`UNCONFIRMED`): reported even when the
+    run is then blocked."""
     skills_used: NotRequired[list[str]]
     final: NotRequired[dict[str, Any]]
     """`{message_id, text, citations}` of the persisted answer."""
@@ -598,7 +601,7 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                 # "try again" here could create the entry twice.
                 result = McpResult(ok=False, text=UNCONFIRMED, data={}, error_code="internal")
             summary = tool_summary(canonical, result)
-            if result.ok and requires_approval(canonical):
+            if requires_approval(canonical) and (result.ok or result.text == UNCONFIRMED):
                 writes.append(summary)
             ms = _ms(started)
             await steps.finish(run_id, step, ok=result.ok, summary=summary, ms=ms)
@@ -676,8 +679,13 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
         run_id = uuid.UUID(state["run_id"])
         blocked = state.get("error")
         if blocked:
-            actions = "; ".join(state.get("writes", []))
-            text, citations = BLOCKED_AFTER_WRITE.format(actions=actions, reason=blocked), []
+            writes = state.get("writes", [])
+            if UNCONFIRMED in writes:
+                actions = " ".join(f"{write.rstrip('.')}." for write in writes)
+                text = BLOCKED_AFTER_UNCONFIRMED.format(actions=actions, reason=blocked)
+            else:
+                text = BLOCKED_AFTER_WRITE.format(actions="; ".join(writes), reason=blocked)
+            citations = []
         else:
             message = last_ai(state)
             raw = str(message.text).strip() if message is not None else ""
