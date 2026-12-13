@@ -8,6 +8,7 @@ import re
 import threading
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,10 @@ from starlette.applications import Starlette
 
 from app.audit import DAILY_BUDGET_BLOCKED, record_usage
 from app.contracts.schema import ClauseJudgement, ContractJudgement
-from app.contracts.segment import Clause, Pair, pair_clauses
+from app.contracts.segment import Clause, Pair, Part, Passage, pair_clauses
 from app.contracts.service import (
     JUDGE_FAILED,
+    MAX_PASSAGE_CHARS,
     NO_TEMPLATE,
     NOT_A_CONTRACT,
     NOT_A_TEMPLATE,
@@ -373,6 +375,50 @@ async def test_a_changed_amount_after_an_annex_line_is_listed_as_not_compared(
     assert text.index(UNCOMPARED) < text.index("### Phát hiện 1")
     assert hidden in text.replace(UNTRUSTED_NOTICE, "").split("<untrusted_document", 2)[-1]
     assert (str(contract.id), 2) in {(h["document_id"], h["page_no"]) for h in citable_hits(result)}
+
+
+async def test_every_uncompared_passage_is_shown_and_citable(
+    contract_docs: dict[str, Document], users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    contract = contract_docs[CONTRACT]
+    page = await session.get(DocumentPage, (contract.id, 2))
+    assert page is not None
+    annexes = [f"Khoản bổ sung thứ {n}: tạm ứng thêm {n}%." for n in range(1, 13)]
+    page.text = page.text.replace(
+        "4.3 Ghi chú", "".join(f"PHỤ LỤC\n{line}\n" for line in annexes) + "4.3 Ghi chú"
+    )
+    await session.commit()
+
+    result = await compare_contract(session, users["an.nguyen"], contract.id, llm=Lenient())  # pyright: ignore[reportArgumentType]
+    assert len(result.uncompared) >= 12
+    text = render_text(result)
+    assert all(line in text for line in annexes)
+
+    # However many passages and pages there are, the result stays small and every page stays citable.
+    many = [Passage((Part(n, f"Đoạn {n}. " + "nội dung " * 300),)) for n in range(1, 401)]
+    big = replace(result, uncompared=many, findings=[])
+    assert len(render_text(big)) < 2 * MAX_PASSAGE_CHARS
+    assert "-400" in render_text(big) and f"[doc:{contract.id}#p" in render_text(big)
+    pages = {h["page_no"] for h in citable_hits(big) if h["document_id"] == str(contract.id)}
+    assert pages >= set(range(1, 401))
+
+
+async def test_a_clause_over_many_pages_does_not_swell_the_result(
+    contract_docs: dict[str, Document], users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    result = await compare_contract(
+        session,
+        users["an.nguyen"],
+        contract_docs[CONTRACT].id,
+        llm=Lenient(),  # pyright: ignore[reportArgumentType]
+    )
+    finding = next(f for f in result.findings if f.pair.contract is not None)
+    assert finding.pair.contract is not None
+    long = replace(finding.pair.contract, parts=tuple(Part(n, "x" * 9_000) for n in range(1, 301)))
+    big = replace(result, findings=[replace(finding, pair=replace(finding.pair, contract=long))])
+    assert len(render_text(big)) < 60_000
+    assert "trang 5-300" in render_text(big)
+    assert {h["page_no"] for h in citable_hits(big)} >= set(range(1, 301))
 
 
 async def test_agent_tells_the_user_what_was_not_compared(

@@ -35,7 +35,7 @@ from app.contracts.segment import (
     uncompared,
 )
 from app.core.errors import Conflict, InvalidInput, NotFound
-from app.core.fencing import UNTRUSTED_NOTICE, fence_document, fence_untrusted
+from app.core.fencing import UNTRUSTED_NOTICE, cite_ref, fence_document, fence_untrusted
 from app.extraction.service import document_pages, readable_document
 from app.llm.structured import LLMError, StructuredLLM, generate_structured, register_mock_responder
 from app.models import Document, User
@@ -75,9 +75,15 @@ UNCOMPARED = (
 )
 UNCOMPARED_CONTRACT = "Đoạn của hợp đồng mà mẫu không có đoạn giống hệt:"
 UNCOMPARED_TEMPLATE = "Đoạn của mẫu mà hợp đồng không có đoạn giống hệt:"
-MAX_PASSAGES = 8
-"""Shown per side; the pages of any further ones are named."""
-MAX_PASSAGE_CHARS = 8_000
+NOT_SHOWN = (
+    "Còn nội dung không đủ chỗ hiển thị ở trang {pages}. Đọc bằng docs.get_page; trích dẫn theo mẫu thẻ "
+    "[{tag}] với số trang tương ứng."
+)
+MAX_PASSAGE_CHARS = 12_000
+"""Fenced uncompared text shown per side; pages that do not fit are named, and stay citable."""
+MAX_PARTS = 4
+"""Pages of one side of a finding that are shown; further pages are named, and stay citable."""
+MAX_PAGE_LIST_CHARS = 600
 CUT_NOTE = "\n[… đã lược bớt; mở trang được trích dẫn để đọc đầy đủ]"
 NOTE_PREFIX = "Nhận định so sánh:"
 _SEVERITY_ORDER: dict[Severity, int] = {"high": 0, "medium": 1, "low": 2}
@@ -349,25 +355,55 @@ def _passage_sides(comparison: Comparison) -> list[tuple[str, Document, list[Pas
     ]
 
 
+def _page_list(pages: Sequence[int]) -> str:
+    """`3-5, 9` for ascending page numbers; a very scattered list ends with the last page only."""
+    ranges: list[list[int]] = []
+    for page in pages:
+        if ranges and page == ranges[-1][1] + 1:
+            ranges[-1][1] = page
+        else:
+            ranges.append([page, page])
+    text = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
+    if len(text) <= MAX_PAGE_LIST_CHARS:
+        return text
+    return f"{text[:MAX_PAGE_LIST_CHARS].rsplit(', ', 1)[0]}, …, đến trang {pages[-1]}"
+
+
+def _not_shown(document: Document, pages: Sequence[int]) -> str:
+    return NOT_SHOWN.format(pages=_page_list(pages), tag=cite_ref(document.id, pages[0]))
+
+
+def _excerpt(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + CUT_NOTE
+
+
+def _uncompared_block(document: Document, passages: Sequence[Passage]) -> list[str]:
+    """One fence per page, sharing `MAX_PASSAGE_CHARS`: bounded however many passages there are."""
+    by_page: dict[int, list[str]] = {}
+    for passage in passages:
+        for part in passage.parts:
+            by_page.setdefault(part.page, []).append(part.text)
+    pages = sorted(by_page)
+    fences: list[str] = []
+    used = 0
+    for index, page in enumerate(pages):
+        share = max(SNIPPET_CHARS, (MAX_PASSAGE_CHARS - used) // (len(pages) - index))
+        excerpt = _excerpt("\n".join(by_page[page]), share)
+        fence = fence_document(excerpt, document_id=document.id, page_no=page, title=document.title)
+        if fences and used + len(fence) > MAX_PASSAGE_CHARS:
+            fences.append(_not_shown(document, pages[index:]))
+            break
+        used += len(fence)
+        fences.append(fence)
+    return fences
+
+
 def _render_passages(comparison: Comparison) -> list[str]:
-    blocks: list[str] = []
-    for label, document, passages in _passage_sides(comparison):
-        if not passages:
-            continue
-        lines = [label]
-        shown = 0
-        for passage in passages[:MAX_PASSAGES]:
-            for part in passage.parts:
-                limit = max(SNIPPET_CHARS, MAX_PASSAGE_CHARS - shown)
-                excerpt = part.text if len(part.text) <= limit else part.text[:limit] + CUT_NOTE
-                shown += len(excerpt)
-                lines.append(
-                    fence_document(excerpt, document_id=document.id, page_no=part.page, title=document.title)
-                )
-        if rest := passages[MAX_PASSAGES:]:
-            pages = ", ".join(str(n) for n in sorted({part.page for p in rest for part in p.parts}))
-            lines.append(f"Còn {len(rest)} đoạn khác không hiển thị, ở trang {pages}.")
-        blocks.append("\n".join(lines))
+    blocks = [
+        "\n".join([label, *_uncompared_block(document, passages)])
+        for label, document, passages in _passage_sides(comparison)
+        if passages
+    ]
     return [UNCOMPARED, *blocks] if blocks else []
 
 
@@ -397,9 +433,9 @@ def render_text(comparison: Comparison) -> str:
         lines = [f"### Phát hiện {index} · trạng thái={finding.pair.status} · mức độ={finding.severity}"]
         note = f"\n{NOTE_PREFIX} {finding.explanation}"
         for document, clause in _sides(comparison, finding):
-            for part in clause.parts:
+            for part in clause.parts[:MAX_PARTS]:
                 limit = min(MAX_SHOWN_CHARS, max(SNIPPET_CHARS, MAX_RESULT_CHARS - shown))
-                excerpt = part.text if len(part.text) <= limit else part.text[:limit] + CUT_NOTE
+                excerpt = _excerpt(part.text, limit)
                 shown += len(excerpt)
                 lines.append(
                     fence_document(
@@ -410,12 +446,14 @@ def render_text(comparison: Comparison) -> str:
                     )
                 )
                 note = ""
+            if rest := [part.page for part in clause.parts[MAX_PARTS:]]:
+                lines.append(_not_shown(document, rest))
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
 
 def citable_hits(comparison: Comparison) -> list[dict[str, str | int]]:
-    """Every document page shown in the result, once, for the citation UI."""
+    """Every document page shown or named in the result, once, for the citation UI."""
     hits: dict[tuple[uuid.UUID, int], dict[str, str | int]] = {}
     shown: list[tuple[Document, Part]] = [
         (document, part)
@@ -426,7 +464,7 @@ def citable_hits(comparison: Comparison) -> list[dict[str, str | int]]:
     shown += [
         (document, part)
         for _, document, passages in _passage_sides(comparison)
-        for passage in passages[:MAX_PASSAGES]
+        for passage in passages
         for part in passage.parts
     ]
     for document, part in shown:
