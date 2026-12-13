@@ -15,10 +15,15 @@ if one differs, follow Microsoft's current page for the same setting.
 
 - Every question, answer, approval value and search result goes through Microsoft's Bot Connector and is stored in
   Teams. Keep to the fictional seed data.
-- A mapped Teams user acts as that app user. The web login is still a demo user picker: anyone who can open the portal
+- A mapped Teams user acts as that app user. On the public demo the web login is a demo user picker: anyone who can open the portal
   and picks that user sees the Teams conversations and can answer their pending approvals. In a public demo
   (`PUBLIC_DEMO=true`, the production default) that is every visitor.
 - Only map people you would let act as that account, and only map `minh.le` (admin) if you mean it.
+
+**With company sign-on** (`deploy/README.md` section 10) there is no map: leave `TEAMS_USER_MAP` empty (the api refuses
+to start otherwise) and set `TEAMS_TENANT_ID` to the same tenant as `OIDC_TENANT_ID`. A Teams user is found by the
+Entra object id of their web sign-in, must have signed in on the web within the last 24 hours
+(`TEAMS_DIRECTORY_MAX_AGE_HOURS`), and section 3 below does not apply. This too has not been run against a tenant.
 
 ## 1. App registration (Entra admin center → App registrations → New registration)
 

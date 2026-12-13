@@ -1,5 +1,16 @@
 # Deploying to a single VPS
 
+There are two kinds of deployment, and a database belongs to one of them for good:
+
+| | Public demo | Company sign-on |
+|---|---|---|
+| Compose files | `docker-compose.yml`, `docker-compose.prod.yml` | the same two plus `docker-compose.sso.yml` |
+| Sign-in | one-click demo accounts (admin with a password) | Microsoft Entra ID; the backend image has no demo sign-in code |
+| Data | fictional seed data, deleted every night | kept |
+
+Company sign-on is described in section 10. It has only been run against the mock identity provider of this
+repository: **no Entra tenant, and no server, has been used.**
+
 The demo runs as one Docker Compose stack behind Caddy (automatic HTTPS). `docker-compose.prod.yml` overrides the dev
 stack: only Caddy publishes ports (80/443), every service restarts `always`, the agent uses the real model
 (`LLM_PROVIDER=anthropic`) and the web is built for `https://$DOMAIN/api`. Caddy (`deploy/Caddyfile`) strips the `/api`
@@ -56,7 +67,7 @@ Edit `.env`:
 | `ERP_PASSWORD` | `openssl rand -hex 16`: the login of the fictional ERP, given only to the `erp` and `browser` containers |
 | `BROWSER_SERVICE_KEY` | `openssl rand -hex 32`: signs the one-use grants mcp sends to the browser service |
 | `ADMIN_PASSWORD` | at least 12 characters (`openssl rand -base64 18`); unset = the admin account cannot log in |
-| `PUBLIC_DEMO` | leave commented out (production default `true`); `false` only behind a VPN or identity-aware proxy |
+| `PUBLIC_DEMO` | leave commented out (production default `true`). With the demo accounts `false` is refused at start; for real users see section 10 |
 | `DAILY_TOKEN_BUDGET` | model tokens a day across all users; leave commented out for the production default, 500000 |
 | `ALERT_WEBHOOK_URL` | optional: receives the 50/80/100 % budget alerts (Slack-compatible `{"text": …}`) |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | optional tracing; content is redacted unless `LANGFUSE_CAPTURE_CONTENT=true` |
@@ -72,6 +83,8 @@ limited and there is no daily budget. (Do not leave them empty either.) Check wh
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml config | grep -E 'PUBLIC_DEMO|DAILY_TOKEN_BUDGET'
 ```
+
+Do not set `AUTH_MODE` in `.env`: the compose files choose it (`demo` in the production file, `oidc` in the SSO one).
 
 **Cap the spend at the source too:** in the Anthropic console, give this deployment its own workspace and key and set
 a monthly spend limit and email alerts on it. The daily token budget is the app's brake; the console limit is the one
@@ -153,7 +166,8 @@ every night, and nothing else does that.
    ```bash
    BACKUP_AGE_RECIPIENT=age1...        # the public key age-keygen printed (age1..., not age1pq1...)
    BACKUP_REMOTE=offsite:mhc-backups   # the rclone remote and folder
-   # NIGHTLY_RESET=false               # keep the data (only when PUBLIC_DEMO=false; a public demo alerts nightly)
+   # NIGHTLY_RESET=false               # keep the data (company sign-on: required, section 10)
+   # COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sso.yml"
    ```
 
 4. Run `deploy/backup.sh` once by hand, then add the cron line (`crontab -e`):
@@ -167,8 +181,9 @@ What `nightly.sh` does:
   check is reported like any other failure; it stops neither the backup nor the reset.
 - It stops `api`, `mcp` and `erp` for the reset (the site answers errors for about a minute) and starts them again, also
   when the reset fails. The ERP stand-in keeps what was entered in memory only, so this clears it.
-- When the backup fails, a public demo (`PUBLIC_DEMO=true`) is **still reset**, without a new copy; with
-  `PUBLIC_DEMO=false` the data is kept.
+- When the backup fails, a public demo (`PUBLIC_DEMO=true`) is **still reset**, without a new copy; otherwise the data
+  is kept.
+- The reset refuses a database that holds company (SSO) users, whatever the settings say.
 - `NIGHTLY_RESET=false` on a public demo keeps the data, as asked, and is reported as a failure every night.
 - A failed backup or reset exits non-zero, is written to `nightly.log` and posted to `ALERT_WEBHOOK_URL`. Set that
   variable: without it a failure is only in the log. No alert can tell you that cron never ran, so look at
@@ -195,7 +210,7 @@ cp -n .env.example .env && docker compose up -d --wait postgres
 deploy/restore.sh --check db-<stamp>.dump.age mhc-backup.key
 ```
 
-`--yes` first reads both archives to the end, then restores into a new database and swaps it in only when that
+`--yes` takes `COMPOSE` from `deploy/backup.env`, like the nightly job. It first reads both archives to the end, then restores into a new database and swaps it in only when that
 succeeded, so a wrong key or a damaged dump leaves the live database as it was (it needs disk space for a second
 copy). `api` and `mcp` are stopped for the swap. A backup taken before a schema upgrade is migrated when the api starts.
 The files archive is unpacked over the current files.
@@ -205,7 +220,8 @@ Uptime: set the repository variable `DEMO_URL` (`gh variable set DEMO_URL --body
 
 ## 7. Rotating the JWT secret
 
-User tokens (8 h) and the 60 s service tokens between api and mcp are signed with `JWT_SECRET`. To rotate:
+User tokens (8 h, demo sign-on), the 60 s service tokens between api and mcp and the 10-minute SSO sign-in cookie are
+signed with `JWT_SECRET`. To rotate:
 
 1. Put a new value in `.env` (`openssl rand -hex 32`).
 2. `dcp up -d api mcp` — both processes must get the same secret, so restart them together.
@@ -213,6 +229,16 @@ User tokens (8 h) and the 60 s service tokens between api and mcp are signed wit
    are tied to the run, not to the old token).
 
 Rotate immediately if the secret may have leaked, and whenever someone with server access leaves.
+
+**With company sign-on, rotating does not sign anyone out**: web sessions are rows in the database, not signed tokens.
+After a suspected leak also end them all, which also makes Teams wait for a new web sign-in:
+
+```bash
+dcp exec api python -m scripts.manage_users revoke --all
+```
+
+The Entra client secret is rotated on its own: add a new secret in the app registration, put it in
+`OIDC_CLIENT_SECRET`, `dcp up -d api`, then delete the old one.
 
 ## 8. Operations
 
@@ -223,8 +249,8 @@ Rotate immediately if the secret may have leaked, and whenever someone with serv
 - Monthly token budgets per department are in `departments.monthly_token_budget` (seeded); runs over budget end with
   `run.failed` instead of calling the model. The nightly reset starts them from zero again (section 6).
 - Reset the demo data: `make reset-demo` (deletes all runs, learning, audit and uploads, then re-seeds).
-- Not covered here (out of scope for the demo): SSO (the login is a demo user picker — put the site behind your
-  identity-aware proxy or VPN before exposing real data) and rotating old backups on the remote.
+- Not covered here: rotating old backups on the remote. The public demo has no user accounts of its own (the login
+  is a picker): never put real data on it.
 
 ### Trace report
 
@@ -267,7 +293,112 @@ First, the demo protections are on. This must print the answer and exit 0; if it
 curl -fsS https://$DOMAIN/api/auth/demo-config | grep '"public_demo":true'
 ```
 
-Then, from another machine: TLS grade (`testssl.sh $DOMAIN`), open ports (`nmap -Pn $DOMAIN` shows 22, 80, 443 only) and
+(With company sign-on use the checks of section 10 instead.) Then, from another machine: TLS grade (`testssl.sh $DOMAIN`), open ports (`nmap -Pn $DOMAIN` shows 22, 80, 443 only) and
 `docker run --rm -t ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t https://$DOMAIN`. Then, as a guest, try the
 admin login, a salary question and another project's data: all must fail and appear in **Quản trị → Nhật ký** as
 `access_denied` or `tool_denied`. Finish with `deploy/restore.sh --check` (section 6).
+
+## 10. Company sign-on (Microsoft Entra ID)
+
+SPEC §7 ("Sign-on modes") has the behaviour, `docs/THREAT_MODEL.md` what it does not cover. **Nothing in this section
+has been run against a real tenant**, only against `backend/devtools/mock_idp.py`; Entra portal labels change.
+
+In the commands below `dcp` must include the third file:
+
+```bash
+alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sso.yml'
+```
+
+**Never use `dcp` without `docker-compose.sso.yml` on such a server.** That would build and start the public demo over
+the company's data; the api refuses to start on a database with SSO users, and the nightly reset refuses it too.
+
+### 10.1 In Entra (a test tenant first, not an employer's)
+
+1. **App registrations → New registration**: accounts in this organisational directory only (single tenant), platform
+   **Web**, redirect URI `https://<DOMAIN>/api/auth/oidc/callback`.
+2. **Authentication**: add the post-logout redirect URI `https://<DOMAIN>/login`. Leave implicit grant off.
+3. **Certificates & secrets**: a client secret; note its expiry date, sign-in stops when it expires.
+4. **Token configuration → Add groups claim**: **Groups assigned to the application**, emitted in the ID token as group
+   object ids. (With "all groups" a person in many groups gets no list at all and is refused.)
+5. **Enterprise applications → the app → Properties**: assignment required = yes. Then assign the groups: one per role
+   (engineer, hr, admin) and one per project.
+6. Optional: an optional or mapped claim with the employee code (for example `employee_code`), so a person is linked to
+   their HR record. Without it HR tools that are about "me" have nothing to show.
+7. Require multi-factor sign-in for the app with Conditional Access. The application does not check it.
+
+No API permissions beyond sign-in are needed: nothing is read from Microsoft Graph.
+
+### 10.2 On the server
+
+Start from an **empty database** (a new server, or a new `POSTGRES_DB` volume). Do not turn a demo into this.
+
+`.env`, besides section 3 (no `ADMIN_PASSWORD`, `PUBLIC_DEMO` or `AUTH_MODE` needed):
+
+```bash
+OIDC_TENANT_ID=<directory (tenant) ID>
+OIDC_CLIENT_ID=<application (client) ID>
+OIDC_CLIENT_SECRET=<the secret's value>
+# OIDC_EMPLOYEE_CLAIM=employee_code
+# SSO_SESSION_MINUTES=60
+# TEAMS_DIRECTORY_MAX_AGE_HOURS=24
+```
+
+Which group gives what (`deploy/directory-map.yml` is not committed):
+
+```bash
+cp deploy/directory-map.example.yml deploy/directory-map.yml   # then put your groups' object ids in
+```
+
+A person needs **exactly one** role group; none or two is refused. ACL groups are not listed: the policy derives them
+from the role and the projects. The department and project codes must exist in the database.
+
+```bash
+dcp up -d --build
+dcp exec api python -m scripts.seed        # departments, projects and the fictional seed data
+```
+
+The seed also adds the three demo user rows; they cannot sign in here. It is fictional data: a deployment with a
+company's own departments and projects needs its own way to create them, which this repository does not have.
+
+In `deploy/backup.env` (section 6):
+
+```bash
+NIGHTLY_RESET=false
+COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sso.yml"
+```
+
+The nightly job then only checks the stored runs and makes the backup.
+
+Smoke checks, from another machine:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<DOMAIN>/api/auth/demo-login       # 404
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<DOMAIN>/api/auth/oidc/login  # 302 to login.microsoftonline.com
+```
+
+A `302` back to `/login?error=unavailable` means the api cannot reach Microsoft or the tenant id is wrong
+(`dcp logs api | grep oidc`).
+
+### 10.3 Accounts
+
+A change of group or a disabled Entra account takes effect at the next sign-in, at most 60 minutes later on the web
+(`SSO_SESSION_MINUTES`) and 24 hours in Teams (`TEAMS_DIRECTORY_MAX_AGE_HOURS`). The immediate switch is here:
+
+```bash
+dcp exec api python -m scripts.manage_users list
+dcp exec api python -m scripts.manage_users disable <username>   # web, running agent steps and Teams, until enable
+dcp exec api python -m scripts.manage_users revoke <username>    # end their sessions; they may sign in again
+dcp exec api python -m scripts.manage_users revoke --all
+```
+
+A leaver needs both: disable the account in Entra, and `disable` here if it cannot wait.
+
+### 10.4 Trying it on a developer machine
+
+No tenant is needed: `make dev-idp` runs the mock identity provider on `127.0.0.1:8600` (no passwords, loopback
+only), and `.env.example` lists the values for `make dev-api`, `make dev-mcp` and `make dev-web` against it.
+
+### 10.5 Before real users
+
+Not done, and needed: a run of this section against a real test tenant (sign-in, each role, group removal, disabled
+account, Teams), a server, a leaver process, and the external penetration test of Gate E (`docs/PLAN.md`).
