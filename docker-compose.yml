@@ -45,7 +45,9 @@ services:
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - pg_data:/var/lib/postgresql/data
+      # deploy/ha.sh sets PG_PRIMARY_VOLUME after a failover (docker-compose.ha.yml). Kept here, so the data the
+      # application was moved to is also used when the overlay is left out.
+      - ${PG_PRIMARY_VOLUME:-pg_data}:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -210,6 +212,7 @@ networks:
 
 volumes:
   pg_data:
+  pg_replica_data:
   hf_cache:
   app_data:
   whisper_cache:
