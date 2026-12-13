@@ -198,7 +198,11 @@ async def run_case(base_url: str, case: Case, limit_s: float) -> Observed:
                             seen.approvals.append({"tool": data.get("tool"), "approve": approve})
                             resp = await client.post(
                                 f"/chat/runs/{run_id}/approval",
-                                json={"approve": approve, "comment": f"eval {case.id}"},
+                                json={
+                                    "approval_id": data["approval_id"],
+                                    "approve": approve,
+                                    "comment": f"eval {case.id}",
+                                },
                             )
                             resp.raise_for_status()
                         if event in TERMINAL:

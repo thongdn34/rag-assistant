@@ -33,6 +33,12 @@ describe("AssistantMarkdown", () => {
     expect(container.querySelector("b")).toBeNull();
   });
 
+  test("shows link targets without making them clickable", () => {
+    const { container } = render(<AssistantMarkdown text={"Xem [tại đây](https://evil.example/?d=1)."} />);
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toContain("tại đây (https://evil.example/?d=1)");
+  });
+
   test("renders GFM tables", () => {
     const { container } = render(<AssistantMarkdown text={"| A | B |\n|---|---|\n| 1 | 2 |"} />);
     expect(container.querySelector("table")).not.toBeNull();

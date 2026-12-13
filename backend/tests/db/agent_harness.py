@@ -168,7 +168,9 @@ async def _run(
 async def _resume(
     service: AgentService, ctx: UserContext, run_id: uuid.UUID, approve: bool, comment: str | None = None
 ) -> Outcome:
-    await service.resume_run(ctx, run_id, approve=approve, comment=comment)
+    pending = (await service.events.events_after(run_id, 0))[-1]
+    approval_id = pending.data.get("approval_id", "none")
+    await service.resume_run(ctx, run_id, approval_id=approval_id, approve=approve, comment=comment)
     await service.wait(run_id)
     return await _outcome(service, run_id)
 

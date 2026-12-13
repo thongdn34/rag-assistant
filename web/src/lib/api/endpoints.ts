@@ -38,9 +38,9 @@ export const createRun = (message: string, conversationId?: string) =>
     json: conversationId ? { conversation_id: conversationId, message } : { message },
   });
 
-export const decideApproval = (runId: string, approve: boolean, comment?: string) =>
+export const decideApproval = (runId: string, approvalId: string, approve: boolean, comment?: string) =>
   apiJson(`/chat/runs/${encodeURIComponent(runId)}/approval`, runStatusOutSchema, {
-    json: comment ? { approve, comment } : { approve },
+    json: { approval_id: approvalId, approve, ...(comment ? { comment } : {}) },
   });
 
 export const sendFeedback = (runId: string, rating: "up" | "down", comment?: string) =>

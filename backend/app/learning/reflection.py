@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.logging import get_logger
@@ -269,7 +269,9 @@ def _clean_tools(tools: Sequence[str]) -> list[str]:
     return seen
 
 
-async def _version_parent(session: AsyncSession, vector: Sequence[float]) -> Skill | None:
+async def _version_parent(
+    session: AsyncSession, vector: Sequence[float], department_code: str | None
+) -> Skill | None:
     """The best `draft`/`approved` skill with similarity ≥ VERSION_SIMILARITY (latest version on ties)."""
     distance = cosine_distance(Skill.embedding, vector)
     rows = (
@@ -277,6 +279,7 @@ async def _version_parent(session: AsyncSession, vector: Sequence[float]) -> Ski
             select(Skill, distance)
             .where(
                 Skill.status.in_(("draft", "approved")),
+                or_(Skill.department_scope.is_(None), Skill.department_scope == department_code),
                 Skill.embedding.is_not(None),
                 distance <= 1.0 - VERSION_SIMILARITY,
             )
@@ -318,7 +321,7 @@ async def reflect(
     vector = await embed_passage(skill_text(name, description, when_to_use), embeddings)
 
     async with session_factory() as session:
-        parent = await _version_parent(session, vector)
+        parent = await _version_parent(session, vector, record.department_code)
         if parent is not None and parent.id in record.skills_used:
             # The run followed this skill: count it under that skill, propose nothing new.
             await session.execute(update(Run).where(Run.id == record.run_id).values(task_type=parent.name))

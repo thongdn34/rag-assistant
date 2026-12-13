@@ -238,7 +238,7 @@ async def test_rfi_approval_round_trip_approve(
 
     # The decision is final: a second one is rejected.
     with pytest.raises(Exception, match="chờ phê duyệt"):
-        await service.resume_run(ctx, paused.run.id, approve=True)
+        await service.resume_run(ctx, paused.run.id, approval_id=pending["approval_id"], approve=True)
 
 
 async def test_rfi_approval_round_trip_reject(
@@ -479,11 +479,16 @@ async def test_api_run_sse_replay_and_history(
     assert (await client.get(f"/chat/runs/{run_id}/events")).status_code == 401
 
     # Not awaiting approval → 409; another user's run → 404.
+    approval_id = "no-such-approval"
     assert (
-        await client.post(f"/chat/runs/{run_id}/approval", json={"approve": True}, headers=an)
+        await client.post(
+            f"/chat/runs/{run_id}/approval", json={"approval_id": approval_id, "approve": True}, headers=an
+        )
     ).status_code == 409
     assert (
-        await client.post(f"/chat/runs/{run_id}/approval", json={"approve": True}, headers=lan)
+        await client.post(
+            f"/chat/runs/{run_id}/approval", json={"approval_id": approval_id, "approve": True}, headers=lan
+        )
     ).status_code == 404
 
     seen: list[tuple[uuid.UUID, str | None, str | None]] = []
@@ -562,11 +567,20 @@ async def test_api_approval_streams_live_events(
         client.get(f"/chat/runs/{run_id}/events", headers={**an, "Last-Event-ID": str(last.seq)})
     )
     await asyncio.sleep(0.2)
+    approval_id = last.data["approval_id"]
+    stale = await client.post(
+        f"/chat/runs/{run_id}/approval", json={"approval_id": "stale", "approve": True}, headers=an
+    )
+    assert stale.status_code == 409, "a decision for another request is refused"
     lan = await _auth(client, "lan.tran")
     assert (
-        await client.post(f"/chat/runs/{run_id}/approval", json={"approve": True}, headers=lan)
+        await client.post(
+            f"/chat/runs/{run_id}/approval", json={"approval_id": approval_id, "approve": True}, headers=lan
+        )
     ).status_code == 404
-    decided = await client.post(f"/chat/runs/{run_id}/approval", json={"approve": True}, headers=an)
+    decided = await client.post(
+        f"/chat/runs/{run_id}/approval", json={"approval_id": approval_id, "approve": True}, headers=an
+    )
     assert decided.status_code == 200 and decided.json() == {"run_id": str(run_id), "status": "running"}
     live = _parse_sse((await asyncio.wait_for(listener, 30)).text)
     types = [t for _, t, _ in live]

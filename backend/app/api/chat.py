@@ -74,6 +74,8 @@ async def create_run(body: RunCreate, ctx: CurrentUser, agent: Agent) -> RunCrea
 
 
 class ApprovalDecision(BaseModel):
+    approval_id: str = Field(min_length=1, max_length=64)
+    """From `approval.required`: a decision only applies to the request the user was shown."""
     approve: bool
     comment: str | None = Field(default=None, max_length=1000)
 
@@ -88,7 +90,9 @@ async def decide_approval(
     run_id: uuid.UUID, body: ApprovalDecision, ctx: CurrentUser, agent: Agent
 ) -> RunStatusOut:
     try:
-        await agent.resume_run(ctx, run_id, approve=body.approve, comment=body.comment)
+        await agent.resume_run(
+            ctx, run_id, approval_id=body.approval_id, approve=body.approve, comment=body.comment
+        )
     except NotFound as exc:
         raise _not_found(exc.message) from exc
     except Conflict as exc:

@@ -5,7 +5,6 @@ import { CheckIcon, ChevronDownIcon, ExternalLinkIcon, Loader2Icon, PencilIcon, 
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 
-import { AssistantMarkdown } from "@/components/chat/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -201,7 +200,7 @@ function SkillCard({ skill, onOpenRun }: { skill: Skill; onOpenRun: (runId: stri
           <div className="grid gap-1">
             <h4 className="text-xs font-medium text-muted-foreground">Các bước</h4>
             <div className="rounded-md bg-muted/50 p-3">
-              <AssistantMarkdown text={skill.steps_md} />
+              <p className="whitespace-pre-wrap break-words">{skill.steps_md}</p>
             </div>
           </div>
           {skill.diff && skill.parent && (
