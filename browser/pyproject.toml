@@ -21,8 +21,6 @@ dev = [
 
 [tool.uv]
 package = false
-# Nothing released in the last 7 days when the dependencies were pinned.
-exclude-newer = "2026-12-06T00:00:00Z"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
