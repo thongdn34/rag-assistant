@@ -130,6 +130,8 @@ async def test_learning_loop_end_to_end(
     assert metrics.status_code == 200, metrics.text
     body = metrics.json()
     [task] = [t for t in body["task_types"] if t["task_type"] == SKILL_NAME]
+    costs = [task.pop(f"avg_cost_usd_{side}_skill") for side in ("with", "without")]
+    assert all(isinstance(cost, float) and cost >= 0 for cost in costs)
     assert task == {
         "task_type": SKILL_NAME,
         "runs_with_skill": 1,

@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { formatPct, formatUsdPrecise, stepDelta } from "@/lib/admin/cost-chart";
+import { costDelta, formatPct, formatUsdPrecise, stepDelta } from "@/lib/admin/cost-chart";
 import { getCostsByDepartment, getMetrics } from "@/lib/api/endpoints";
 import type { Metrics, TaskTypeMetrics } from "@/lib/api/types";
 import { formatNumber } from "@/lib/format";
@@ -77,13 +77,19 @@ function KpiRow({ metrics }: { metrics: Metrics }) {
   );
 }
 
-function stepsCell(avg: number | null, runs: number) {
-  if (avg === null || runs === 0) return <span className="text-muted-foreground">—</span>;
+function impactCell(steps: number | null, cost: number | null, runs: number) {
+  if (steps === null || runs === 0) return <span className="text-muted-foreground">—</span>;
   return (
     <>
-      {oneDecimal.format(avg)} bước <span className="text-muted-foreground">(n = {formatNumber(runs)})</span>
+      {oneDecimal.format(steps)} bước{" "}
+      <span className="text-muted-foreground">(n = {formatNumber(runs)})</span>
+      {cost !== null && <span className="block text-muted-foreground">{formatUsdPrecise(cost)}</span>}
     </>
   );
+}
+
+function Delta({ delta }: { delta: { text: string; value: number } }) {
+  return <span className={cn("block", delta.value < 0 && "text-success")}>{delta.text}</span>;
 }
 
 function SkillImpact({ rows }: { rows: TaskTypeMetrics[] }) {
@@ -91,10 +97,10 @@ function SkillImpact({ rows }: { rows: TaskTypeMetrics[] }) {
     <section aria-labelledby="skill-impact-title" className="grid gap-3">
       <div>
         <h2 id="skill-impact-title" className="font-semibold">
-          Kỹ năng giúp giảm số bước
+          Có và không dùng kỹ năng
         </h2>
         <p className="text-xs text-muted-foreground">
-          Số bước công cụ trung bình của lượt chạy hoàn thành, theo loại tác vụ.
+          Số bước công cụ và chi phí trung bình của lượt chạy hoàn thành, theo loại tác vụ.
         </p>
       </div>
       {rows.length === 0 ? (
@@ -114,23 +120,24 @@ function SkillImpact({ rows }: { rows: TaskTypeMetrics[] }) {
             </TableHeader>
             <TableBody>
               {rows.map((row) => {
-                const delta = stepDelta(row.avg_steps_with_skill, row.avg_steps_without_skill);
+                const steps = stepDelta(row.avg_steps_with_skill, row.avg_steps_without_skill);
+                const cost = costDelta(row.avg_cost_usd_with_skill, row.avg_cost_usd_without_skill);
                 return (
                   <TableRow key={row.task_type}>
                     <TableCell className="font-medium">{row.task_type}</TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {stepsCell(row.avg_steps_with_skill, row.runs_with_skill)}
+                      {impactCell(row.avg_steps_with_skill, row.avg_cost_usd_with_skill, row.runs_with_skill)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {stepsCell(row.avg_steps_without_skill, row.runs_without_skill)}
-                    </TableCell>
-                    <TableCell
-                      className={cn(
-                        "text-right font-medium tabular-nums",
-                        delta && delta.value < 0 && "text-success",
+                      {impactCell(
+                        row.avg_steps_without_skill,
+                        row.avg_cost_usd_without_skill,
+                        row.runs_without_skill,
                       )}
-                    >
-                      {delta ? delta.text : "—"}
+                    </TableCell>
+                    <TableCell className="text-right font-medium tabular-nums">
+                      {steps ? <Delta delta={steps} /> : "—"}
+                      {cost && <Delta delta={cost} />}
                     </TableCell>
                   </TableRow>
                 );
