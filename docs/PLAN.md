@@ -199,6 +199,8 @@ Gate D, 2026-12-13: its conditions hold in local checks on `phase-d-features`; t
 | Review of tasks 27–28 and 26 | Fixed, with regression tests: 1 high and 3 medium in contract comparison (text left out of the comparison), 5 low (queued and unconfirmed ERP submits, explicit template, concurrent meeting uploads, other-meetings list, a meeting eval case that could pass without a meeting). 1 finding refuted (meeting tokens outside department budgets is as specified) |
 | Gates | lint, typecheck, backend 494 passed and 7 skipped (OCR and font tests that need the api image), web 48 passed, api/mcp and browser images built, eval 29/29 on the mock model |
 | Second review, 2026-12-14 | 12 confirmed findings fixed with regression tests (medium: a damaged MP3 or M4A cut short without notice, minutes tokens not counted, clause pairing stalling the tool server, a CI test failing on the meeting seed files), and the `PHỤ LỤC`/`ĐẠI DIỆN` gap. Backend 526 passed in the backend image (OCR and font tests included), web 48, browser 68, transcriber 17 |
+| Rebase onto `main` (Phase C and its review fixes), 2026-12-14 | The new inputs use Phase C's cleaning, upload limits, budget counting, reset and deploy rules; an ERP submit left unconfirmed is reported when the budget stops the run; the nightly reset also clears the ERP stand-in and temporary uploads; an Ogg file with padding behind it is read; every uncompared contract passage is shown or named and citable, within a fixed size |
+| Gates after the rebase | ruff, format and pyright (backend, browser, transcriber); backend 628 passed and 10 skipped on the host, 637 passed and 1 skipped (no Docker Compose) in the backend image; web lint, typecheck, 48 tests and build; browser 68 and transcriber 23 in their images with no network; pip-audit and pnpm audit clean; gitleaks over `origin/main..HEAD` clean; six images built (arm64) with no fixable high or critical Trivy finding; mock eval 29/29 with `--reset`, on a second Compose project with empty volumes and hash embeddings |
 
 Still open:
 
@@ -209,8 +211,6 @@ Still open:
 - The gaps listed in the threat model, among them: annexes and signature blocks that differ from the template are
   listed as not compared, not judged; minutes text is not checked against the transcript; and the transcriber
   container has network access.
-- After the rebase onto `phase-c-hosting`: pass its `on_usage` counter to the minutes and contract calls, so a
-  refused or truncated answer counts towards the daily budget too.
 - Task 30 stays `todo`: contracts, meetings and the ERP have eval cases; Teams has none (the eval set drives the web
   API).
 
