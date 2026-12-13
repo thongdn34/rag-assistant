@@ -130,6 +130,9 @@ control.
 **Gate A:** task 17 has no open high or medium finding; the new CI jobs are green; the eval set still passes 17/17
 on mock and on Claude, including the injection cases.
 
+Gate A passed, 2026-12-13: no high or medium finding, CI green on the merged pull request, eval set 17/17 on mock and
+on Claude (`evals/report.md`). `main` requires the CI checks; Dependabot alerts and updates are on.
+
 ### Phase B: polish the demo (2026-12-21 → 12-24)
 
 | # | Task | Tier | After | Status |
