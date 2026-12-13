@@ -121,7 +121,7 @@
 - `backend/tests/test_chat_models.py` / `test_agent_citations.py` / `test_agent_prompts.py` — mock chat scripts + Anthropic chat path over a fake HTTP transport, citation parsing/rewriting, tool-name mapping and prompt rendering
 - `backend/tests/test_learning.py` — reflection eligibility, transcript fencing, mock reflection/experience responders, tool cleanup, steps diff
 - `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
-- `transcriber/` — `main.py` FastAPI faster-whisper service (`POST /transcribe`, `GET /healthz`; bounded decoding, demuxer by magic bytes, damaged packets skipped), CPU int8 pyproject, Dockerfile; `tests/` decoder tests against damaged and hostile files (`make test-transcriber`)
+- `transcriber/` — `main.py` FastAPI faster-whisper service (`POST /transcribe`, `GET /healthz`; bounded decoding, demuxer by magic bytes, damaged packets skipped), CPU int8 pyproject, Dockerfile; `tests/` decoder tests against damaged and hostile files and a check that onnxruntime telemetry is off (`make test-transcriber`)
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
 - `web/next.config.ts` — standalone output, `cacheComponents: false` (client-rendered portal), Tailwind turbopack loader
 - `web/src/app/` — `layout.tsx` (Inter + vi subset, `lang="vi"`), `providers.tsx` (next-themes, QueryClient, AuthProvider, Tooltip, sonner Toaster), `globals.css` (design tokens light/dark incl. `--warning`/`--chart-bar`, focus ring, `.markdown`), `page.tsx` (redirect to `/chat`)

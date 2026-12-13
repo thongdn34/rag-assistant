@@ -53,6 +53,7 @@ The file and everything said in it are untrusted. The seeded recording contains 
 | Invented or misattributed items | Code drops owners and due phrases that are not in the transcript, leaves ambiguous names unlinked, and links RFIs only by a spoken number or a matching title |
 | Another project's meeting | `engineer` and `admin` only, project access checked on upload, read and in the tool; unreadable meetings are 404 and audited |
 | Recordings kept longer than needed | The audio is deleted once transcribed, and on startup for interrupted uploads |
+| A library in the transcriber reporting to its vendor | onnxruntime (voice activity detection) sends to a Microsoft collector from the moment it is imported; the image turns that off (`ORT_DISABLE_TELEMETRY=1`, checked by its tests), and Hugging Face Hub telemetry too. The container has internet access, so these switches are what stops it |
 
 Not covered:
 

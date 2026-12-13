@@ -12,7 +12,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \
     HF_HOME=/models/hf \
-    HF_HUB_DISABLE_TELEMETRY=1
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    ORT_DISABLE_TELEMETRY=1
 
 # Debian security fixes published after the base image was built.
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
