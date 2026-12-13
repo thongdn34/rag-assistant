@@ -5,8 +5,17 @@ from pathlib import Path
 import pypdfium2 as pdfium
 import pytest
 
+from app.contracts import segment as segmentation
 from app.contracts.schema import ClauseJudgement
-from app.contracts.segment import Clause, Pair, Part, pair_clauses, running_lines, segment
+from app.contracts.segment import (
+    Clause,
+    Pair,
+    Part,
+    pair_clauses,
+    running_lines,
+    segment,
+    uncompared,
+)
 from app.contracts.service import _finding  # pyright: ignore[reportPrivateUsage]
 from tests.test_generate_docs import SEED_DIR
 
@@ -26,6 +35,10 @@ def test_seed_subcontract_differs_from_the_template_only_where_intended() -> Non
     contract = segment(_pages(SEED_DIR / "subcontract-mhc-a-painting.pdf"))
     assert [c.number for c in template] == list(range(1, 13))
     assert not any("MINH HỌA" in part.text or "ĐẠI DIỆN" in part.text for c in contract for part in c.parts)
+    # The signature blocks are the same in both: nothing to list.
+    assert uncompared(
+        _pages(SEED_DIR / "subcontract-template.pdf"), _pages(SEED_DIR / "subcontract-mhc-a-painting.pdf")
+    ) == ([], [])
 
     differences = {
         (pair.contract or pair.template).title: pair.status  # pyright: ignore[reportOptionalMemberAccess]
@@ -40,6 +53,60 @@ def test_seed_subcontract_differs_from_the_template_only_where_intended() -> Non
         "An toàn lao động và vệ sinh môi trường": "missing",
         "Điều chỉnh đơn giá": "added",
     }
+
+
+def _doc(tail: str) -> list[tuple[int, str]]:
+    return [(1, f"Điều 1. Thanh toán\n1.1 Trả trong 30 ngày.\n{tail}")]
+
+
+@pytest.mark.parametrize("marker", ["PHỤ LỤC", "ĐẠI DIỆN"])
+def test_text_after_an_annex_or_signature_line_is_listed_not_dropped(marker: str) -> None:
+    template = _doc(f"{marker} kèm theo\nMức phạt 5%.\nĐiều 2. Bảo hành\n24 tháng.")
+    contract = _doc(f"{marker} kèm theo\nMức phạt 50%.\nĐiều 2. Bảo hành\n24 tháng.")
+    assert [pair.status for pair in pair_clauses(segment(template), segment(contract))] == ["same"] * 2
+    ours, theirs = uncompared(template, contract)
+    assert [(p.page, p.text) for passage in ours for p in passage.parts] == [
+        (1, f"{marker} kèm theo\nMức phạt 50%.")
+    ]
+    assert [p.text for passage in theirs for p in passage.parts] == [f"{marker} kèm theo\nMức phạt 5%."]
+    assert uncompared(template, template) == ([], [])
+
+
+def test_a_passage_the_template_does_not_have_is_listed_even_from_inside_a_clause() -> None:
+    template = _doc("1.2 Phụ lục giá: tạm ứng 10%.")
+    contract = _doc("PHỤ LỤC giá: tạm ứng 90%.")
+    ours, theirs = uncompared(template, contract)
+    assert [passage.text for passage in ours] == ["PHỤ LỤC giá: tạm ứng 90%."]
+    assert theirs == []
+
+
+def test_passages_are_matched_one_to_one_and_keep_their_pages() -> None:
+    annex = "PHỤ LỤC 1\nĐơn giá 100.000"
+    template = [(1, f"Điều 1. Giá\nCố định.\n{annex}")]
+    contract = [(1, f"Điều 1. Giá\nCố định.\n{annex}\n{annex}"), (2, "đồng một mét.")]
+    ours, theirs = uncompared(template, contract)
+    assert [[part.page for part in passage.parts] for passage in ours] == [[1, 2]]
+    assert theirs == []
+    # Before the first clause is the preamble, which is never compared.
+    assert uncompared(template, [(1, f"ĐẠI DIỆN bên B: ông X\nĐiều 1. Giá\nCố định.\n{annex}")]) == ([], [])
+
+
+def test_body_similarity_looks_at_the_start_of_long_clauses_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    compared: list[int] = []
+    original = segmentation._similarity  # pyright: ignore[reportPrivateUsage]
+
+    def measure(a: str, b: str) -> float:
+        compared.append(max(len(a), len(b)))
+        return original(a, b)
+
+    monkeypatch.setattr(segmentation, "_similarity", measure)
+    long = "Nội dung thỏa thuận chi tiết. " * 500
+    (pair,) = pair_clauses(
+        [_clause(1, "Phạm vi", long + "Phạt 5%.")], [_clause(1, "Khác", long + "Phạt 9%.")]
+    )[:1]
+    assert max(compared) <= segmentation.PAIRING_CHARS
+    # Only the pairing is limited: the whole clause is still compared.
+    assert pair.status == "changed"
 
 
 def test_clause_keeps_its_pages_and_drops_running_lines() -> None:

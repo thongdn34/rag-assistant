@@ -592,6 +592,11 @@ def _contract_script(turn: Turn, tools: bool) -> Reply:
         if "Các dòng lặp lại ở đầu/cuối mọi trang" in step.content
         else ""
     )
+    if "CHƯA SO SÁNH:" in step.content:
+        unchecked += (
+            "\nLưu ý: có đoạn nằm sau dòng “PHỤ LỤC” hoặc “ĐẠI DIỆN” không được so sánh (có thể chứa số "
+            "tiền hay điều kiện khác mẫu); bạn nên đọc thủ công."
+        )
     if not headers:
         return Reply("Không thấy điểm khác biệt đáng kể giữa hợp đồng và mẫu." + unchecked)
     lines = [f"Hợp đồng có **{len(headers)} điểm khác biệt** so với mẫu:"]

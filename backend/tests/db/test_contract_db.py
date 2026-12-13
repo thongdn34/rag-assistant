@@ -4,13 +4,16 @@ Named to sort before `test_migrations.py`, which wipes the session database.
 """
 
 import re
+import threading
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.contracts.schema import ClauseJudgement, ContractJudgement
+from app.contracts.segment import Clause, Pair, pair_clauses
 from app.contracts.service import (
     BUDGET_SPENT,
     NO_TEMPLATE,
@@ -18,6 +21,7 @@ from app.contracts.service import (
     NOT_A_TEMPLATE,
     OTHER_TEMPLATE,
     TOO_LONG,
+    UNCOMPARED,
     citable_hits,
     compare_contract,
     render_text,
@@ -27,7 +31,7 @@ from app.core.fencing import UNTRUSTED_NOTICE
 from app.core.settings import get_settings
 from app.embeddings import HashEmbeddings
 from app.llm.structured import StructuredRequest, StructuredResult
-from app.models import Document, DocumentPage, LlmUsage, User
+from app.models import Document, DocumentPage, LlmUsage, RunStep, User
 from app.policy import UserContext
 from scripts.seed import seed_documents
 from tests.db.agent_harness import ServiceFactory, _audit, _run, _tools_called
@@ -39,10 +43,14 @@ CONTRACT = "subcontract-mhc-a-painting.pdf"
 @pytest.fixture
 async def contract_docs(
     sessionmaker: async_sessionmaker[AsyncSession], seeded: None, offline_env: Path
-) -> dict[str, Document]:
+) -> AsyncIterator[dict[str, Document]]:
     async with sessionmaker() as s:
         rows = await seed_documents(s, only={TEMPLATE, CONTRACT}, embeddings=HashEmbeddings())
-    return {doc.filename: doc for doc in rows}
+    yield {doc.filename: doc for doc in rows}
+    # A comparison commits, so whatever a test changed in these documents is stored: seed them afresh.
+    async with sessionmaker() as s:
+        await s.execute(delete(Document).where(Document.id.in_([doc.id for doc in rows])))
+        await s.commit()
 
 
 class Lenient:
@@ -220,3 +228,87 @@ async def test_agent_compares_and_cites(
     assert {c["document_id"] for c in final["citations"]} == {str(d.id) for d in contract_docs.values()}
     tools = [row.tool for row in await _audit(session, out.run.id, "tool_call")]
     assert tools == ["docs.search", "docs.compare_contract"]
+
+
+async def test_no_transaction_is_open_during_the_model_call(
+    contract_docs: dict[str, Document],
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DAILY_TOKEN_BUDGET", "1000000000")
+    get_settings.cache_clear()
+    open_during_call: list[bool] = []
+
+    class Watching(Lenient):
+        async def generate(
+            self, request: StructuredRequest[ContractJudgement]
+        ) -> StructuredResult[ContractJudgement]:
+            open_during_call.append(session.in_transaction())
+            return await super().generate(request)
+
+    before = await _used_tokens(session)
+    await compare_contract(session, users["an.nguyen"], contract_docs[CONTRACT].id, llm=Watching())  # pyright: ignore[reportArgumentType]
+    assert open_during_call == [False]
+    # The billed tokens stay counted whatever the caller does afterwards.
+    await session.rollback()
+    assert await _used_tokens(session) - before == 1000
+    get_settings.cache_clear()
+
+
+async def test_clause_pairing_does_not_run_on_the_event_loop(
+    contract_docs: dict[str, Document],
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    threads: list[int] = []
+
+    def watched(template: list[Clause], contract: list[Clause]) -> list[Pair]:
+        threads.append(threading.get_ident())
+        return pair_clauses(template, contract)
+
+    monkeypatch.setattr("app.contracts.service.pair_clauses", watched)
+    await compare_contract(session, users["an.nguyen"], contract_docs[CONTRACT].id, llm=Lenient())  # pyright: ignore[reportArgumentType]
+    assert threads and threading.get_ident() not in threads
+
+
+async def test_a_changed_amount_after_an_annex_line_is_listed_as_not_compared(
+    contract_docs: dict[str, Document], users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    contract = contract_docs[CONTRACT]
+    hidden = "Bên A tạm ứng 90% giá trị hợp đồng."
+    page = await session.get(DocumentPage, (contract.id, 2))
+    assert page is not None and "4.3 Ghi chú" in page.text
+    page.text = page.text.replace("4.3 Ghi chú", f"PHỤ LỤC thanh toán\n{hidden}\n4.3 Ghi chú")
+    await session.commit()
+
+    result = await compare_contract(session, users["an.nguyen"], contract.id, llm=Lenient())  # pyright: ignore[reportArgumentType]
+    assert any(hidden in passage.text for passage in result.uncompared)
+    text = render_text(result)
+    assert UNCOMPARED in text and hidden in text
+    assert text.index(UNCOMPARED) < text.index("### Phát hiện 1")
+    assert hidden in text.replace(UNTRUSTED_NOTICE, "").split("<untrusted_document", 2)[-1]
+    assert (str(contract.id), 2) in {(h["document_id"], h["page_no"]) for h in citable_hits(result)}
+
+
+async def test_agent_tells_the_user_what_was_not_compared(
+    contract_docs: dict[str, Document],
+    make_service: ServiceFactory,
+    users: dict[str, UserContext],
+    session: AsyncSession,
+) -> None:
+    contract = contract_docs[CONTRACT]
+    page = await session.get(DocumentPage, (contract.id, 3))
+    assert page is not None
+    page.text = f"{page.text}\nPHỤ LỤC 1\nPhạt chậm thanh toán 0%."
+    await session.commit()
+
+    out = await _run(
+        make_service(),
+        users["an.nguyen"],
+        "So sánh hợp đồng thầu phụ sơn bả dự án MHC-A với mẫu hợp đồng của công ty.",
+    )
+    assert "không được so sánh" in out.final["text"]
+    steps = await session.scalars(select(RunStep).where(RunStep.run_id == out.run.id))
+    assert any("không được so sánh" in (s.result_summary or "") for s in steps)

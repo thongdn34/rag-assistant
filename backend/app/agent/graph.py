@@ -179,7 +179,13 @@ def tool_summary(tool: str, result: McpResult) -> str:
     if tool == "docs.compare_contract":
         findings = records(data.get("findings"))
         high = sum(1 for item in findings if item.get("severity") == "high")
-        return f"{len(findings)} điểm khác biệt so với mẫu ({high} mức cao)"
+        summary = f"{len(findings)} điểm khác biệt so với mẫu ({high} mức cao)"
+        # Written by code, so the user sees it whatever the answer says.
+        if lines := data.get("unchecked_lines"):
+            summary += f"; {lines} dòng đầu/chân trang không được so sánh"
+        if passages := data.get("uncompared_passages"):
+            summary += f"; {passages} đoạn phụ lục/chữ ký không được so sánh"
+        return summary
     if tool in ("hr.directory", "hr.get_salary"):
         return f"{len(data.get('employees') or [])} nhân viên"
     if tool == "hr.my_leave_balance":

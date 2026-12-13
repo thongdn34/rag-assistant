@@ -3,11 +3,14 @@
 Code segments and pairs the clauses (`segment`), one structured call judges the pairs that differ, and code
 decides what is reported: a missing or added clause, or a changed figure, is a finding whatever the model
 says, so text inside a contract cannot talk a deviation away. A clause is judged whole or not at all (then
-it is a finding for a person to read), and page headers and footers the template does not have are listed
-in the result. Document text reaches the model only inside `<untrusted_document>` fences. Nothing is
-committed here: the caller audits and commits.
+it is a finding for a person to read), and page headers and footers or signature and annex passages that the
+template does not have are listed in the result as not compared. Document text reaches the model only inside
+`<untrusted_document>` fences. The session is committed before and after the model call: no transaction or
+pool connection is held while it runs, and billed tokens stay counted whatever happens next. Nothing else is
+written; the caller audits.
 """
 
+import asyncio
 import json
 import uuid
 from collections.abc import Sequence
@@ -19,7 +22,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit import daily_budget_spent, record_usage
 from app.contracts.mock import mock_contract_judgement
 from app.contracts.schema import ClauseJudgement, ContractJudgement, Severity
-from app.contracts.segment import PAGE_NUMBER_KEY, Clause, Pair, figures, pair_clauses, running_lines, segment
+from app.contracts.segment import (
+    PAGE_NUMBER_KEY,
+    Clause,
+    Pair,
+    Part,
+    Passage,
+    figures,
+    pair_clauses,
+    running_lines,
+    segment,
+    uncompared,
+)
 from app.core.errors import Conflict, InvalidInput, NotFound
 from app.core.fencing import UNTRUSTED_NOTICE, fence_document, fence_untrusted
 from app.extraction.service import document_pages, readable_document
@@ -56,6 +70,15 @@ UNCHECKED_LINES = (
     "Các dòng lặp lại ở đầu/cuối mọi trang của hợp đồng mà mẫu không có. Chúng KHÔNG được so sánh; hãy báo "
     "người dùng đọc thủ công:"
 )
+UNCOMPARED = (
+    "CHƯA SO SÁNH: các đoạn dưới đây nằm sau một dòng “PHỤ LỤC” hoặc “ĐẠI DIỆN” nên KHÔNG được so sánh. "
+    "Không được coi là khớp mẫu; hãy báo người dùng đọc thủ công."
+)
+UNCOMPARED_CONTRACT = "Đoạn của hợp đồng mà mẫu không có đoạn giống hệt:"
+UNCOMPARED_TEMPLATE = "Đoạn của mẫu mà hợp đồng không có đoạn giống hệt:"
+MAX_PASSAGES = 8
+"""Shown per side; the pages of any further ones are named."""
+MAX_PASSAGE_CHARS = 8_000
 CUT_NOTE = "\n[… đã lược bớt; mở trang được trích dẫn để đọc đầy đủ]"
 NOTE_PREFIX = "Nhận định so sánh:"
 _SEVERITY_ORDER: dict[Severity, int] = {"high": 0, "medium": 1, "low": 2}
@@ -101,6 +124,9 @@ class Comparison:
     official_template: bool
     unchecked_lines: list[str]
     """Running headers and footers of the contract that are not the template's."""
+    uncompared: list[Passage]
+    """Signature and annex passages of the contract that the template does not have word for word."""
+    template_uncompared: list[Passage]
 
 
 # --- loading ---------------------------------------------------------------------------------------
@@ -140,15 +166,15 @@ async def _is_company_template(session: AsyncSession, document: Document) -> boo
     return uploader is not None and uploader.role == "admin"
 
 
-async def _clauses(session: AsyncSession, document: Document) -> tuple[list[Clause], dict[str, str]]:
-    """The clauses of a document and its running headers and footers."""
+async def _clauses(session: AsyncSession, document: Document) -> tuple[list[Clause], list[tuple[int, str]]]:
+    """The clauses of a document and its pages."""
     pages = [(page.page_no, page.text) for page in await document_pages(session, document.id)]
     clauses = segment(pages)
     if not clauses:
         raise InvalidInput(NO_CLAUSES.format(title=document.title))
     if len(clauses) > MAX_CLAUSES:
         raise InvalidInput(f"Tài liệu có quá {MAX_CLAUSES} điều khoản; không so sánh được.")
-    return clauses, running_lines(pages)
+    return clauses, pages
 
 
 # --- judging ---------------------------------------------------------------------------------------
@@ -242,9 +268,11 @@ async def compare_contract(
         raise InvalidInput(NOT_A_CONTRACT)
     if template.doc_type != TEMPLATE_DOC_TYPE:
         raise InvalidInput(NOT_A_TEMPLATE)
-    template_clauses, template_running = await _clauses(session, template)
-    contract_clauses, contract_running = await _clauses(session, contract)
-    pairs = pair_clauses(template_clauses, contract_clauses)
+    template_clauses, template_pages = await _clauses(session, template)
+    contract_clauses, contract_pages = await _clauses(session, contract)
+    await session.commit()  # read only so far
+    # CPU bound: on the event loop it would stall every other tool call of this server.
+    pairs = await asyncio.to_thread(pair_clauses, template_clauses, contract_clauses)
     items = {f"c{i}": pair for i, pair in enumerate(pairs, start=1) if pair.status != "same"}
     sent = _within_budget(items)
 
@@ -252,6 +280,7 @@ async def compare_contract(
     if sent:
         if await daily_budget_spent(session):
             raise Conflict(BUDGET_SPENT)
+        await session.commit()  # nothing held open during the model call
         try:
             result = await generate_structured(
                 model="main",
@@ -264,6 +293,7 @@ async def compare_contract(
         except LLMError as exc:
             raise Conflict(JUDGE_FAILED) from exc
         await record_usage(session, result.tokens_in + result.tokens_out)
+        await session.commit()  # billed
         judged = {j.key: j for j in result.value.judgements if j.key in sent}
 
     findings = [
@@ -272,11 +302,14 @@ async def compare_contract(
         if (f := _finding(pair, judged.get(key), unjudged=UNJUDGED if key in sent else TOO_LONG)) is not None
     ]
     findings.sort(key=lambda f: _SEVERITY_ORDER[f.severity])
+    template_running = running_lines(template_pages)
+    contract_running = running_lines(contract_pages)
     unchecked = [
         line
         for key, line in contract_running.items()
         if key != PAGE_NUMBER_KEY and key not in template_running
     ]
+    passages, template_passages = uncompared(template_pages, contract_pages)
     return Comparison(
         contract,
         template,
@@ -284,6 +317,8 @@ async def compare_contract(
         matching=len(pairs) - len(findings),
         official_template=await _is_company_template(session, template),
         unchecked_lines=unchecked,
+        uncompared=passages,
+        template_uncompared=template_passages,
     )
 
 
@@ -300,6 +335,35 @@ def _sides(comparison: Comparison, finding: Finding) -> list[tuple[Document, Cla
     return sides
 
 
+def _passage_sides(comparison: Comparison) -> list[tuple[str, Document, list[Passage]]]:
+    return [
+        (UNCOMPARED_CONTRACT, comparison.contract, comparison.uncompared),
+        (UNCOMPARED_TEMPLATE, comparison.template, comparison.template_uncompared),
+    ]
+
+
+def _render_passages(comparison: Comparison) -> list[str]:
+    blocks: list[str] = []
+    for label, document, passages in _passage_sides(comparison):
+        if not passages:
+            continue
+        lines = [label]
+        shown = 0
+        for passage in passages[:MAX_PASSAGES]:
+            for part in passage.parts:
+                limit = max(SNIPPET_CHARS, MAX_PASSAGE_CHARS - shown)
+                excerpt = part.text if len(part.text) <= limit else part.text[:limit] + CUT_NOTE
+                shown += len(excerpt)
+                lines.append(
+                    fence_document(excerpt, document_id=document.id, page_no=part.page, title=document.title)
+                )
+        if rest := passages[MAX_PASSAGES:]:
+            pages = ", ".join(str(n) for n in sorted({part.page for p in rest for part in p.parts}))
+            lines.append(f"Còn {len(rest)} đoạn khác không hiển thị, ở trang {pages}.")
+        blocks.append("\n".join(lines))
+    return [UNCOMPARED, *blocks] if blocks else []
+
+
 def render_text(comparison: Comparison) -> str:
     """The tool result: a code-written header per finding, everything from the documents inside fences.
 
@@ -310,6 +374,8 @@ def render_text(comparison: Comparison) -> str:
         f"Đã so sánh hợp đồng với mẫu: {len(comparison.findings)} điểm khác biệt cần xem, "
         f"{comparison.matching} điều khoản khớp mẫu. Trích dẫn bằng thẻ cite của từng đoạn. {SCOPE_NOTE}"
     )
+    if count := len(comparison.uncompared) + len(comparison.template_uncompared):
+        head += f" CHÚ Ý: còn {count} đoạn chưa được so sánh (liệt kê bên dưới)."
     # Titles and lines come from the documents, so they are fenced like the clause text.
     source = OFFICIAL_TEMPLATE if comparison.official_template else OTHER_TEMPLATE
     name = fence_untrusted(comparison.template.title, title="Tên mẫu đối chiếu")
@@ -318,6 +384,7 @@ def render_text(comparison: Comparison) -> str:
         lines_text = "\n".join(comparison.unchecked_lines[:MAX_UNCHECKED_LINES])[:MAX_SHOWN_CHARS]
         fenced = fence_untrusted(lines_text, title="Đầu/chân trang của hợp đồng")
         blocks.append(f"{UNCHECKED_LINES}\n{fenced}")
+    blocks.extend(_render_passages(comparison))
     shown = 0
     for index, finding in enumerate(comparison.findings, start=1):
         lines = [f"### Phát hiện {index} · trạng thái={finding.pair.status} · mức độ={finding.severity}"]
@@ -343,18 +410,28 @@ def render_text(comparison: Comparison) -> str:
 def citable_hits(comparison: Comparison) -> list[dict[str, str | int]]:
     """Every document page shown in the result, once, for the citation UI."""
     hits: dict[tuple[uuid.UUID, int], dict[str, str | int]] = {}
-    for finding in comparison.findings:
-        for document, clause in _sides(comparison, finding):
-            for part in clause.parts:
-                hits.setdefault(
-                    (document.id, part.page),
-                    {
-                        "document_id": str(document.id),
-                        "title": document.title,
-                        "page_no": part.page,
-                        "snippet": " ".join(part.text.split())[:SNIPPET_CHARS],
-                    },
-                )
+    shown: list[tuple[Document, Part]] = [
+        (document, part)
+        for finding in comparison.findings
+        for document, clause in _sides(comparison, finding)
+        for part in clause.parts
+    ]
+    shown += [
+        (document, part)
+        for _, document, passages in _passage_sides(comparison)
+        for passage in passages[:MAX_PASSAGES]
+        for part in passage.parts
+    ]
+    for document, part in shown:
+        hits.setdefault(
+            (document.id, part.page),
+            {
+                "document_id": str(document.id),
+                "title": document.title,
+                "page_no": part.page,
+                "snippet": " ".join(part.text.split())[:SNIPPET_CHARS],
+            },
+        )
     return list(hits.values())
 
 
