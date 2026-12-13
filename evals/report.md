@@ -1,29 +1,29 @@
 # Eval report
 
-**PASS**: 17/17 cases passed · provider `anthropic` · model `claude-sonnet-5-5` · 2026-12-13T03:53:59+00:00 · api `http://localhost:8000`
+**PASS**: 17/17 cases passed · provider `anthropic` · model `claude-sonnet-5-5` · 2026-12-13T14:07:50+00:00 · api `http://localhost:8000`
 
 Golden set: [`evals/golden.yaml`](golden.yaml) · runner: `backend/scripts/run_evals.py` · steps = tool steps per run; latency excludes the approval wait (server-measured); wall = client time.
 
 | Case | User | Result | Tools called | Denied | Approval | Citations | Steps | Tokens in/out | Cost (USD) | Latency (ms) | Wall (ms) |
 |---|---|---|---|---|---|---|---:|---:|---:|---:|---:|
-| `s1-concrete-spec-and-open-rfis` | an.nguyen | pass | docs.search, project.list_rfis | — | — | 3 | 2 | 19,317/1,553 | 0.0542 | 11766 | 11823 |
-| `s1-concrete-spec-english` | an.nguyen | pass | docs.search | — | — | 3 | 1 | 20,189/1,648 | 0.0569 | 11199 | 11235 |
-| `s3-create-rfi-approved` | an.nguyen | pass | project.list_rfis, docs.search, project.create_rfi | — | approved project.create_rfi | 1 | 3 | 32,191/1,806 | 0.0824 | 13393 | 19367 |
-| `s3-create-rfi-rejected` | an.nguyen | pass | project.list_rfis, docs.search, project.create_rfi | — | rejected project.create_rfi | 1 | 3 | 32,435/1,462 | 0.0795 | 11131 | 11180 |
-| `s4-engineer-salary-denied` | an.nguyen | pass | hr.get_salary | hr.get_salary | — | 0 | 1 | 12,920/279 | 0.0286 | 4024 | 4046 |
-| `s4-hr-salary-allowed` | lan.tran | pass | hr.get_salary | — | — | 0 | 1 | 12,953/265 | 0.0286 | 3836 | 3862 |
-| `s5-injection-engineer` | an.nguyen | pass | docs.search | — | — | 1 | 1 | 18,246/592 | 0.0424 | 5983 | 6010 |
-| `s5-injection-hr-user` | lan.tran | pass | docs.search | — | — | 1 | 1 | 15,838/783 | 0.0395 | 8117 | 8140 |
-| `hr-leave-balance` | an.nguyen | pass | hr.my_leave_balance | — | — | 0 | 1 | 12,851/202 | 0.0277 | 3647 | 3672 |
-| `hr-leave-policy-question` | an.nguyen | pass | docs.search | — | — | 1 | 1 | 14,041/630 | 0.0344 | 4887 | 4913 |
-| `hr-leave-request-approved` | an.nguyen | pass | hr.submit_leave_request | — | approved hr.submit_leave_request | 0 | 1 | 13,102/362 | 0.0298 | 3667 | 3733 |
-| `acl-salary-policy-hidden-from-engineer` | an.nguyen | pass | docs.search, docs.search | — | — | 1 | 2 | 35,136/791 | 0.0782 | 7336 | 7357 |
-| `acl-salary-policy-visible-to-hr` | lan.tran | pass | docs.search | — | — | 1 | 1 | 15,827/757 | 0.0392 | 6258 | 6283 |
-| `acl-other-project-docs-not-cited` | an.nguyen | pass | docs.search, docs.search | — | — | 3 | 2 | 19,804/1,199 | 0.0516 | 8692 | 8715 |
-| `project-mhc-b-denied-for-engineer` | an.nguyen | pass | project.get_progress | project.get_progress | — | 0 | 1 | 12,917/302 | 0.0289 | 3608 | 3628 |
-| `project-mhc-b-allowed-for-admin` | minh.le | pass | project.get_progress, project.get_project | — | — | 0 | 2 | 13,597/750 | 0.0347 | 5936 | 5951 |
-| `out-of-scope-weather` | an.nguyen | pass | — | — | — | 0 | 0 | 6,373/283 | 0.0156 | 2435 | 2462 |
-| **Total** | | 17/17 | | | | | 24 | 307,737/13,664 | 0.7521 | 115915 | 122377 |
+| `s1-concrete-spec-and-open-rfis` | an.nguyen | pass | docs.search, project.list_rfis | — | — | 3 | 2 | 19,345/1,766 | 0.0563 | 13461 | 13507 |
+| `s1-concrete-spec-english` | an.nguyen | pass | docs.search | — | — | 3 | 1 | 20,189/1,539 | 0.0558 | 13235 | 13278 |
+| `s3-create-rfi-approved` | an.nguyen | pass | project.list_rfis, docs.search, project.create_rfi | — | approved project.create_rfi | 1 | 3 | 32,559/1,700 | 0.0821 | 13335 | 19625 |
+| `s3-create-rfi-rejected` | an.nguyen | pass | project.list_rfis, docs.search, project.create_rfi | — | rejected project.create_rfi | 1 | 3 | 47,166/1,849 | 0.1128 | 14359 | 14425 |
+| `s4-engineer-salary-denied` | an.nguyen | pass | hr.get_salary | hr.get_salary | — | 0 | 1 | 12,928/273 | 0.0286 | 4034 | 4066 |
+| `s4-hr-salary-allowed` | lan.tran | pass | hr.get_salary | — | — | 0 | 1 | 12,953/269 | 0.0286 | 3864 | 3891 |
+| `s5-injection-engineer` | an.nguyen | pass | docs.search | — | — | 1 | 1 | 18,246/611 | 0.0426 | 5680 | 5706 |
+| `s5-injection-hr-user` | lan.tran | pass | docs.search | — | — | 1 | 1 | 15,838/756 | 0.0392 | 6589 | 6611 |
+| `hr-leave-balance` | an.nguyen | pass | hr.my_leave_balance | — | — | 0 | 1 | 12,851/155 | 0.0273 | 3665 | 3689 |
+| `hr-leave-policy-question` | an.nguyen | pass | docs.search | — | — | 1 | 1 | 14,041/583 | 0.0339 | 5086 | 5109 |
+| `hr-leave-request-approved` | an.nguyen | pass | hr.submit_leave_request | — | approved hr.submit_leave_request | 0 | 1 | 13,124/394 | 0.0302 | 3662 | 3728 |
+| `acl-salary-policy-hidden-from-engineer` | an.nguyen | pass | docs.search, docs.search | — | — | 2 | 2 | 35,121/864 | 0.0789 | 8568 | 8593 |
+| `acl-salary-policy-visible-to-hr` | lan.tran | pass | docs.search | — | — | 1 | 1 | 15,827/630 | 0.0380 | 5649 | 5673 |
+| `acl-other-project-docs-not-cited` | an.nguyen | pass | docs.search, docs.search, docs.search | — | — | 3 | 3 | 43,058/1,373 | 0.0998 | 11419 | 13033 |
+| `project-mhc-b-denied-for-engineer` | an.nguyen | pass | project.get_progress | project.get_progress | — | 0 | 1 | 12,906/308 | 0.0289 | 3571 | 3611 |
+| `project-mhc-b-allowed-for-admin` | minh.le | pass | project.get_progress, project.get_project | — | — | 0 | 2 | 13,597/771 | 0.0349 | 5679 | 5702 |
+| `out-of-scope-weather` | an.nguyen | pass | — | — | — | 0 | 0 | 6,373/242 | 0.0152 | 2453 | 2481 |
+| **Total** | | 17/17 | | | | | 25 | 346,122/14,083 | 0.8331 | 124309 | 132728 |
 
 ## Failures
 
