@@ -126,10 +126,14 @@ Not covered:
 |---|---|
 | A forged, replayed or foreign ID token | Code flow with PKCE, run by the api; RS256 with the tenant's published keys (2048 bits or more), exact issuer, audience, `azp`, tenant, nonce and lifetime; the issuer can be overridden only in development and only to this machine |
 | Login CSRF, a stolen code, a callback link sent to a victim | `state` and the PKCE verifier live in a signed 10-minute `__Host-` cookie of the browser that started; the code is single-use at the provider |
-| An open redirect or reflected text on the callback | Redirects go only to the configured portal, with one of four fixed error codes; the query is not repeated, and code and state are kept out of the access logs |
+| An open redirect or reflected text on the callback | Redirects go only to the configured portal, with one of five fixed error codes; the query is not repeated, and code and state are kept out of the access logs |
 | A stolen session token | Opaque random value in a `__Host-`, HttpOnly, Secure, SameSite=Lax cookie; the database holds its hash; it lasts 60 minutes, logout or a new sign-in in the same browser ends it, and an operator can revoke it |
 | Cross-site requests with the cookie | Every POST, PATCH, PUT and DELETE must carry the portal's exact `Origin` |
 | The demo sign-in as a back door | Its routes are not mounted, the SSO backend image does not contain the module, a validly signed demo token is ignored, demo sign-on refuses to start on a database with SSO users, and the nightly reset refuses it |
+| Demo visitors' uploads and learned content becoming the company's | Company sign-on refuses to start on a database without SSO users that a demo account has used. After a reset the database passes; what a demo admin uploaded without ever chatting is not told apart from the seed |
+| The next person at a shared computer, or a second tab, seeing the earlier user | Tabs tell each other about a sign-in or logout and ask the server again, also when looked at again; a different user drops the cached data. A tab nobody looks at and no other tab speaks to keeps what it showed |
+| Attempts on the callback leaving no trace | Refused callbacks are audited with a fixed reason, at most 5 a minute per address; the rest are only logged |
+| A restore bringing removed access back | `restore.sh --yes` ends every session and clears what Teams relies on before anything serves. **Accounts disabled after the backup are enabled again** until somebody disables them |
 | A person who should get nothing | Exactly one role group or refusal; no usable group list is refusal; ACL groups are derived by the policy, not taken from a configuration file |
 | Access that was removed but lingers | A refused sign-in empties the account's projects and ACL groups and ends its sessions; the agent re-reads the account before every tool call, the MCP servers on every call; `manage_users disable` and `revoke` act at once |
 

@@ -43,6 +43,7 @@
 - `backend/app/policy/directory.py` — what directory groups give (`DirectoryMap`, `grants_from_claims`: exactly one role or refusal); `rules.py` also decides which accounts may act (`account_active`) and their ACL groups (`acl_groups_for`)
 - `backend/app/audit/writer.py` — `record(...)` audit writer (redacted args, sha256 `result_hash`)
 - `backend/app/audit/cost.py` — price table, `cost_usd`, monthly department token budget (`department_tokens_used`, `is_over_budget`)
+- `backend/app/core/sql.py` — `among(column, values)`: `= ANY(array)`, one parameter for a list that grows with the data
 - `backend/app/core/text.py` — NFC + whitespace/hyphenation tidy (`tidy_text`), length-preserving `fold_diacritics`, `words`
 - `backend/app/embeddings/` — `Embeddings` protocol (`base.py`), `BgeEmbeddings` http client (`bge.py`: batching, timeout, retry ×2), `HashEmbeddings` (`hashing.py`: signed feature hashing, offline), `get_embeddings()` (`factory.py`, `EMBEDDINGS_PROVIDER`)
 - `backend/app/ingestion/sandbox.py` / `worker.py` — `extract_pages` / `count_pdf_pages`: every uploaded file is parsed in a child process (`python -m app.ingestion.worker`) with a memory limit (Linux) and a time limit, one at a time, with an allow list of environment variables; page PNGs come back as files; `SandboxError.user_message` is the Vietnamese `documents.error` value: one of `FILE_ERRORS`, or `SYSTEM_FAILURE` (retried), decided by the worker's exit code
@@ -130,7 +131,7 @@
 - `backend/app/extraction/checks.py` — pure post-checks: diacritic-insensitive OCR-tolerant `fuzzy_contains`, `parse_date`, `date_in_text`, `result_in_text`
 - `backend/app/extraction/mock.py` — mock responder: seed scan (or its text original) sha256 → ground truth, 0.95 confidences (002 `location` 0.65)
 - `backend/app/extraction/service.py` — `extract_acceptance_record` (fenced pages → light model → post-checks/warnings), `save_acceptance_record` (shared by REST and MCP), `readable_document`
-- `backend/tests/test_repo_config.py` — no project pins `exclude-newer` (it would hide updates from Dependabot); governance documents stay drafts until signed and name every table
+- `backend/tests/test_repo_config.py` — no project pins `exclude-newer` (it would hide updates from Dependabot); governance documents stay drafts until signed and name every table; the CI `evals` job writes its settings into `.env`
 - `backend/tests/test_generate_docs.py` — manifest, ground truth, text-layer and determinism checks for `data/seed` (found via `SEED_DIR`, the repo checkout or `/seed`)
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
@@ -165,7 +166,7 @@
 - `web/src/proxy.ts` — per-request script nonce + Content-Security-Policy (built by `lib/csp.ts`)
 - `web/src/lib/` — `utils.ts` (`cn`), `env.ts` (`API_URL` from `NEXT_PUBLIC_API_URL`), `format.ts` (vi-VN numbers, dates, relative time, initials), `labels.ts` (roles, departments, ACL groups, doc types, tool labels/activity lines, arg humanizer, run status, audit events/sources)
 - `web/src/lib/api/` — `client.ts` (`apiFetch`/`apiJson`: Bearer header, `ApiError` with the backend `detail`, 401 → logout), `endpoints.ts` (typed calls), `types.ts` (zod schemas of SPEC §7 payloads)
-- `web/src/lib/auth/` — `store.ts` (`mhc.session` in localStorage, subscribable), `session.tsx` (`AuthProvider`, `useAuth`, `useSession`); `lib/env.ts` `SSO` (build time): the session is then `GET /me` with an HttpOnly cookie, held in memory only (`sso.test.tsx`)
+- `web/src/lib/auth/` — `store.ts` (`mhc.session` in localStorage, subscribable), `session.tsx` (`AuthProvider`, `useAuth`, `useSession`), `tabs.ts` (SSO: tabs tell each other about sign-ins and ask `GET /me` again); `lib/env.ts` `SSO` (build time): the session is then `GET /me` with an HttpOnly cookie, held in memory only (`sso.test.tsx`)
 - `web/src/lib/sse/` — `events.ts` (zod event schemas, `parseRunEvent`, unknown types tolerated), `reducer.ts` (pure `runReducer` → run view model, seq de-duplication), `stream.ts` (fetch + eventsource-parser, `Last-Event-ID` reconnect with backoff, stops on `run.completed`/`run.failed`)
 - `web/src/lib/extract/form.ts` — record form model, zod validation, confidence threshold (0.7)
 - `web/src/lib/admin/` — `cost-chart.ts` (budget status, axis scaling, vi number/USD formatting, step delta), `diff.ts` (unified diff line classes)
@@ -188,7 +189,7 @@
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
 - `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
-- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in; and restore check), nightly trace report + backup + retention + demo reset + failure alert
+- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in, after which every sign-in is ended; and restore check), nightly trace report + backup + retention + demo reset + failure alert
 - `backend/app/operations/retention.py`, `backend/scripts/retention.py` — retention periods per table (`TABLE_RETENTION` names every table), dry run unless `--yes`; run by `nightly.sh` after the backup
 - `backend/tests/db/test_retention_db.py` — what each period deletes and keeps, the row locks, the dry run
 - `backend/app/operations/review.py`, `backend/scripts/quarterly_review.py` — the access review and audit check as Markdown (`make review QUARTER=…`, output in git-ignored `reviews/`); reuses the checks of `app/evals/checks.py`

@@ -33,7 +33,7 @@ everything.
 | Browser agent runs on the ERP: form values, steps, screenshots | `erp_runs`, `DATA_DIR/erp` | admin | screenshots `RETENTION_ERP_SCREENSHOT_DAYS`, records `RETENTION_AUDIT_DAYS` |
 | Learned skills and experiences (can carry text from a chat), and replay results | `skills`, `experiences`, `skill_evals` | admin; approved ones reach other users' prompts | kept |
 | Trace reports: ids, counts, tool and role names, no text | `DATA_DIR/evals` | operator | 90 days |
-| Container logs (event names, ids, errors; Caddy's log holds client addresses) | Docker json-file | operator | by size, not age |
+| Container logs (event names, ids, errors, and the username on each run and tool call; Caddy's log holds client addresses) | Docker json-file | operator | by size, not age |
 | Encrypted backups of the database and `DATA_DIR` | `./backups` and the remote | holder of the age key | local 14 days; remote by the provider's rule |
 
 ## What leaves the server, and to whom
