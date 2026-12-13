@@ -66,6 +66,8 @@ def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: P
         assert environment["PUBLIC_DEMO"] == "true", name
         assert environment["DAILY_TOKEN_BUDGET"] == "500000", name
     assert int(services["api"]["mem_limit"]) == 4 * 1024**3
+    # An init process reaps the Tesseract processes a killed parse leaves behind (uvicorn would be PID 1).
+    assert services["api"].get("init") is True
 
 
 # --- deploy/nightly.sh and deploy/restore.sh ---

@@ -18,6 +18,7 @@ from app import learning
 from app.agent.events import TERMINAL_EVENTS
 from app.agent.service import AgentService
 from app.api.deps import CurrentUser, DbSession, SessionFactory
+from app.api.inputs import RequestBody
 from app.api.limits import limit_chat
 from app.core.errors import Conflict, NotFound
 from app.core.logging import get_logger
@@ -50,7 +51,7 @@ def _not_found(detail: str = "Không tìm thấy lượt chạy.") -> HTTPExcept
 # --- runs ----------------------------------------------------------------------------------------
 
 
-class RunCreate(BaseModel):
+class RunCreate(RequestBody):
     conversation_id: uuid.UUID | None = None
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
 
@@ -73,7 +74,7 @@ async def create_run(body: RunCreate, ctx: CurrentUser, agent: Agent) -> RunCrea
     return RunCreated(run_id=run_id, conversation_id=conversation_id)
 
 
-class ApprovalDecision(BaseModel):
+class ApprovalDecision(RequestBody):
     approval_id: str = Field(min_length=1, max_length=64)
     """From `approval.required`: a decision only applies to the request the user was shown."""
     approve: bool
@@ -149,7 +150,7 @@ async def run_events(
 # --- feedback ------------------------------------------------------------------------------------
 
 
-class FeedbackIn(BaseModel):
+class FeedbackIn(RequestBody):
     rating: Literal["up", "down"]
     comment: str | None = Field(default=None, max_length=2000)
 

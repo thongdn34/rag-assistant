@@ -4,11 +4,15 @@ A small file can make the PDF or image decoder allocate gigabytes (a huge embedd
 content or object stream) or run for minutes, whatever the page size says. So every parse runs in a child
 process (`app.ingestion.worker`) with a memory limit (Linux) and a time limit, one at a time: such a file
 fails as a document error instead of taking the api down, and several of them cannot add up.
+
+The child gets only the environment variables parsing needs, not the API key or the database URL. That keeps
+them out of its memory and of Tesseract's, but it is not isolation: the child runs as the same user.
 """
 
 import asyncio
 import json
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -27,15 +31,49 @@ INGEST_TIMEOUT_S = 900.0
 DEMO_INGEST_TIMEOUT_S = 180.0
 """Public demo (at most 10 pages): shorter, because the other uploads wait behind a slow one."""
 COUNT_TIMEOUT_S = 30.0
-MAX_IMAGES_BYTES = 512 * 1024 * 1024
-"""Page PNGs of one document that the api is willing to hold while storing them."""
+
+UNREADABLE = "Không đọc được nội dung tệp (tệp hỏng, không đúng định dạng hoặc quá phức tạp)."
+TIMED_OUT = "Xử lý tệp mất quá nhiều thời gian. Hãy tách tệp thành các phần nhỏ hơn rồi tải lại."
+OUT_OF_MEMORY = "Tệp cần quá nhiều bộ nhớ để xử lý. Hãy giảm độ phân giải ảnh hoặc tách tệp rồi tải lại."
+TOO_MUCH_TEXT = "Tệp PDF chứa quá nhiều văn bản. Hãy tách tệp thành các phần nhỏ hơn rồi tải lại."
+IMAGE_TOO_LARGE = (
+    "Tệp PDF có ảnh quá lớn, không đọc được đầy đủ nội dung. Hãy giảm độ phân giải ảnh rồi tải lại."
+)
+PAGES_TOO_LARGE = "Ảnh các trang của tệp quá lớn để lưu. Hãy tách tệp thành các phần nhỏ hơn rồi tải lại."
+FILE_ERRORS = frozenset(
+    {UNREADABLE, TIMED_OUT, OUT_OF_MEMORY, TOO_MUCH_TEXT, IMAGE_TOO_LARGE, PAGES_TOO_LARGE}
+)
+"""The `documents.error` values that mean the file itself cannot be processed."""
+_WORKER_ERRORS = {
+    "MemoryError": OUT_OF_MEMORY,
+    "TooMuchTextError": TOO_MUCH_TEXT,
+    "EmbeddedImageTooLargeError": IMAGE_TOO_LARGE,
+    "PageImagesTooLargeError": PAGES_TOO_LARGE,
+}
+
+_CHILD_ENV = (
+    "PATH",
+    "PYTHONPATH",
+    "PYTHONDONTWRITEBYTECODE",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TESSDATA_PREFIX",
+    "OMP_THREAD_LIMIT",
+)
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
 Mode = Literal["pages", "count"]
 
 
 class SandboxError(RuntimeError):
-    """The file could not be parsed within the limits. The message is safe to store and log."""
+    """The file could not be parsed within the limits. The message is technical (safe to log);
+    `user_message` is what the document shows."""
+
+    def __init__(self, message: str, user_message: str = UNREADABLE) -> None:
+        super().__init__(message)
+        self.user_message = user_message
 
 
 # Counting pages has a slot of its own, so that an upload never waits behind a long OCR job.
@@ -68,6 +106,7 @@ async def _run(mode: Mode, source: Path, out_dir: Path, *, memory: int, seconds:
         process = await asyncio.create_subprocess_exec(
             *_command(mode, source, out_dir, memory),
             cwd=_BACKEND_DIR,
+            env={name: os.environ[name] for name in _CHILD_ENV if name in os.environ},
             stdout=asyncio.subprocess.DEVNULL,
             start_new_session=True,  # its own group, so Tesseract goes with it
         )
@@ -75,7 +114,8 @@ async def _run(mode: Mode, source: Path, out_dir: Path, *, memory: int, seconds:
             async with asyncio.timeout(seconds):
                 code = await process.wait()
         except TimeoutError as exc:
-            raise SandboxError(f"reading the file took more than {seconds:.0f} seconds") from exc
+            message = f"reading the file took more than {seconds:.0f} seconds"
+            raise SandboxError(message, TIMED_OUT) from exc
         finally:
             if process.returncode != 0:  # timed out, cancelled or failed: leave nothing running
                 with suppress(ProcessLookupError, PermissionError):
@@ -84,27 +124,30 @@ async def _run(mode: Mode, source: Path, out_dir: Path, *, memory: int, seconds:
     if code != 0:
         error = out_dir / "error.txt"
         reason = error.read_text(encoding="utf-8") if error.is_file() else ""
-        raise SandboxError(reason or f"reading the file needs too much memory (worker exit {code})")
+        if not reason:  # killed or aborted before it could say anything: the memory limit, in practice
+            raise SandboxError(f"reading the file needs too much memory (worker exit {code})", OUT_OF_MEMORY)
+        raise SandboxError(reason, _WORKER_ERRORS.get(reason.partition(":")[0], UNREADABLE))
     return json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
 
 
-def _load_pages(out_dir: Path, pages: list[dict[str, Any]]) -> list[PageContent]:
-    images = [out_dir / f"{int(page['page_no'])}.png" for page in pages]
-    if sum(image.stat().st_size for image in images) > MAX_IMAGES_BYTES:
-        raise SandboxError("the page images of this file are too large")
-    return [
-        PageContent(**page, image_png_bytes=image.read_bytes())
-        for page, image in zip(pages, images, strict=True)
-    ]
+def _move_images(out_dir: Path, image_dir: Path, pages: list[PageContent]) -> None:
+    """One file at a time, so the api never holds the images in memory."""
+    image_dir.mkdir(parents=True, exist_ok=True)
+    for page in pages:
+        name = f"{int(page.page_no)}.png"
+        shutil.move(out_dir / name, image_dir / name)
 
 
-async def extract_pages(path: Path) -> list[PageContent]:
-    """Every page of a PDF (text layer or OCR) or the one OCR'd page of a PNG/JPEG."""
+async def extract_pages(path: Path, image_dir: Path) -> list[PageContent]:
+    """Every page of a PDF (text layer or OCR) or the one OCR'd page of a PNG/JPEG. The viewer images are
+    left in `image_dir` as `<page_no>.png`, only when the whole file was read."""
     seconds = DEMO_INGEST_TIMEOUT_S if get_settings().public_demo else INGEST_TIMEOUT_S
     with tempfile.TemporaryDirectory(prefix="ingest-") as name:
         out_dir = Path(name)
-        pages = await _run("pages", path, out_dir, memory=INGEST_MEMORY_BYTES, seconds=seconds)
-        return await asyncio.to_thread(_load_pages, out_dir, pages)
+        result = await _run("pages", path, out_dir, memory=INGEST_MEMORY_BYTES, seconds=seconds)
+        pages = [PageContent(**page) for page in result]
+        await asyncio.to_thread(_move_images, out_dir, image_dir, pages)
+    return pages
 
 
 async def count_pdf_pages(path: Path) -> int:

@@ -29,18 +29,15 @@ def _limit_memory(limit: int) -> None:
 
 
 def _pages(source: Path, out_dir: Path) -> list[dict[str, object]]:
-    pages: list[dict[str, object]] = []
-    for page in extract_pages_sync(source):
-        (out_dir / f"{page.page_no}.png").write_bytes(page.image_png_bytes)
-        pages.append(
-            {
-                "page_no": page.page_no,
-                "text": page.text,
-                "ocr_used": page.ocr_used,
-                "ocr_confidence": page.ocr_confidence,
-            }
-        )
-    return pages
+    return [
+        {
+            "page_no": page.page_no,
+            "text": page.text,
+            "ocr_used": page.ocr_used,
+            "ocr_confidence": page.ocr_confidence,
+        }
+        for page in extract_pages_sync(source, image_dir=out_dir)
+    ]
 
 
 def main(argv: list[str]) -> int:

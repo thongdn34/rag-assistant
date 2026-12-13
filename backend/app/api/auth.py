@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession, user_context_from_row
+from app.api.inputs import RequestBody
 from app.api.limits import limit_login
 from app.audit import record
 from app.core.security import create_user_token
@@ -20,7 +21,7 @@ from app.policy import Role, UserContext
 router = APIRouter(tags=["auth"])
 
 
-class DemoLoginRequest(BaseModel):
+class DemoLoginRequest(RequestBody):
     username: str = Field(min_length=1, max_length=64)
     password: str | None = Field(default=None, max_length=200)
 
