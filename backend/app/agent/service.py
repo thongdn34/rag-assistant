@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app import learning
 from app.agent.events import EventBus
 from app.agent.graph import AgentDeps, AgentState, build_graph
-from app.audit import cost_usd, record
+from app.audit import cost_usd, record, record_refused
 from app.core.errors import Conflict, NotFound
 from app.core.logging import get_logger
 from app.models import Conversation, ErpRun, Message, Run
@@ -95,6 +95,8 @@ class AgentService:
                     Conversation, conversation_id, with_for_update={"key_share": True}
                 )
                 if conversation is None or conversation.user_id != ctx.user_id:
+                    if conversation is not None:
+                        await record_refused(session, ctx, f"conversation_id={conversation_id}: post")
                     raise NotFound("Không tìm thấy cuộc trò chuyện.")
                 busy = await session.scalar(
                     select(Run.id)
@@ -144,6 +146,8 @@ class AgentService:
         async with self.session_factory() as session:
             run = await session.get(Run, run_id)
             if run is None or run.user_id != ctx.user_id:
+                if run is not None:
+                    await record_refused(session, ctx, "approval: another user's run", run_id=run_id)
                 raise NotFound("Không tìm thấy lượt chạy.")
             claimed = await session.execute(
                 update(Run)
@@ -165,6 +169,7 @@ class AgentService:
             async with self.session_factory() as session:
                 await session.execute(update(Run).where(Run.id == run_id).values(status="awaiting_approval"))
                 await session.commit()
+                await record_refused(session, ctx, "approval: not the pending approval_id", run_id=run_id)
             raise Conflict(NOT_AWAITING)
 
         async with self.session_factory() as session:

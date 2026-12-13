@@ -79,6 +79,8 @@ the exact tag from the cite attribute of its passage. Tags available in this con
 REPAIR_MISSING = "uses document search results but has no valid citation"
 REPAIR_INVALID = "cites passages that were not returned in this conversation ({tags})"
 
+REPEATED_CALL_MESSAGE = "Lời gọi công cụ bị trùng mã với một lời gọi khác nên không được thực hiện."
+NOT_OFFICIAL_TEMPLATE = "CẢNH BÁO: mẫu đối chiếu không phải mẫu chính thức của công ty. "
 REJECTED_TOOL_MESSAGE = "Người dùng đã từ chối thao tác này"
 STEP_LIMIT_TOOL_MESSAGE = "Đã đạt giới hạn số bước công cụ của yêu cầu này; thao tác không được thực hiện."
 UNKNOWN_TOOL_MESSAGE = "Công cụ “{name}” không tồn tại."

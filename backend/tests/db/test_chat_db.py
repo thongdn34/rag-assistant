@@ -3,23 +3,27 @@ client), the Postgres checkpointer and the chat API (runs, approvals, SSE replay
 
 import asyncio
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select, update
+from langchain_core.messages import AIMessage, BaseMessage
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import learning
 from app.agent.checkpoint import open_checkpointer
 from app.agent.graph import BUDGET_BLOCKED, MAX_TOOL_STEPS
-from app.agent.prompts import REJECTED_TOOL_MESSAGE
+from app.agent.prompts import REJECTED_TOOL_MESSAGE, REPEATED_CALL_MESSAGE
 from app.agent.service import RUN_INTERRUPTED, AgentService, _config
 from app.core.errors import Conflict
 from app.core.security import args_sha256, create_service_token
 from app.learning import RetrievedContext, RetrievedSkill
-from app.llm.mock_chat import MockVariant
+from app.llm.chat import ChatModel
+from app.llm.mock_chat import MockChatModel, MockVariant
 from app.models import (
+    AuditLog,
     Conversation,
     Department,
     Document,
@@ -613,3 +617,117 @@ async def test_two_messages_at_once_start_one_run(
         assert [type(r) for r in refused] == [Conflict], results
         started = select(func.count()).select_from(Run).where(Run.conversation_id == conversation.id)
         assert await session.scalar(started) == 1
+
+
+# --- attempts on what is another user's ----------------------------------------------------------
+
+
+@pytest.mark.usefixtures("no_leftovers")
+async def test_attempts_on_another_users_run_and_conversation_are_audited(
+    api: tuple[AsyncClient, AgentService], users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    client, service = api
+    owner, other = await _auth(client, "an.nguyen"), await _auth(client, "lan.tran")
+    out = await _run(service, users["an.nguyen"], Q_RFI)
+    run_id, conversation_id = out.run.id, out.run.conversation_id
+    approval_id = out.of("approval.required")[0]["approval_id"]
+    decision = {"approval_id": approval_id, "approve": True}
+
+    attempts = [
+        await client.post(f"/chat/runs/{run_id}/approval", headers=other, json=decision),
+        await client.get(f"/chat/runs/{run_id}/events", headers=other),
+        await client.post(f"/runs/{run_id}/feedback", headers=other, json={"rating": "up"}),
+        await client.get(f"/conversations/{conversation_id}", headers=other),
+        await client.post(
+            "/chat/runs", headers=other, json={"message": "Chào", "conversation_id": str(conversation_id)}
+        ),
+    ]
+    assert [response.status_code for response in attempts] == [404] * 5
+    stale = await client.post(
+        f"/chat/runs/{run_id}/approval", headers=owner, json={**decision, "approval_id": str(uuid.uuid4())}
+    )
+    assert stale.status_code == 409
+
+    lan, an = users["lan.tran"].user_id, users["an.nguyen"].user_id
+    # This test's rows only: the database is shared.
+    denied = select(AuditLog).where(
+        AuditLog.event == "access_denied",
+        or_(AuditLog.run_id == run_id, AuditLog.detail.startswith(f"conversation_id={conversation_id}")),
+    )
+    rows = list(await session.scalars(denied))
+    assert sorted((row.user_id, row.detail) for row in rows if row.run_id == run_id) == sorted(
+        [
+            (lan, "approval: another user's run"),
+            (lan, "events: another user's run"),
+            (lan, "feedback: another user's run"),
+            (an, "approval: not the pending approval_id"),
+        ]
+    )
+    assert {(row.user_id, row.detail) for row in rows if row.run_id is None} == {
+        (lan, f"conversation_id={conversation_id}: read"),
+        (lan, f"conversation_id={conversation_id}: post"),
+    }
+
+    # Rows are capped per user and minute; the answer stays the same.
+    for _ in range(12):
+        assert (await client.get(f"/conversations/{conversation_id}", headers=other)).status_code == 404
+    assert len((await session.scalars(denied.where(AuditLog.user_id == lan))).all()) == 10
+    # A missing id is not an attempt on anybody's data.
+    assert (await client.get(f"/conversations/{uuid.uuid4()}", headers=owner)).status_code == 404
+
+
+# --- tool_call ids -------------------------------------------------------------------------------
+
+
+class Scripted(MockChatModel):
+    """Replies with `turns[i]`, a list of (tool_call id, RFI title); then a plain answer."""
+
+    turns: list[list[tuple[str, str]]]
+
+    def respond(self, messages: Sequence[BaseMessage], **kwargs: Any) -> AIMessage:
+        done = sum(1 for message in messages if isinstance(message, AIMessage) and message.tool_calls)
+        calls = self.turns[done] if done < len(self.turns) else []
+        return AIMessage(
+            content="" if calls else "Xong.",
+            tool_calls=[
+                {
+                    "id": call_id,
+                    "name": "project__create_rfi",
+                    "args": {"project_code": "MHC-A", "title": title, "description": "Kiểm tra."},
+                    "type": "tool_call",
+                }
+                for call_id, title in calls
+            ],
+        )
+
+
+@pytest.mark.usefixtures("no_leftovers")
+async def test_two_writes_with_one_tool_call_id_are_both_refused(
+    make_service: ServiceFactory, users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    service = make_service()
+    turns = [[("call_1", "dupid-shown"), ("call_1", "dupid-never-shown")]]
+    service.deps.chat = ChatModel(model=Scripted(turns=turns), model_id="mock")
+    out = await _run(service, users["an.nguyen"], Q_RFI)
+
+    assert out.of("approval.required") == []
+    assert [e["reason"] for e in out.of("tool.denied")] == [REPEATED_CALL_MESSAGE] * 2
+    created = select(func.count()).select_from(Rfi).where(Rfi.title.like("dupid-%"))
+    assert await session.scalar(created) == 0
+    assert len(await _audit(session, out.run.id, "tool_denied")) == 2
+
+
+@pytest.mark.usefixtures("no_leftovers")
+async def test_a_tool_call_id_used_earlier_in_the_run_does_not_reuse_its_approval(
+    make_service: ServiceFactory, users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    service = make_service()
+    turns = [[("call_1", "reused-shown")], [("call_1", "reused-never-shown")]]
+    service.deps.chat = ChatModel(model=Scripted(turns=turns), model_id="mock")
+    out = await _run(service, users["an.nguyen"], Q_RFI)
+    out = await _resume(service, users["an.nguyen"], out.run.id, approve=True)
+
+    assert len(out.of("approval.required")) == 1
+    assert [e["reason"] for e in out.of("tool.denied")] == [REPEATED_CALL_MESSAGE]
+    titles = await session.scalars(select(Rfi.title).where(Rfi.title.like("reused-%")))
+    assert list(titles) == ["reused-shown"]

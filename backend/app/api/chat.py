@@ -20,6 +20,7 @@ from app.agent.service import AgentService
 from app.api.deps import CurrentUser, DbSession, SessionFactory
 from app.api.inputs import RequestBody
 from app.api.limits import limit_chat
+from app.audit import record_refused
 from app.core.errors import Conflict, NotFound
 from app.core.logging import get_logger
 from app.models import Conversation, Feedback, Message, Run
@@ -136,6 +137,8 @@ async def run_events(
     live. Closes after `run.completed` / `run.failed`; stays open while the run awaits approval."""
     run = await session.get(Run, run_id)
     if run is None or (run.user_id != ctx.user_id and ctx.role != "admin"):
+        if run is not None:
+            await record_refused(session, ctx, "events: another user's run", run_id=run_id)
         raise _not_found()
     after = _parse_last_event_id(last_event_id_header, last_event_id)
     # Release the request's DB connection: the stream can stay open for minutes.
@@ -197,6 +200,8 @@ async def give_feedback(
 ) -> FeedbackOut:
     run = await session.get(Run, run_id)
     if run is None or run.user_id != ctx.user_id:
+        if run is not None:
+            await record_refused(session, ctx, "feedback: another user's run", run_id=run_id)
         raise _not_found()
     if run.status not in TERMINAL_STATUSES:
         raise HTTPException(status.HTTP_409_CONFLICT, "Lượt chạy chưa kết thúc.")
@@ -286,6 +291,8 @@ async def get_conversation(
 ) -> ConversationDetail:
     conversation = await session.get(Conversation, conversation_id)
     if conversation is None or conversation.user_id != ctx.user_id:
+        if conversation is not None:
+            await record_refused(session, ctx, f"conversation_id={conversation_id}: read")
         raise _not_found("Không tìm thấy cuộc trò chuyện.")
     rows = await session.execute(
         select(Message, Run.status, Feedback.rating)

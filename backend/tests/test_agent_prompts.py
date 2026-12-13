@@ -6,14 +6,16 @@ from datetime import date
 
 import pytest
 
+from app.agent.graph import tool_summary
 from app.agent.prompts import (
     COMPANY_NAME,
+    NOT_OFFICIAL_TEMPLATE,
     SYSTEM_PROMPT_VERSION,
     UserProfile,
     render_system_prompt,
     repair_note,
 )
-from app.agent.tools import ToolInfo, canonical_from_llm, llm_tool_name
+from app.agent.tools import McpResult, ToolInfo, canonical_from_llm, llm_tool_name
 from app.learning import RetrievedExperience, RetrievedSkill
 from app.policy import TOOLS
 
@@ -111,3 +113,11 @@ def test_repair_note_variants() -> None:
     assert "no valid citation" in missing and "[doc:a#p1]" in missing
     invalid = repair_note(invalid_tags=["[doc:x#p9]"], valid_tags=[])
     assert "[doc:x#p9]" in invalid and "(none)" in invalid
+
+
+@pytest.mark.parametrize("official", [True, False])
+def test_the_compare_step_says_when_the_template_is_not_the_company_one(official: bool) -> None:
+    result = McpResult(ok=True, text="", data={"official_template": official, "findings": []})
+    summary = tool_summary("docs.compare_contract", result)
+    assert summary.startswith(NOT_OFFICIAL_TEMPLATE) is not official
+    assert "0 điểm khác biệt" in summary

@@ -12,6 +12,7 @@ complete in one go, so each runs once per super-step.
 
 import time
 import uuid
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -39,7 +40,9 @@ from app.agent.persistence import StepRecorder
 from app.agent.prompts import (
     EMPTY_ANSWER,
     INVALID_ARGS_MESSAGE,
+    NOT_OFFICIAL_TEMPLATE,
     REJECTED_TOOL_MESSAGE,
+    REPEATED_CALL_MESSAGE,
     STEP_LIMIT_NOTE,
     STEP_LIMIT_TOOL_MESSAGE,
     TOOL_UNAVAILABLE_MESSAGE,
@@ -99,6 +102,8 @@ class AgentState(TypedDict):
     tokens_out: NotRequired[int]
     denials: NotRequired[int]
     repaired: NotRequired[bool]
+    call_ids: NotRequired[list[str]]
+    """`tool_call` ids of earlier turns: a call that reuses one is refused."""
     writes: NotRequired[list[str]]
     """Summaries of the approved writes that succeeded, or may have (`UNCONFIRMED`): reported even when the
     run is then blocked."""
@@ -162,6 +167,13 @@ def approval_summary(tool: str, args: dict[str, Any]) -> str:
     return spec.label_vi if spec else tool
 
 
+def repeated_call_ids(message: AIMessage, earlier: list[str]) -> set[str]:
+    """Ids that name more than one call, in this turn or since the run began. An approval is bound to an id,
+    so such a call could run without having been shown."""
+    counts = Counter(call["id"] or "" for call in message.tool_calls)
+    return {call_id for call_id, times in counts.items() if times > 1 or call_id in earlier}
+
+
 def records(value: Any) -> list[dict[str, Any]]:
     """The dict items of a JSON list (anything else yields an empty list)."""
     if not isinstance(value, list):
@@ -183,10 +195,11 @@ def tool_summary(tool: str, result: McpResult) -> str:
     if tool == "docs.get_page":
         return f"{data.get('title')}, trang {data.get('page_no')}"
     if tool == "docs.compare_contract":
+        # Written by code, so the user sees it whatever the answer says.
+        warning = NOT_OFFICIAL_TEMPLATE if data.get("official_template") is False else ""
         findings = records(data.get("findings"))
         high = sum(1 for item in findings if item.get("severity") == "high")
-        summary = f"{len(findings)} điểm khác biệt so với mẫu ({high} mức cao)"
-        # Written by code, so the user sees it whatever the answer says.
+        summary = f"{warning}{len(findings)} điểm khác biệt so với mẫu ({high} mức cao)"
         if lines := data.get("unchecked_lines"):
             summary += f"; {lines} dòng đầu/chân trang không được so sánh"
         if passages := data.get("uncompared_passages"):
@@ -377,6 +390,7 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             "hits": {},
             "approvals": {},
             "repaired": False,
+            "call_ids": [],
             "writes": [],
         }
 
@@ -489,12 +503,13 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
         ctx = _ctx(state)
         approvals = dict(state.get("approvals", {}))
         remaining = MAX_TOOL_STEPS - state.get("tool_steps", 0)
+        repeated = repeated_call_ids(message, state.get("call_ids", []))
         for index, call in enumerate(message.tool_calls):
             if index >= remaining:
                 break  # beyond the step cap: the tools node refuses these calls
             call_id = call["id"] or ""
             canonical = canonical_from_llm(call["name"])
-            if canonical is None or call_id in approvals:
+            if canonical is None or call_id in repeated or call_id in approvals:
                 continue
             if not requires_approval(canonical) or not check_tool(ctx, canonical).allowed:
                 continue
@@ -513,6 +528,9 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             comment = answer.get("comment")
             approvals[call_id] = {
                 "approval_id": str(approval_id),
+                # What the card showed: the claim of the service token is minted from these.
+                "tool": canonical,
+                "args_sha256": args_sha256(dict(call["args"])),
                 "approve": approve,
                 "comment": str(comment) if comment else None,
             }
@@ -533,6 +551,8 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             for bad in message.invalid_tool_calls
         ]
         inactive: str | None = None
+        earlier = state.get("call_ids", [])
+        repeated = repeated_call_ids(message, earlier)
         for call in message.tool_calls:
             call_id = call["id"] or ""
             args: dict[str, Any] = dict(call["args"])
@@ -570,7 +590,10 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                 continue
 
             decision = check_tool(ctx, canonical)
-            if not decision.allowed:
+            reason = None if decision.allowed else decision.reason
+            if call_id in repeated:
+                reason = REPEATED_CALL_MESSAGE
+            if reason is not None:
                 async with deps.session_factory() as session:
                     await record(
                         session,
@@ -580,24 +603,24 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                         tool=canonical,
                         args=args,
                         run_id=run_id,
-                        detail=decision.reason,
+                        detail=reason,
                     )
                     await session.commit()
                 denials += 1
                 ms = _ms(started)
-                await steps.finish(run_id, step, ok=False, summary=decision.reason, ms=ms)
+                await steps.finish(run_id, step, ok=False, summary=reason, ms=ms)
                 await events.emit(
                     run_id,
                     "tool.denied",
-                    {"step": step, "tool": canonical, "reason": decision.reason, "ms": ms},
+                    {"step": step, "tool": canonical, "reason": reason, "ms": ms},
                 )
-                results.append(ToolMessage(decision.reason, tool_call_id=call_id, status="error"))
+                results.append(ToolMessage(reason, tool_call_id=call_id, status="error"))
                 continue
 
             approval_claim: dict[str, Any] = {}
             if requires_approval(canonical):
                 approval = approvals.get(call_id)
-                if approval is None or not approval.get("approve"):
+                if approval is None or not approval.get("approve") or approval.get("tool") != canonical:
                     comment = approval.get("comment") if approval else None
                     text = REJECTED_TOOL_MESSAGE + (f". Lý do: {comment}" if comment else "")
                     ms = _ms(started)
@@ -618,7 +641,7 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                 approval_claim = {
                     "approved_tool": canonical,
                     "approval_id": uuid.UUID(str(approval["approval_id"])),
-                    "approved_args_sha256": args_sha256(args),
+                    "approved_args_sha256": str(approval["args_sha256"]),
                 }
 
             token = create_service_token(ctx, run_id, **approval_claim)
@@ -666,6 +689,7 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             )
         update_: dict[str, Any] = {
             "messages": results,
+            "call_ids": [*earlier, *(call["id"] or "" for call in message.tool_calls)],
             "tool_steps": used,
             "hits": hits,
             "denials": denials,
