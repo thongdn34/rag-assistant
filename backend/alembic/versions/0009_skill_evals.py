@@ -1,11 +1,9 @@
 """Replay results of skills (the approval gate).
 
 Revision ID: 0009_skill_evals
-Revises: 0007_erp_runs
+Revises: 0008_sso
 Create Date: 2026-12-14
 
-The number 0008 is reserved for the SSO migration (task 31). Whoever adds `0008_sso` gives it
-`down_revision = "0007_erp_runs"` and changes the one here to "0008_sso"; alembic refuses two heads.
 """
 
 from collections.abc import Sequence
@@ -16,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision: str = "0009_skill_evals"
-down_revision: str | Sequence[str] | None = "0007_erp_runs"
+down_revision: str | Sequence[str] | None = "0008_sso"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
