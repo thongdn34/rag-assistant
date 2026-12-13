@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Run once a night (cron): check the day's runs, back up, then put the demo back to its seed data.
-# The trace report (backend/scripts/trace_eval.py) comes first: the reset deletes the runs and audit rows it
-# reads. A failed check or a failed report is posted like any other problem and stops neither of the rest.
+# Run once a night (cron): check the day's runs, back up, delete what retention no longer keeps, then put the demo
+# back to its seed data.
+# The trace report (backend/scripts/trace_eval.py) comes first: retention and the reset delete the runs and audit
+# rows it reads. A failed check or a failed report is posted like any other problem and stops neither of the rest.
+# Retention (backend/scripts/retention.py; every period is off unless set) runs only after a backup, also with
+# NIGHTLY_RESET=false.
 # NIGHTLY_RESET=false (deploy/backup.env or the environment) keeps the data; on a public demo that is reported
 # as a failure every night.
 # When the backup fails, a public demo (PUBLIC_DEMO=true) is still reset, because its visitors are told the data
@@ -33,6 +36,13 @@ backup_ok=true
 if ! deploy/backup.sh; then
   backup_ok=false
   problems="$problems the backup failed."
+fi
+
+# Nothing is deleted by age while the night's copy is missing: it can be done tomorrow, not undone.
+if [ "$backup_ok" != true ]; then
+  problems="$problems Retention was not run."
+elif ! in_api python -m scripts.retention --yes; then
+  problems="$problems The retention job failed."
 fi
 
 if [ "${NIGHTLY_RESET:-true}" = true ]; then

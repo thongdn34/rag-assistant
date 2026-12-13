@@ -187,7 +187,9 @@
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
 - `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
-- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in; and restore check), nightly trace report + backup + demo reset + failure alert
+- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in; and restore check), nightly trace report + backup + retention + demo reset + failure alert
+- `backend/app/operations/retention.py`, `backend/scripts/retention.py` — retention periods per table (`TABLE_RETENTION` names every table), dry run unless `--yes`; run by `nightly.sh` after the backup
+- `backend/tests/db/test_retention_db.py` — what each period deletes and keeps, the row locks, the dry run
 - `backend/scripts/send_alert.py` — `python -m scripts.send_alert "…"`: post an operations alert to `ALERT_WEBHOOK_URL` (used by `nightly.sh`)
 - `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), the secrets overlay (no value in any environment, mounts per service), `nightly.sh`/`restore.sh`/`secrets.sh` against stand-ins, the alert script
 - `backend/tests/test_secret_files.py`, `backend/tests/db/test_rotation_db.py`, `browser/tests/test_secrets.py` — `<NAME>_FILE` and the previous JWT key
