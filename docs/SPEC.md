@@ -23,7 +23,7 @@ company's name, logo, data or branding anywhere in the repo.
 ## 2. Non-goals (MVP)
 
 Microsoft Teams adapter (added later, §7), WhatsApp adapter, Playwright browser agent on a fake ERP (added later, §7), contract compare (added later, §7), meeting audio →
-minutes (added later, §7), Langfuse, real SSO (Entra ID), multi-tenant, production hardening, VPS deployment (files are written, not deployed). These are
+minutes (added later, §7), Langfuse, real SSO (Entra ID; added later, §7), multi-tenant, production hardening, VPS deployment (files are written, not deployed). These are
 listed in `docs/PLAN.md` → "Later".
 
 ## 3. Stack
@@ -111,7 +111,7 @@ conflict | internal`. Tools declare no output schema.
 
 ## 5. Data model (Postgres)
 
-- `departments(id, code, name, monthly_token_budget)`; `users(id, username, full_name, role[engineer|hr|admin], department_id, employee_id → employees (for `hr.my_leave_balance`), project_codes text[], acl_groups text[], created_at)`
+- `departments(id, code, name, monthly_token_budget)`; `users(id, username, full_name, role[engineer|hr|admin], department_id, employee_id → employees (for `hr.my_leave_balance`), project_codes text[], acl_groups text[], created_at, external_issuer, external_id (both set for SSO users only, unique together), disabled_at, last_login_at, directory_synced_at)` · `auth_sessions(token_hash pk (sha256 of the cookie value), user_id → users (deleted with it), created_at, expires_at)`: SSO web sessions (§7).
 - `employees(id, code, full_name, title, department_id, email, phone)` · `leave_balances(employee_id, year, total, used)` · `leave_requests(id, employee_id, from_date, to_date, reason, status[pending|approved|rejected|cancelled], created_by_run, created_at)` · `salaries(employee_id, base_salary_vnd, allowance_vnd, updated_at)` (HR only)
 - `projects(code, name, location, status[planning|in_progress|on_hold|completed], start_date, planned_end)` · `progress_items(id, project_code, wbs, name, planned_pct, actual_pct, updated_at)` (unique `project_code, wbs`) · `rfis(id, project_code, number int, title, description, status[open|answered|closed], raised_by → employees, due_date, created_by_run, created_at)` (unique `project_code, number`) · `acceptance_records(id, project_code, document_id, data jsonb, created_by, created_at)`
 - `meetings(id, project_code → projects, title, meeting_date, filename, mime, sha256 (unique per `project_code`), duration_s, status[processing|ready|failed], error, transcriber[mock|whisper], transcript jsonb ([{start, end, text}]), minutes jsonb, created_by, created_at)`: the recording itself is not kept after transcription.
@@ -139,15 +139,54 @@ Conventions: UUID PKs (`gen_random_uuid()`) except `projects.code` and composite
 | `hr` | `lan.tran` (Chuyên viên nhân sự) | `all-staff`, `hr-confidential` | `docs.search`, `docs.get_page`, `hr.*` incl. `hr.get_salary` |
 | `admin` | `minh.le` (Quản trị hệ thống) | all | all tools + admin API |
 
-† requires human approval. Document `acl_group` values: `all-staff`, `project-MHC-A`, `project-MHC-B`, `hr-confidential`.
+† requires human approval. The demo users apply to demo sign-on (§7).
+
+**SSO directory mapping** (`DIRECTORY_MAP_FILE`, YAML, `deploy/directory-map.example.yml`): each key is an Entra group
+object id (GUID) and maps to a role group `{role, department}` or a project group `{project: <code>}`. The map never
+lists ACL groups: they come from `app.policy.acl_groups_for` (engineer: `all-staff` and `project-<code>` of their
+project groups; hr: `all-staff`, `hr-confidential`; admin: every group). A user needs exactly one role group: none or
+two is refused. Engineers get the projects of their project groups, admins every project, hr none. Other group ids are
+ignored; a token with a groups overage is refused. A bad map file (unknown role or project, a key that is not a GUID)
+stops the api from starting.
+
+Document `acl_group` values: `all-staff`, `project-MHC-A`, `project-MHC-B`, `hr-confidential`.
 Audit redaction: salary values and phone numbers never stored in `args_redacted`/`result_summary`.
 
-## 7. API contract (FastAPI, JSON, `Authorization: Bearer <jwt>`)
+## 7. API contract (FastAPI, JSON; `Authorization: Bearer <jwt>` with demo sign-on, a session cookie with SSO)
+
+**Sign-on modes** (`AUTH_MODE=demo|oidc`; unset means `demo` when `APP_ENV=dev`, else `oidc`). One codebase, two kinds
+of deployment. The api refuses to start with `APP_ENV=prod` and `demo` unless `PUBLIC_DEMO=true`, with `oidc` and
+`PUBLIC_DEMO=true`, and, in `demo` mode, on a database that holds SSO users (`users.external_id`).
+
+- `demo`: the two `/auth/demo-*` endpoints below and bearer user tokens.
+- `oidc` (Entra ID, one tenant; authorization code + PKCE, run by the api): the `/auth/demo-*` endpoints do not exist
+  (404) and are not in the production image; bearer user tokens are ignored; the api takes only the session cookie.
+  - `GET /auth/oidc/login` (no sign-in, login rate limit) → 302 to the identity provider (`response_type=code`,
+    `response_mode=query`, `scope=openid profile`, `state`, `nonce`, `code_challenge` S256) and a signed flow cookie
+    (`__Host-mhc_login`, 10 minutes). Provider unreachable → 302 `<WEB_BASE_URL>/login?error=unavailable`.
+  - `GET /auth/oidc/callback?code&state` (login rate limit) → 302 `<WEB_BASE_URL>/chat` with the session cookie. Every
+    failure is 302 `<WEB_BASE_URL>/login?error=failed|no_role|disabled|unavailable`; no other parameter is read and no
+    provider text is echoed. Always clears the flow cookie; `Cache-Control: no-store`, `Referrer-Policy: no-referrer`.
+  - `POST /auth/logout` (Origin checked) → `{logout_url}` (the provider's end-session page); deletes the session and its
+    cookie. 200 also without a session.
+  - Session cookie `__Host-mhc_session` (`mhc_session` over plain http on loopback, development only): `Secure`,
+    `HttpOnly`, `SameSite=Lax`, `Path=/`; an opaque value stored as its sha256; lifetime `SSO_SESSION_MINUTES`
+    (default 60, at most 720), not extended by use.
+  - **CSRF:** every cookie-authenticated `POST`, `PUT`, `PATCH` or `DELETE` needs `Origin` equal to the origin of
+    `WEB_BASE_URL`; another or a missing `Origin` is 403.
+  - **Identity** is read from the database on every request. A user is active when `external_id` is set, the account is
+    not disabled and `directory_synced_at` is set. The agent reads it again before every tool call (a run whose user is
+    no longer active ends `denied`) and the MCP servers refuse the service token of an inactive user. An SSE stream
+    already open is not re-checked.
+  - Role, department, projects and ACL groups come from the ID token's `groups` at every sign-in (§6). A change in the
+    directory applies at the next sign-in; `python -m scripts.manage_users disable|enable|revoke <username>` or
+    `revoke --all` applies at the next request.
+  - Interactive API docs are off when `APP_ENV=prod`.
 
 - Rate limits: login (per client IP), chat runs and feedback (per user) and uploads (per user) answer 429 with `Retry-After` above `RATE_LIMIT_*` requests a minute.
 - NUL characters and lone surrogates are removed from the free text of JSON bodies and admin filters (Postgres stores no NUL, UTF-8 encodes no surrogate), and lists or objects nested more than 32 deep in a JSON body are read as null; a message left empty by that is a 422.
-- `GET /auth/demo-config` (no token) → `{public_demo, admin_login: "open"|"password"|"disabled"}`.
-- `POST /auth/demo-login {username, password?}` → `{token, user}` (404 unknown username; in a public demo the admin account answers 401 without the right `password` and 403 when `ADMIN_PASSWORD` is unset) · `GET /me` → `user`. `user = {id, username, full_name, role, department_code, project_codes[], acl_groups[]}`
+- `GET /auth/demo-config` (no token; demo sign-on only) → `{public_demo, admin_login: "open"|"password"|"disabled"}`.
+- `POST /auth/demo-login {username, password?}` (demo sign-on only) → `{token, user}` (404 unknown username; in a public demo the admin account answers 401 without the right `password` and 403 when `ADMIN_PASSWORD` is unset) · `GET /me` → `user`. `user = {id, username, full_name, role, department_code, project_codes[], acl_groups[]}`
 - `POST /chat/runs {conversation_id?, message (1–4000 chars)}` → 201 `{run_id, conversation_id}`: creates the conversation (title = first message, 60 chars) when `conversation_id` is absent, the user message and the run (`running`), then runs the agent in the background. 404 unknown/foreign conversation, 409 when the conversation already has a `running`/`awaiting_approval` run, 422 empty message.
 - `GET /chat/runs/{id}/events` (SSE, owner or `admin`, else 404). Auth is the `Authorization` header like every other endpoint: the web client reads the stream with `fetch` (not `EventSource`, which cannot send headers). Replays events with `seq > Last-Event-ID` (header, or `?last_event_id=`), then streams live. SSE `id` = `seq`, `event` = type, `data` = JSON; a `: ping` comment every 15 s. The server closes the stream after `run.completed` / `run.failed`; it stays open while the run awaits approval. On disconnect, reconnect with the last seen `id`.
 - `POST /chat/runs/{id}/approval {approval_id, approve, comment? (≤ 1000)}` (`approval_id` from `approval.required`; 409 when it is not the pending one) → `{run_id, status: "running"}` (owner only, else 404; 409 unless the run is `awaiting_approval`). Audited as `approval` (`detail = approval_id=…; approve=true|false[; comment=…]`); the run resumes in the background and the decision appears as `approval.resolved`.
@@ -168,9 +207,9 @@ Audit redaction: salary values and phone numbers never stored in `args_redacted`
 **Public demo** (`PUBLIC_DEMO=true`). Engineer and HR accounts stay one click; admin needs `ADMIN_PASSWORD` (≥ 12 characters, else the api refuses to start). Uploads are limited to `DEMO_MAX_UPLOAD_MB` (413), `DEMO_MAX_PAGES` pages (422) and `DEMO_MAX_UPLOADS` documents uploaded by non-admins at once (429; concurrent uploads are counted one at a time, and only an upload that would store a new document counts, so re-uploading a stored file still returns it). Because such a re-upload is not counted, a document that failed because of the file itself is returned as it is instead of being parsed again (other failures, such as a restart, a full disk or a Tesseract error, are retried). The parsing queue is not bounded otherwise: an upload can wait behind the other stored uploads, at most 3 minutes each. The nightly reset keeps only the manifest documents as the seed stores them (same bytes, ACL group and project, uploaded by an admin), and also deletes upload and page folders that belong to no document, temporary upload copies, meeting recordings and ERP screenshots. The interactive API docs are off. Visitors share the demo accounts, so the portal says that what they enter is visible to others, that the demo data is deleted nightly and that encrypted backups may be kept longer. The nightly reset is `deploy/nightly.sh` (cron, required for a public demo): it backs up, then resets with `api`, `mcp` and `erp` stopped (the ERP stand-in keeps its entries in memory, so this clears them); in a public demo it resets even when the backup failed. A failure is posted to `ALERT_WEBHOOK_URL`, and so is, every night, a public demo with `NIGHTLY_RESET=false`.
 
 **Microsoft Teams adapter** (`app/teams/`, off by default: `TEAMS_ENABLED=false`): a bot (1:1 chat) and a search message extension in front of the same `AgentService`, tools, policy, approvals and audit as the web. It runs in the api process; setup steps and the app manifest are in `deploy/teams/`.
-- `POST /teams/messages` is the bot's messaging endpoint (behind Caddy: `https://$DOMAIN/api/teams/messages`). The route exists only when the adapter is enabled, and the api refuses to start with it enabled but without `TEAMS_APP_ID`, `TEAMS_TENANT_ID` (both GUIDs), `TEAMS_APP_PASSWORD` and a non-empty `TEAMS_USER_MAP`.
+- `POST /teams/messages` is the bot's messaging endpoint (behind Caddy: `https://$DOMAIN/api/teams/messages`). The route exists only when the adapter is enabled, and the api refuses to start with it enabled but without `TEAMS_APP_ID`, `TEAMS_TENANT_ID` (both GUIDs), `TEAMS_APP_PASSWORD` and, with demo sign-on, a non-empty `TEAMS_USER_MAP`.
 - **Inbound checks, in this order, before anything else happens.** (1) `Authorization: Bearer` Bot Framework token: RS256 signature with a key from Microsoft's published Bot Framework key set, `iss` = `https://api.botframework.com`, `aud` = `TEAMS_APP_ID`, `exp` present and not passed (5 min clock skew). No body is read before this passes. (2) The body (≤ 256 KB) has `channelId` = `msteams`, the signing key is endorsed for `msteams`, and the token's `serviceurl` claim equals the activity's `serviceUrl`. (3) That URL is `https` on a host in `TEAMS_SERVICE_URL_HOSTS`, because the bot's own token is sent there. A failure of (1)–(3) is 401 and is logged, with no reply. (4) The activity's tenant is `TEAMS_TENANT_ID` (403). Entra-issued inbound tokens (Bot Framework Emulator, Agent ID bots) carry no signed `serviceurl` and are refused.
-- **Identity.** `TEAMS_USER_MAP` (`<Entra object id>=<app username>`, comma separated) is the only way in: names, e-mail addresses and anything typed are never used to pick an account. An unmapped sender gets a Vietnamese refusal, nothing runs, and an `access_denied` row records the object id. Role, projects and ACL groups come from the app user in the database, as on the web.
+- **Identity.** With demo sign-on, `TEAMS_USER_MAP` (`<Entra object id>=<app username>`, comma separated) is the only way in. With SSO, the sender is the SSO user whose `external_id` is the activity's Entra object id (same tenant; `TEAMS_USER_MAP` must be empty and `TEAMS_TENANT_ID` equal to `OIDC_TENANT_ID`, else the api refuses to start, and the map is not required); the account must be active and have signed in on the web within `TEAMS_DIRECTORY_MAX_AGE_HOURS` (24), else a Vietnamese message asks to sign in on the web. In both, names, e-mail addresses and anything typed are never used to pick an account. A sender with no account gets a Vietnamese refusal, nothing runs, and an `access_denied` row records the object id. Role, projects and ACL groups come from the app user in the database, as on the web.
 - **Personal chats only.** In a group chat or channel every member would see the answer, so the bot only says to message it privately (policy `check_teams_conversation`).
 - **Chat.** A text message (≤ 4000 characters) starts a run; the endpoint answers 200 at once and the bot sends the result when it is ready: the answer as plain text (no Markdown rendering, so no auto-loaded images) with its numbered sources, the failure message, or an approval card. Each Teams user has one app conversation per Teams chat (visible in the web portal). While a run is active a new message is refused (also when two arrive together: one run per conversation), and a pending approval's card is sent again. The chat rate limit and the token budgets apply. A redelivered activity id is ignored. A send answered with 429, 502, 503 or 504 is tried up to 3 times (`Retry-After`, at most 10 s); the typing indicator is sent once and a failure of it is ignored.
 - **Approvals.** The Adaptive Card shows the summary and every argument, as literal text, with an optional comment and two `Action.Execute` buttons carrying `run_id` and `approval_id`. A click (`adaptiveCard/action`) goes through the same `resume_run` as `POST /chat/runs/{id}/approval`: the sender must own the run, the `approval_id` must be the pending one, the decision is audited as `approval` (`detail` ends in `channel=teams`), and the card is replaced by one without buttons. Arguments too long to show in full give a card without buttons that points to the web portal. A run answered on the web instead continues there.
@@ -246,7 +285,7 @@ Implementation notes: the LLM sees tools as `server__tool` (`docs__search`; name
 
 Visual direction: calm enterprise tool. Neutral slate surfaces, one accent **safety amber** (`--accent: #D97706`; dark `#F59E0B`), ink `#0F172A`, borders `#E2E8F0`; Inter (with Vietnamese subset) 14 px base; 8 px spacing grid; radius 8 px; light and dark themes; visible focus rings. No decorative illustrations.
 
-1. **Đăng nhập** (`/login`): three demo-user cards (name, title, role badge, department) → one click logs in.
+1. **Đăng nhập** (`/login`): demo sign-on shows three demo-user cards (name, title, role badge, department), one click logs in. SSO shows one button, **Đăng nhập bằng tài khoản công ty**, and the reason when a sign-in was refused; it never redirects to the identity provider by itself. The web build picks the screen (`NEXT_PUBLIC_AUTH_MODE`).
 2. **Trợ lý** (`/chat`, `/chat/[conversationId]`): three columns on desktop (≥1280 px): conversation list (240 px) · chat (fluid, max 760 px text) · **Agent trace** panel (360 px, collapsible; drawer below 1280 px). Messages render sanitized Markdown; citations are chips `📄 Title · tr. 3` that open a side sheet with the page text and page image. Trace panel is a vertical timeline of SSE events: context loaded (skill chips, "dùng kỹ năng: …"), each tool call (tool name, args collapsed, ok/denied badge, duration), approval card (summary, args, **Duyệt** / **Từ chối**), footer with steps · tokens · cost · latency. Each assistant message has 👍/👎 (👎 opens a comment box). A small toast appears on `learning.proposed`.
 3. **Tài liệu** (`/documents`): upload dialog (file, title, project, doc type, ACL group) and table (title, project, type, ACL, pages, OCR badge, status).
 4. **Trích xuất biên bản** (`/extract`): drop zone → split view: page image (left) | editable form (right) with fields colored by confidence (< 0.7 amber outline + "kiểm tra lại") and warnings → **Lưu vào hồ sơ dự án**.
