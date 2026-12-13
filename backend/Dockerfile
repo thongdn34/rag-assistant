@@ -1,7 +1,7 @@
 # One image for both backend processes:
 #   api: uvicorn app.main:app --host 0.0.0.0 --port 8000
 #   mcp: uvicorn app.mcp_main:app --host 0.0.0.0 --port 8100
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.14 /uv /uvx /usr/local/bin/
 
