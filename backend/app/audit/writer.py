@@ -7,9 +7,12 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.ratelimit import limiter
 from app.core.text import storable
 from app.models import AuditLog
 from app.policy import UserContext, redact, redact_text
+
+REFUSALS_PER_MINUTE = 10
 
 AuditSource = Literal["api", "mcp"]
 AuditEvent = Literal[
@@ -27,6 +30,16 @@ def result_hash(result: Any) -> str | None:
     if result is None:
         return None
     return hashlib.sha256(canonical_json(result).encode("utf-8")).hexdigest()
+
+
+async def record_refused(
+    session: AsyncSession, ctx: UserContext, detail: str, *, run_id: uuid.UUID | None = None
+) -> None:
+    """An attempt on something that is another user's (or a card that is not the pending one): audited as
+    `access_denied` and committed, at most `REFUSALS_PER_MINUTE` rows a minute per user."""
+    if limiter.hit(f"refused:{ctx.user_id}", REFUSALS_PER_MINUTE) is None:
+        await record(session, source="api", ctx=ctx, event="access_denied", run_id=run_id, detail=detail)
+        await session.commit()
 
 
 async def record(
