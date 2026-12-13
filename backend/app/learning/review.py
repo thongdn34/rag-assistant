@@ -1,9 +1,9 @@
 """Admin review of learned skills and experiences: edit drafts, approve, reject (SPEC §7).
 
 Every action writes an `admin_action` audit row (`detail` names the action and the item) in the same
-transaction. Approving a skill embeds it when needed and records `approved_by`; approving a version
-retires its parent. Only drafts are editable; approve needs a draft; reject takes a draft or an approved
-item (withdrawing it from retrieval).
+transaction. Approval first runs the static checks of `lint.py` (409 with the reasons). Approving a skill
+embeds it when needed and records `approved_by`; approving a version retires its parent. Only drafts are
+editable; approve needs a draft; reject takes a draft or an approved item (withdrawing it from retrieval).
 """
 
 import difflib
@@ -17,8 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit import record
 from app.core.errors import Conflict, InvalidInput, NotFound
 from app.embeddings import Embeddings
+from app.learning.lint import lint_text, lint_tools
 from app.learning.retrieval import embed_passage, experience_text, skill_text
-from app.models import Department, Experience, Skill
+from app.models import Department, Employee, Experience, Skill
 from app.policy import TOOLS, UserContext
 
 SKILL_EDITABLE = ("name", "description", "when_to_use", "steps_md", "tools", "department_scope")
@@ -50,6 +51,15 @@ async def _experience(session: AsyncSession, experience_id: uuid.UUID) -> Experi
     if experience is None:
         raise NotFound("Không tìm thấy kinh nghiệm.")
     return experience
+
+
+async def _directory_names(session: AsyncSession) -> list[str]:
+    return list(await session.scalars(select(Employee.full_name)))
+
+
+def _refuse(problems: list[str]) -> None:
+    if problems:
+        raise Conflict("Không thể duyệt: " + "; ".join(problems) + ".")
 
 
 async def _audit(session: AsyncSession, ctx: UserContext, detail: str) -> None:
@@ -107,6 +117,14 @@ async def approve_skill(
     skill = await _skill(session, skill_id)
     if skill.status != "draft":
         raise Conflict("Chỉ duyệt được kỹ năng ở trạng thái nháp.")
+    fields = {
+        "Tên": skill.name,
+        "Mô tả": skill.description,
+        "Khi nào dùng": skill.when_to_use,
+        "Các bước": skill.steps_md,
+    }
+    names = await _directory_names(session)
+    _refuse(lint_text(fields, names) + lint_tools(skill.steps_md, skill.tools or []))
     if skill.embedding is None:
         skill.embedding = await embed_passage(
             skill_text(skill.name, skill.description, skill.when_to_use), embeddings
@@ -175,6 +193,8 @@ async def approve_experience(
     experience = await _experience(session, experience_id)
     if experience.status != "draft":
         raise Conflict("Chỉ duyệt được kinh nghiệm ở trạng thái nháp.")
+    fields = {"Tình huống": experience.trigger, "Bài học": experience.lesson}
+    _refuse(lint_text(fields, await _directory_names(session)))
     if experience.embedding is None:
         experience.embedding = await embed_passage(
             experience_text(experience.trigger, experience.lesson), embeddings
