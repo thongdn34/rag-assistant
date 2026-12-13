@@ -23,6 +23,7 @@ from app.core.ratelimit import limiter
 from app.core.security import create_service_token
 from app.core.settings import get_settings
 from app.llm.structured import LLMError, StructuredRequest, StructuredResult
+from app.meetings.schema import DecisionDraft, MinutesDraft
 from app.meetings.service import (
     BUDGET_SPENT,
     INTERRUPTED,
@@ -430,6 +431,42 @@ class _Hanging:
         self.sent.set()
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
+
+
+async def test_what_the_transcriber_and_the_model_return_is_cleaned(
+    sessionmaker: async_sessionmaker[AsyncSession], users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    class Noisy:
+        async def transcribe(self, path: Path, *, max_seconds: int) -> Transcript:
+            return Transcript([Segment(0.0, 5.0, "Quyết định: đổ bê tông\x00 ngày mai.")], 5.0, "whisper")
+
+    class NoisyModel:
+        async def generate(self, request: StructuredRequest) -> StructuredResult:  # type: ignore[type-arg]
+            value = MinutesDraft(
+                summary="Tóm\x00 tắt",
+                decisions=[DecisionDraft(text="Đổ\x00 bê tông", line=1)],
+                action_items=[],
+            )
+            return StructuredResult(value=value, tokens_in=1, tokens_out=1, model="fake")
+
+    ctx = users["an.nguyen"]
+    meeting, _ = await register_meeting(
+        session,
+        project_code="MHC-A",
+        title="Họp",
+        meeting_date=date(2026, 12, 10),
+        filename="hop.wav",
+        mime="audio/wav",
+        sha256="d" * 64,
+        created_by=ctx.user_id,
+    )
+    await process_meeting(
+        sessionmaker, meeting.id, audio_path(meeting.id), ctx, transcriber=Noisy(), llm=NoisyModel()
+    )
+    await session.refresh(meeting)
+    assert meeting.status == "ready", meeting.error
+    assert meeting.minutes is not None and meeting.minutes["summary"] == "Tóm tắt"
+    assert meeting.transcript[0]["text"] == "Quyết định: đổ bê tông ngày mai."
 
 
 @pytest.mark.parametrize("ending", ["unusable", "cancelled"])

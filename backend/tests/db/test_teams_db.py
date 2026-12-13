@@ -2,6 +2,7 @@
 connector instead of Microsoft."""
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from app.agent.service import AgentService
 from app.api.teams import get_teams_adapter
 from app.core.settings import get_settings
 from app.main import create_app
-from app.models import AuditLog, Conversation, Rfi, Run
+from app.models import AuditLog, Conversation, Message, Rfi, Run
 from app.policy import UserContext
 from app.teams import cards
 from app.teams.connector import ConnectorError
@@ -60,10 +61,13 @@ class Teams:
 
     async def post(self, body: dict[str, Any], headers: dict[str, str] | None = None) -> Response:
         response = await self.client.post("/teams/messages", json=body, headers=headers or bearer())
+        await self.settle()
+        return response
+
+    async def settle(self) -> None:
         await self.service.wait_background()
         # The answer is sent at `message.final`; the run row is written just after.
         await asyncio.gather(*list(self.service._runs.values()))
-        return response
 
 
 def _enable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,6 +146,28 @@ async def test_unverified_requests_do_nothing(
     await teams.service.wait_background()
     assert teams.connector.sent == []
     assert await _runs_of(session, users["an.nguyen"]) == before
+
+
+async def test_text_the_database_cannot_hold_is_cleaned(
+    teams: Teams, users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    conversation = _conversation()
+    body = activity(ENGINEER, conversation, text="Còn RFI nào\x00 đang mở ở dự án MHC-A? \ud800")
+    # Escaped as JSON, which is how a lone surrogate reaches a server.
+    content = json.dumps(body).encode()
+    response = await teams.client.post("/teams/messages", content=content, headers=bearer())
+    assert response.status_code == 200
+    await teams.settle()
+    run = await _latest_run(session, users["an.nguyen"])
+    assert run.status == "completed", teams.connector.texts(conversation)
+    stored = await session.scalar(select(Message.content).where(Message.run_id == run.id).limit(1))
+    assert stored == "Còn RFI nào đang mở ở dự án MHC-A?"
+
+
+async def test_a_deeply_nested_body_is_refused(teams: Teams) -> None:
+    body = b'{"a":' * 30_000 + b"1" + b"}" * 30_000
+    response = await teams.client.post("/teams/messages", content=body, headers=bearer())
+    assert response.status_code in (400, 401)
 
 
 async def test_the_body_is_bounded(teams: Teams) -> None:
