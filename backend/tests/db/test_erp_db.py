@@ -21,6 +21,7 @@ from starlette.applications import Starlette
 from app.agent.prompts import TOOL_UNAVAILABLE_MESSAGE
 from app.agent.service import RUN_STOPPED_AFTER_SUBMIT
 from app.agent.tools import McpResult, McpUnavailable
+from app.audit import DAILY_BUDGET_BLOCKED
 from app.core.security import args_sha256, create_service_token
 from app.core.settings import get_settings
 from app.erp.client import Action, BrowserError, BrowserResult
@@ -435,6 +436,28 @@ async def test_a_run_that_stops_after_a_submit_says_to_check_the_erp(
     await service.recover_orphans()
     events = await service.events.events_after(done.run.id, 0)
     assert events[-1].data == {"error": RUN_STOPPED_AFTER_SUBMIT}
+
+
+async def test_a_budget_block_after_an_unconfirmed_submit_still_says_to_check_the_erp(
+    make_service: ServiceFactory,
+    browser: FakeBrowser,
+    engineer: UserContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = make_service()
+    out = await _run(service, engineer, MESSAGE)
+
+    async def spent(session: AsyncSession) -> bool:
+        return True
+
+    monkeypatch.setattr("app.agent.graph.daily_budget_spent", spent)
+    browser.next_submit = BrowserError("ReadTimeout", maybe_sent=True)
+    done = await _resume(service, engineer, out.run.id, approve=True)
+
+    assert done.run.status == "denied"
+    assert done.of("run.failed") == [{"error": DAILY_BUDGET_BLOCKED}]
+    assert UNCONFIRMED in done.final["text"] and DAILY_BUDGET_BLOCKED in done.final["text"]
+    assert "đã thực hiện" not in done.final["text"]
 
 
 async def test_admin_reads_the_runs_and_the_screenshot(
