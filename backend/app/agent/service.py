@@ -119,7 +119,13 @@ class AgentService:
         return run_id, conv_id
 
     async def resume_run(
-        self, ctx: UserContext, run_id: uuid.UUID, *, approve: bool, comment: str | None = None
+        self,
+        ctx: UserContext,
+        run_id: uuid.UUID,
+        *,
+        approval_id: str,
+        approve: bool,
+        comment: str | None = None,
     ) -> None:
         """Record the user's decision on the pending approval and continue the run."""
         comment = (comment or "").strip() or None
@@ -141,6 +147,12 @@ class AgentService:
         pending: dict[str, Any] = dict(snapshot.interrupts[0].value) if snapshot.interrupts else {}
         if not pending:
             await self._finish_failed(run_id, RUN_FAILED, "failed", 0, {})
+            raise Conflict(NOT_AWAITING)
+        if pending["approval_id"] != approval_id:
+            # A stale card: release the claim and leave the current request waiting.
+            async with self.session_factory() as session:
+                await session.execute(update(Run).where(Run.id == run_id).values(status="awaiting_approval"))
+                await session.commit()
             raise Conflict(NOT_AWAITING)
 
         async with self.session_factory() as session:

@@ -19,7 +19,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ text, citatio
   const source = useMemo(() => linkCitationMarkers(text, new Set(byNumber.keys())), [text, byNumber]);
   const components = useMemo<Components>(
     () => ({
-      a({ href, title, children }) {
+      a({ href, children }) {
         const n = citationFromHref(href);
         const citation = n !== null ? byNumber.get(n) : undefined;
         if (citation) {
@@ -39,10 +39,13 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ text, citatio
             </sup>
           );
         }
+        // Not clickable: an injected document could put data in a URL.
+        const label = String(children);
         return (
-          <a href={href} title={title} target="_blank" rel="noopener noreferrer">
+          <span className="break-all">
             {children}
-          </a>
+            {href && href !== label ? ` (${href})` : null}
+          </span>
         );
       },
     }),

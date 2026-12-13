@@ -14,7 +14,7 @@ import { useChatActions } from "./chat-context";
 type Props = {
   runId: string;
   approval: ApprovalItem;
-  /** Compact layout for the trace timeline: title, summary and actions only (no args list). */
+  /** Compact layout for the trace timeline. The arguments are always shown before approving. */
   compact?: boolean;
 };
 
@@ -34,7 +34,7 @@ export function ApprovalCard({ runId, approval, compact = false }: Props) {
           : "rejected"
         : "pending";
   const busy = local?.pending ?? false;
-  const args = compact ? [] : humanizeArgs(approval.args);
+  const args = humanizeArgs(approval.args);
 
   return (
     <section

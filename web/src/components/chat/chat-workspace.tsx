@@ -101,7 +101,7 @@ export function ChatWorkspace() {
     async (runId: string, approvalId: string, approve: boolean, comment?: string) => {
       setDecisions((d) => ({ ...d, [approvalId]: { approve, pending: true } }));
       try {
-        await decideApproval(runId, approve, comment);
+        await decideApproval(runId, approvalId, approve, comment);
         setDecisions((d) => ({ ...d, [approvalId]: { approve, pending: false } }));
       } catch (error) {
         setDecisions((d) => {
