@@ -122,7 +122,12 @@ def test_generator_is_deterministic(tmp_path: Path) -> None:
     if font_dir is None:
         pytest.skip("DejaVu fonts not found (set DEJAVU_FONT_DIR to run the generator test)")
     generate(tmp_path, font_dir)
-    committed = sorted(p.relative_to(SEED_DIR) for p in SEED_DIR.rglob("*") if p.is_file())
+    committed = sorted(
+        p.relative_to(SEED_DIR)
+        for p in SEED_DIR.rglob("*")
+        # The meeting recording and its script come from scripts/make_meeting_audio.py.
+        if p.is_file() and p.relative_to(SEED_DIR).parts[0] != "meetings"
+    )
     generated = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file())
     assert generated == committed
     for rel in generated:
