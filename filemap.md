@@ -61,6 +61,7 @@
 - `backend/app/agent/checkpoint.py` — `open_checkpointer`: `AsyncPostgresSaver` on a psycopg pool in schema `langgraph`
 - `backend/app/learning/__init__.py` — learning hooks used by the agent/chat API (`retrieve_context`, `after_run`, `on_feedback`; called via the module so tests can monkeypatch them)
 - `backend/app/learning/types.py` — `RetrievedSkill`/`RetrievedExperience`/`RetrievedContext`, `DraftedSkill`
+- `backend/app/learning/lint.py` — `lint_text` / `lint_tools`: what approval refuses (tags, links, override phrases, ids, personal data, unlisted tools)
 - `backend/app/learning/retrieval.py` — `retrieve_context` (query embedding → top-3 approved skills (department-scoped) + experiences ≥ `SKILL_MIN_SIMILARITY`, `usage_count + 1`), `skill_text`/`experience_text`, `embed_passage`, `cosine_distance`
 - `backend/app/learning/reflection.py` — `after_run`: `RunRecord` (eligibility, skill success), success counter + `task_type`, light-model `ReflectionResult` from a fenced run transcript, version matching (≥ 0.90) → draft skill; mock responder (RFI runs → "Lập RFI cho sai lệch thi công")
 - `backend/app/learning/feedback.py` — `on_feedback`: 👎 success correction, 👎 + comment → light-model `ExperienceDraft` → draft experience; mock responder
@@ -103,6 +104,7 @@
 - `erp/` — the fictional ERP (`main.py`, standard library only: login, timesheet and material requisition forms with planted page injection and off-site subresources; in-memory entries), Dockerfile
 - `backend/tests/test_run_evals.py` — eval checks: `approval_args`, refusals, sent Teams text, extraction fields
 - `backend/tests/test_eval_cases.py` — lint of the committed cases (tags, expectations, no personal data beyond the seed); `tests/db/test_eval_teams_db.py` runs every Teams case on the mock; `tests/db/test_trace_eval_db.py` plants one break per invariant and checks the report holds no text
+- `backend/tests/test_skill_lint.py` — each lint rule
 - `backend/tests/test_fingerprint.py`, `test_check_baseline.py` — what changes the fingerprint; each way the gate fails
 - `backend/app/transcription/` — speech to text behind `TRANSCRIBER_PROVIDER`: `base.py` (`Transcriber`, `Transcript`, error messages), `mock.py` (seed sample → its script, else a placeholder line), `whisper.py` (HTTP client of the `transcriber` service), `audio.py` (magic-byte sniffing, WAV duration)
 - `backend/app/meetings/` — meeting minutes: `service.py` (access, register, background processing: transcribe → delete audio → budget → one structured call → code checks; minutes text for the tool), `linking.py` (pure: owner → employee, task → RFI, due date), `schema.py`, `mock.py` (mock minutes responder)
