@@ -1,0 +1,45 @@
+# The fictional directory of the mock identity provider (devtools/mock_idp.py). All people are invented.
+# The group ids match deploy/directory-map.example.yml.
+tenant_id: 11111111-1111-4111-8111-111111111111
+
+users:
+  - key: engineer
+    oid: a0000000-0000-4000-8000-000000000001
+    preferred_username: an.nguyen@mhc.example
+    name: Nguyễn Văn An
+    employee_code: NV001
+    groups:
+      - 20000000-0000-4000-8000-000000000001 # role: engineer
+      - 30000000-0000-4000-8000-00000000000a # project MHC-A
+  - key: hr
+    oid: a0000000-0000-4000-8000-000000000002
+    preferred_username: lan.tran@mhc.example
+    name: Trần Thị Lan
+    employee_code: NV013
+    groups:
+      - 20000000-0000-4000-8000-000000000002 # role: hr
+  - key: admin
+    oid: a0000000-0000-4000-8000-000000000003
+    preferred_username: minh.le@mhc.example
+    name: Lê Quang Minh
+    employee_code: NV017
+    groups:
+      - 20000000-0000-4000-8000-000000000003 # role: admin
+  - key: no-group
+    oid: a0000000-0000-4000-8000-000000000004
+    preferred_username: khach.moi@mhc.example
+    name: Khách Chưa Được Cấp Quyền
+    groups:
+      - 90000000-0000-4000-8000-000000000009 # a group the app does not know
+  - key: two-roles
+    oid: a0000000-0000-4000-8000-000000000005
+    preferred_username: hai.vaitro@mhc.example
+    name: Người Có Hai Vai Trò
+    groups:
+      - 20000000-0000-4000-8000-000000000001
+      - 20000000-0000-4000-8000-000000000002
+  - key: overage
+    oid: a0000000-0000-4000-8000-000000000006
+    preferred_username: nhieu.nhom@mhc.example
+    name: Người Trong Quá Nhiều Nhóm
+    overage: true

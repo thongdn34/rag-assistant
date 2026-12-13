@@ -1,4 +1,5 @@
-"""HS256 JWTs: user tokens for the web portal and short-lived service tokens for the MCP servers (SPEC §4)."""
+"""HS256 JWTs: user tokens of demo sign-on, short-lived service tokens for the MCP servers (SPEC §4) and the
+SSO flow cookie (SPEC §7)."""
 
 import hashlib
 import json
@@ -6,7 +7,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import jwt
 
@@ -17,11 +18,23 @@ ALGORITHM = "HS256"
 ISSUER = "mhc-api"
 USER_AUDIENCE = "mhc-web"
 SERVICE_AUDIENCE = "mhc-mcp"
+FLOW_AUDIENCE = "mhc-login"
+FLOW_TTL = timedelta(minutes=10)
 _REQUIRED_CLAIMS = ["exp", "iat", "aud", "iss", "sub"]
 
 
 class TokenError(Exception):
     """Raised for any invalid, expired or wrong-audience token. The message is safe to log."""
+
+
+@dataclass(frozen=True, slots=True)
+class LoginFlow:
+    """What the browser carries through one SSO sign-in, in a signed cookie."""
+
+    state: str
+    nonce: str
+    verifier: str
+    """PKCE code verifier."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +47,20 @@ class ServiceIdentity:
     """Id of the approval decision (recorded in the audit detail); set exactly when `approved_tool` is."""
     approved_args_sha256: str | None = None
     """`args_sha256` of the exact arguments the user approved; set exactly when `approved_tool` is."""
+
+
+def create_flow_token(flow: LoginFlow, settings: Settings | None = None) -> str:
+    claims = {"sub": "login", "state": flow.state, "nonce": flow.nonce, "verifier": flow.verifier}
+    return _encode(claims, FLOW_AUDIENCE, FLOW_TTL, settings or get_settings())
+
+
+def decode_flow_token(token: str, settings: Settings | None = None) -> LoginFlow:
+    """Raises TokenError. Another kind of our tokens has another audience and is refused."""
+    claims = _decode(token, FLOW_AUDIENCE, settings or get_settings())
+    values = tuple(claims.get(name) for name in ("state", "nonce", "verifier"))
+    if not all(isinstance(value, str) and value for value in values):
+        raise TokenError("invalid token claims")
+    return LoginFlow(*cast("tuple[str, str, str]", values))
 
 
 def args_sha256(args: Mapping[str, Any]) -> str:

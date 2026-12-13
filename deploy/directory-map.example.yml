@@ -1,0 +1,9 @@
+# Which directory groups give what (SPEC §6). Copy to deploy/directory-map.yml (not committed) and put your
+# tenant's group object ids in. The ids below belong to the fictional directory of backend/devtools/mock_idp.py.
+# A person needs exactly one role group. ACL groups are not listed here: the policy derives them.
+groups:
+  "20000000-0000-4000-8000-000000000001": {role: engineer, department: construction}
+  "20000000-0000-4000-8000-000000000002": {role: hr, department: hr}
+  "20000000-0000-4000-8000-000000000003": {role: admin, department: it}
+  "30000000-0000-4000-8000-00000000000a": {project: MHC-A}
+  "30000000-0000-4000-8000-00000000000b": {project: MHC-B}

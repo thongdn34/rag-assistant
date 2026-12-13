@@ -5,9 +5,8 @@ validator (`microsoft-teams-apps`) does not require `exp`, skips `serviceurl` wh
 also accepts Entra tokens, which carry no signed `serviceurl`.
 """
 
-import asyncio
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -16,28 +15,17 @@ import httpx
 import jwt
 from microsoft_teams.api.auth.cloud_environment import PUBLIC
 
-from app.core.logging import get_logger
-
-log = get_logger(__name__)
+from app.core.jwks import KeyCache, KeyFetcher
 
 BOT_FRAMEWORK_ISSUER = PUBLIC.token_issuer
 BOT_FRAMEWORK_KEYS_URL = PUBLIC.openid_metadata_url.removesuffix("openidconfiguration") + "keys"
 CHANNEL_ID = "msteams"
 CLOCK_SKEW_SECONDS = 300
-KEYS_TTL_SECONDS = 24 * 3600
-KEYS_RETRY_SECONDS = 300
-"""An unknown key id (or a failed refresh) triggers at most one download in this time."""
-KEYS_FIRST_LOAD_RETRY_SECONDS = 10
-"""Shorter while no key was ever loaded: the bot can answer nobody until then."""
 MAX_TOKEN_CHARS = 8192
 
 
 class TeamsAuthError(Exception):
     """The request is not a genuine Bot Connector request for this bot. The message is safe to log."""
-
-
-KeyFetcher = Callable[[], Awaitable[Mapping[str, Any]]]
-"""Returns the JSON Web Key Set document (`{"keys": [...]}`)."""
 
 
 async def fetch_bot_framework_keys() -> Mapping[str, Any]:
@@ -54,49 +42,26 @@ class SigningKey:
     """Channels Microsoft allows this key to sign for."""
 
 
+def _signing_key(item: Mapping[str, Any]) -> SigningKey:
+    return SigningKey(
+        key=jwt.PyJWK.from_dict(dict(item), algorithm="RS256"),
+        endorsements=frozenset(item.get("endorsements") or ()),
+    )
+
+
 class SigningKeys:
     """The published Bot Framework signing keys, cached by key id."""
 
     def __init__(
         self, fetch: KeyFetcher = fetch_bot_framework_keys, clock: Callable[[], float] = time.monotonic
     ) -> None:
-        self._fetch = fetch
-        self._clock = clock
-        self._keys: dict[str, SigningKey] = {}
-        self._loaded_at: float | None = None
-        self._tried_at: float | None = None
-        self._lock = asyncio.Lock()
+        self._cache = KeyCache(fetch, _signing_key, clock=clock, unavailable_event="teams_keys_unavailable")
 
     async def get(self, kid: str) -> SigningKey:
-        async with self._lock:
-            now = self._clock()
-            stale = self._loaded_at is None or now - self._loaded_at >= KEYS_TTL_SECONDS
-            wait = KEYS_RETRY_SECONDS if self._keys else KEYS_FIRST_LOAD_RETRY_SECONDS
-            may_try = self._tried_at is None or now - self._tried_at >= wait
-            if (stale or kid not in self._keys) and may_try:
-                self._tried_at = now
-                await self._load(now)
-        found = self._keys.get(kid)
+        found = await self._cache.get(kid)
         if found is None:
             raise TeamsAuthError("unknown signing key")
         return found
-
-    async def _load(self, now: float) -> None:
-        try:
-            document = await self._fetch()
-            keys: dict[str, SigningKey] = {}
-            for item in cast(list[dict[str, Any]], document["keys"]):
-                if item.get("kty") != "RSA" or not isinstance(item.get("kid"), str):
-                    continue
-                keys[item["kid"]] = SigningKey(
-                    key=jwt.PyJWK.from_dict(item, algorithm="RS256"),
-                    endorsements=frozenset(item.get("endorsements") or ()),
-                )
-        except (httpx.HTTPError, KeyError, TypeError, ValueError, jwt.PyJWTError) as exc:
-            log.warning("teams_keys_unavailable", error=type(exc).__name__)
-            return  # keep serving the keys already loaded
-        self._keys = keys
-        self._loaded_at = now
 
 
 @dataclass(frozen=True, slots=True)

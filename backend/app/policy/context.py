@@ -10,6 +10,9 @@ ROLES: tuple[Role, ...] = get_args(Role)
 
 AclGroup = Literal["all-staff", "project-MHC-A", "project-MHC-B", "hr-confidential"]
 ACL_GROUPS: tuple[AclGroup, ...] = get_args(AclGroup)
+PROJECT_CODES: tuple[str, ...] = tuple(
+    group.removeprefix("project-") for group in ACL_GROUPS if group.startswith("project-")
+)
 
 ROLE_LABELS_VI: dict[Role, str] = {
     "engineer": "Kỹ sư",
