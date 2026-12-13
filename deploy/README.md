@@ -11,7 +11,7 @@ There are two kinds of deployment, and a database belongs to one of them for goo
 | Data | fictional seed data, deleted every night | kept |
 
 Company sign-on is described in section 10. It has only been run against the mock identity provider of this
-repository: **no Entra tenant, and no server, has been used.**
+repository and a local Keycloak: **no Entra tenant, and no server, has been used.**
 
 The demo runs as one Docker Compose stack behind Caddy (automatic HTTPS). `docker-compose.prod.yml` overrides the dev
 stack: only Caddy publishes ports (80/443), every service restarts `always`, the agent uses the real model
@@ -563,7 +563,8 @@ admin login, a salary question and another project's data: all must fail and app
 ## 10. Company sign-on (Microsoft Entra ID)
 
 SPEC §7 ("Sign-on modes") has the behaviour, `docs/THREAT_MODEL.md` what it does not cover. **Nothing in this section
-has been run against a real tenant**, only against `backend/devtools/mock_idp.py`; Entra portal labels change.
+has been run against a real tenant**, only against `backend/devtools/mock_idp.py` and a local Keycloak (section 10.4);
+Entra portal labels change.
 
 In the commands below `dcp` must include the third file:
 
@@ -666,6 +667,13 @@ A leaver needs both: disable the account in Entra, and `disable` here if it cann
 
 No tenant is needed: `make dev-idp` runs the mock identity provider on `127.0.0.1:8600` (no passwords, loopback
 only), and `.env.example` lists the values for `make dev-api`, `make dev-mcp` and `make dev-web` against it.
+
+`backend/devtools/keycloak/run.sh` runs the SSO build against Keycloak, an OpenID provider this project did not write:
+it starts its own Compose project (mock model, fictional realm `realm.json`, secrets made for the run) on
+`https://localhost:18443` and `http://localhost:18080`, checks sign-in, the mapping of each role, the refusals, logout,
+revocation and a key rotation, and removes the project again (`--keep` leaves it up for a look in a browser). Needs
+Docker, uv and openssl. `KC_PROJECT`, `KC_APP_PORT` and `KC_PORT` change the project name and ports. It is not a test
+of Entra: the `oid`, `tid` and `groups` claims are Keycloak mappers that imitate Entra's.
 
 ### 10.5 Before real users
 

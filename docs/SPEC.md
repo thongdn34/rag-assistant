@@ -183,7 +183,10 @@ meeting uploaded by one that is not an admin; the seed leaves none of these).
     accept) writes an `access_denied` audit row `oidc callback: <reason of ours>`, without any value that was sent, at
     most 5 a minute per client IP. No role and a disabled account are audited by object id.
   - `POST /auth/logout` (Origin checked) → `{logout_url}` (the provider's end-session page); deletes the session and its
-    cookie. 200 also without a session.
+    cookie. 200 also without a session. The app keeps no token of the provider, so it sends no `id_token_hint`: the
+    provider may ask the person to confirm, and its own session lasts until they do (Keycloak asks).
+  - The provider's signing keys are cached for a day. An ID token that names an unknown key downloads them again, at
+    the earliest 10 s after the last download, so a rotated key does not keep people out.
   - Session cookie `__Host-mhc_session` (`mhc_session` over plain http on loopback, development only): `Secure`,
     `HttpOnly`, `SameSite=Lax`, `Path=/`; an opaque value stored as its sha256; lifetime `SSO_SESSION_MINUTES`
     (default 60, at most 720), not extended by use.

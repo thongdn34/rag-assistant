@@ -186,7 +186,8 @@ then re-seeds. Log in by clicking a user card. The demo users are **an.nguyen** 
 - **Supply chain.** CI scans dependencies, git history and images, and runs weekly; actions are pinned to commits.
 - **Sign-on.** The demo signs in with a user picker: never put real data on it. A deployment for real users adds
   `docker-compose.sso.yml`: Microsoft Entra ID (OIDC) with roles and ACL groups from directory groups, server-side
-  sessions, and a backend image without the demo sign-in code. It has only run against a mock identity provider, not a tenant.
+  sessions, and a backend image without the demo sign-in code. It has only run against a mock identity provider and a
+  local Keycloak, not against Entra or any tenant.
 
 Company sign-on and the inputs added after the MVP (ERP web pages, meeting audio, contracts, Teams) have their own
 [threat model](docs/THREAT_MODEL.md), with what each control does not cover.

@@ -120,7 +120,8 @@ Not covered:
 
 ## Company sign-on (Microsoft Entra ID, `AUTH_MODE=oidc`)
 
-**Tested only against the mock identity provider** (`backend/devtools/mock_idp.py`), never a tenant.
+**Tested against the mock identity provider (`backend/devtools/mock_idp.py`) and a local Keycloak
+(`backend/devtools/keycloak/`), never against Entra or any tenant.** That is our own test, not a penetration test.
 
 | Threat | Control |
 |---|---|
@@ -148,7 +149,10 @@ Not covered:
 - Script running in the portal (XSS) cannot read the cookie but can act as the user while the page is open.
 - `JWT_SECRET` signs both the service tokens between api and mcp and the sign-in cookie; whoever has it can forge a
   service token for any active account. Whoever can write to the database can create a session.
-- Signing out ends this portal's session and sends the browser to Entra's logout; there is no back-channel logout.
+- Signing out ends this portal's session and sends the browser to the provider's logout; there is no back-channel
+  logout. The app sends no `id_token_hint`, so the provider may ask to confirm: until the person does (Keycloak asks),
+  the provider signs the next click in on that browser in as them without a password. What Entra shows has not been
+  checked.
 - The session length is absolute: there is no idle timeout and no list of a user's devices.
 - Seeded demo user rows exist in an SSO database (they cannot sign in).
 
