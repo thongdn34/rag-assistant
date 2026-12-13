@@ -70,7 +70,7 @@ BUDGET_BLOCKED = (
 )
 USER_NOT_FOUND = "Không tìm thấy tài khoản người dùng của lượt chạy này."
 BLOCKED_AFTER_WRITE = (
-    "Đã thực hiện: {actions}.\n\n{reason} Trợ lý chưa soạn được câu trả lời đầy đủ; "
+    "{actions}.\n\n{reason} Trợ lý chưa soạn được câu trả lời đầy đủ; "
     "bạn không cần gửi lại thao tác đã thực hiện."
 )
 
