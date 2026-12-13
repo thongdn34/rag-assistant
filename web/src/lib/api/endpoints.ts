@@ -20,13 +20,18 @@ import {
   documentSchema,
   feedbackOutSchema,
   loginResponseSchema,
+  demoConfigSchema,
   pageSchema,
   runCreatedSchema,
   runStatusOutSchema,
 } from "./types";
 
-export const demoLogin = (username: string) =>
-  apiJson("/auth/demo-login", loginResponseSchema, { json: { username } });
+export const getDemoConfig = () => apiJson("/auth/demo-config", demoConfigSchema);
+
+export const demoLogin = (username: string, password?: string) =>
+  apiJson("/auth/demo-login", loginResponseSchema, {
+    json: password ? { username, password } : { username },
+  });
 
 export const listConversations = () => apiJson("/conversations", z.array(conversationSummarySchema));
 

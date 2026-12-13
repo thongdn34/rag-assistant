@@ -18,9 +18,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.graph import DAILY_BUDGET_BLOCKED
 from app.api.deps import CurrentUser, DbSession
-from app.api.documents import MAX_UPLOAD_BYTES, spool_upload
+from app.api.documents import MAX_UPLOAD_BYTES, enforce_demo_limits, spool_upload
 from app.api.limits import limit_upload
+from app.audit import daily_budget_spent
 from app.audit import record as audit_record
 from app.core.errors import AccessDenied, Conflict, DomainError, InvalidInput, NotFound
 from app.core.settings import get_settings
@@ -128,6 +130,7 @@ async def upload_and_extract(
     filename = safe_filename(file.filename or "bien-ban.pdf")
     tmp_path, sha256, mime = await spool_upload(file, get_settings().data_dir / "tmp")
     try:
+        await enforce_demo_limits(session, tmp_path, mime)
         registration = await register_document(
             session,
             file_path=tmp_path,
@@ -169,6 +172,12 @@ async def upload_and_extract(
         raise HTTPException(status.HTTP_409_CONFLICT, "Tài liệu đang được xử lý; vui lòng thử lại sau.")
 
     args = {"document_id": str(document.id)}
+    if await daily_budget_spent(session):
+        await audit_record(
+            session, source="api", ctx=ctx, event="budget_block", tool=EXTRACT_TOOL, detail="daily budget"
+        )
+        await session.commit()
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, DAILY_BUDGET_BLOCKED)
     try:
         result = await extract_acceptance_record(session, ctx, document.id)
     except DomainError as exc:

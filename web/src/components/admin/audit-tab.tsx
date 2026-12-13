@@ -23,9 +23,11 @@ const PAGE_SIZE = 20;
 const USER_OPTIONS = Object.fromEntries(DEMO_USERNAMES.map((name) => [name, name]));
 const TOOL_OPTIONS = Object.fromEntries(Object.keys(TOOL_LABELS).map((tool) => [tool, tool]));
 
-/** tool_denied = danger, approval = amber, everything else neutral. */
+/** Refusals = danger, approval = amber, everything else neutral. */
+const REFUSALS = new Set(["tool_denied", "budget_block", "access_denied"]);
+
 function eventClass(event: string): string {
-  if (event === "tool_denied" || event === "budget_block") return "border-destructive/40 bg-destructive/8 text-destructive";
+  if (REFUSALS.has(event)) return "border-destructive/40 bg-destructive/8 text-destructive";
   if (event === "approval") return "border-primary/50 bg-primary/8 text-warning";
   return "border-border text-foreground";
 }

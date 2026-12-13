@@ -13,6 +13,7 @@ _REPO_SEED_DIR = Path(__file__).resolve().parents[3] / "data" / "seed"
 # Placeholders shipped in this repo; anyone can sign a token with them.
 _PLACEHOLDER_SECRET_MARKER = "change-me"
 _MIN_JWT_SECRET_LENGTH = 32
+_MIN_ADMIN_PASSWORD_LENGTH = 12
 
 
 class Settings(BaseSettings):
@@ -34,6 +35,17 @@ class Settings(BaseSettings):
     rate_limit_login: int = 30
     rate_limit_chat: int = 30
     rate_limit_upload: int = 20
+
+    # Public demo (SPEC §7): admin needs a password, uploads are limited, API docs are off.
+    public_demo: bool = False
+    admin_password: SecretStr | None = None
+    demo_max_upload_mb: int = 5
+    demo_max_pages: int = 10
+    demo_max_uploads: int = 20
+
+    # Model tokens per day across all users (0 = no limit) and an optional webhook for 50/80/100 % alerts.
+    daily_token_budget: int = 0
+    alert_webhook_url: SecretStr | None = None
 
     # LLM
     llm_provider: Literal["anthropic", "mock"] = "mock"
@@ -57,7 +69,7 @@ class Settings(BaseSettings):
     seed_dir: Path = _REPO_SEED_DIR
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["http://localhost:3000"])
 
-    @field_validator("anthropic_api_key", mode="before")
+    @field_validator("anthropic_api_key", "admin_password", "alert_webhook_url", mode="before")
     @classmethod
     def _empty_key_is_none(cls, value: object) -> object:
         return None if value == "" else value
@@ -78,6 +90,13 @@ class Settings(BaseSettings):
                 "JWT_SECRET is a placeholder or shorter than 32 characters. Set a random one "
                 "(openssl rand -hex 32), or APP_ENV=dev for local development."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _require_long_admin_password_in_public_demo(self) -> "Settings":
+        password = self.admin_password
+        if self.public_demo and password and len(password.get_secret_value()) < _MIN_ADMIN_PASSWORD_LENGTH:
+            raise ValueError("ADMIN_PASSWORD must have at least 12 characters in a public demo.")
         return self
 
     @property

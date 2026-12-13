@@ -29,7 +29,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import CurrentUser, DbSession, SessionFactory
@@ -38,13 +38,14 @@ from app.audit import record
 from app.core.settings import get_settings
 from app.ingestion import (
     SUPPORTED_MIMES,
+    count_pages,
     process_document,
     register_document,
     resolve_data_path,
     safe_filename,
     sniff_mime,
 )
-from app.models import Document, DocumentPage, Project
+from app.models import Document, DocumentPage, Project, User
 from app.policy import (
     ACL_GROUPS,
     UserContext,
@@ -131,6 +132,11 @@ def _can_read(ctx: UserContext, doc: Document) -> bool:
 async def _readable_document(session: AsyncSession, ctx: UserContext, document_id: uuid.UUID) -> Document:
     doc = await session.get(Document, document_id)
     if doc is None or not _can_read(ctx, doc):
+        if doc is not None:  # answered like a missing one, but recorded
+            await record(
+                session, source="api", ctx=ctx, event="access_denied", detail=f"document_id={document_id}"
+            )
+            await session.commit()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
     return doc
 
@@ -156,8 +162,16 @@ class _UploadRejected(Exception):
         self.detail = detail
 
 
+def _max_upload_bytes() -> int:
+    settings = get_settings()
+    if settings.public_demo:
+        return min(MAX_UPLOAD_BYTES, settings.demo_max_upload_mb * 1024 * 1024)
+    return MAX_UPLOAD_BYTES
+
+
 def _spool_sync(source: BinaryIO, directory: Path) -> tuple[Path, str, str]:
-    """Copy the received upload to a temp file (≤ 25 MB) → (path, sha256, sniffed mime)."""
+    """Copy the received upload to a temp file (≤ the size limit) → (path, sha256, sniffed mime)."""
+    limit = _max_upload_bytes()
     directory.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     size = 0
@@ -169,8 +183,11 @@ def _spool_sync(source: BinaryIO, directory: Path) -> tuple[Path, str, str]:
             source.seek(0)
             while block := source.read(1 << 20):
                 size += len(block)
-                if size > MAX_UPLOAD_BYTES:
-                    raise _UploadRejected(status.HTTP_413_CONTENT_TOO_LARGE, _TOO_LARGE)
+                if size > limit:
+                    raise _UploadRejected(
+                        status.HTTP_413_CONTENT_TOO_LARGE,
+                        f"Tệp vượt quá dung lượng cho phép ({limit // (1024 * 1024)} MB).",
+                    )
                 if len(head) < 8:
                     head += block[: 8 - len(head)]
                 digest.update(block)
@@ -194,6 +211,33 @@ async def spool_upload(upload: UploadFile, directory: Path) -> tuple[Path, str, 
         return await asyncio.to_thread(_spool_sync, upload.file, directory)
     except _UploadRejected as exc:
         raise _error(exc.code, exc.detail) from exc
+
+
+async def enforce_demo_limits(session: AsyncSession, path: Path, mime: str) -> None:
+    """Public demo: page count and number of uploaded documents (SPEC §7). Deletes nothing."""
+    settings = get_settings()
+    if not settings.public_demo:
+        return
+    uploaded = await session.scalar(
+        select(func.count())
+        .select_from(Document)
+        .join(User, User.id == Document.uploaded_by)
+        .where(User.role != "admin")
+    )
+    if (uploaded or 0) >= settings.demo_max_uploads:
+        raise _error(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Bản demo đã đủ số tài liệu tải lên; dữ liệu được xoá hằng đêm.",
+        )
+    try:
+        pages = await asyncio.to_thread(count_pages, path, mime)
+    except Exception as exc:
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "Không đọc được tệp PDF.") from exc
+    if pages > settings.demo_max_pages:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Bản demo chỉ nhận tài liệu tối đa {settings.demo_max_pages} trang.",
+        )
 
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(limit_upload)])
@@ -236,6 +280,7 @@ async def upload_document(
     filename = safe_filename(file.filename or "upload")
     tmp_path, sha256, mime = await spool_upload(file, get_settings().data_dir / "tmp")
     try:
+        await enforce_demo_limits(session, tmp_path, mime)
         registration = await register_document(
             session,
             file_path=tmp_path,

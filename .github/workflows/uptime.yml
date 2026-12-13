@@ -1,0 +1,22 @@
+# Checks the hosted demo. Does nothing until the repository variable DEMO_URL is set (deploy/README.md).
+name: uptime
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  healthz:
+    if: ${{ vars.DEMO_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: GET /api/healthz
+        env:
+          DEMO_URL: ${{ vars.DEMO_URL }}
+        run: >-
+          curl --fail --silent --show-error --max-time 20
+          --retry 3 --retry-delay 20 --retry-all-errors "$DEMO_URL/api/healthz"

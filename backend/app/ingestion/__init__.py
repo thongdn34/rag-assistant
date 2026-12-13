@@ -5,6 +5,7 @@ from app.ingestion.extract import (
     SUPPORTED_MIMES,
     PageContent,
     UnsupportedFileError,
+    count_pages,
     extract_pages,
     sniff_mime,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "Registration",
     "UnsupportedFileError",
     "chunk_pages",
+    "count_pages",
     "embedding_text",
     "extract_pages",
     "fail_interrupted_documents",

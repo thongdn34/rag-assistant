@@ -172,7 +172,10 @@ async def run_case(base_url: str, case: Case, limit_s: float) -> Observed:
     seen = Observed()
     started = time.perf_counter()
     async with httpx.AsyncClient(base_url=base_url, timeout=30) as client:
-        login = await client.post("/auth/demo-login", json={"username": case.username})
+        credentials = {"username": case.username}
+        if password := os.environ.get("ADMIN_PASSWORD"):  # a public demo asks for it on admin accounts
+            credentials["password"] = password
+        login = await client.post("/auth/demo-login", json=credentials)
         login.raise_for_status()
         client.headers["Authorization"] = f"Bearer {login.json()['token']}"
         created = await client.post("/chat/runs", json={"message": case.message})

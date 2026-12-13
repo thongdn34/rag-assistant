@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.audit import daily_budget_spent, record_usage
 from app.core.logging import get_logger
 from app.embeddings import Embeddings
 from app.learning.reflection import ANSWER_CHARS, RunRecord, load_run_record
@@ -130,6 +131,9 @@ async def on_feedback(
     if rating != "down" or not comment or unchanged:
         return None
 
+    async with session_factory() as session:
+        if await daily_budget_spent(session):
+            return None
     result = await generate_structured(
         model="light",
         system=EXPERIENCE_SYSTEM.format(tag=FEEDBACK_TAG),
@@ -138,6 +142,9 @@ async def on_feedback(
         context={"run_id": str(record.run_id), "question": record.question, "comment": comment},
         llm=llm,
     )
+    async with session_factory() as session:
+        await record_usage(session, result.tokens_in + result.tokens_out)
+        await session.commit()
     draft = result.value
     trigger, lesson = _clip(draft.trigger, 300), _clip(draft.lesson, 1000)
     if not trigger or not lesson:

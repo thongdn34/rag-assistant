@@ -11,7 +11,7 @@ type AuthContextValue = {
   /** `false` until the client has read localStorage (server render and hydration). */
   ready: boolean;
   session: Session | null;
-  login: (username: string) => Promise<Session>;
+  login: (username: string, password?: string) => Promise<Session>;
   logout: () => void;
 };
 
@@ -29,8 +29,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const session = useSyncExternalStore(sessionStore.subscribe, sessionStore.get, () => null);
 
   const login = useCallback(
-    async (username: string) => {
-      const result = await demoLogin(username);
+    async (username: string, password?: string) => {
+      const result = await demoLogin(username, password);
       queryClient.clear();
       sessionStore.set(result);
       return result;

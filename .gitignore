@@ -22,3 +22,6 @@ out/
 .DS_Store
 .idea/
 .vscode/
+# Backups (deploy/backup.sh)
+/backups/
+/deploy/backup.env

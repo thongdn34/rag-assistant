@@ -1,10 +1,10 @@
 """Append-only audit log. No foreign keys: rows must outlive the users/runs they mention."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, Index, Text, func
+from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Index, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,6 +20,7 @@ AUDIT_EVENTS = (
     "upload",
     "admin_action",
     "budget_block",
+    "access_denied",
 )
 
 
@@ -43,3 +44,12 @@ class AuditLog(Base):
         CheckConstraint(in_check("event", AUDIT_EVENTS), name="event"),
         Index("ix_audit_log_ts", "ts"),
     )
+
+
+class LlmUsage(Base):
+    """Model tokens per calendar day (Vietnam time), for the global daily budget."""
+
+    __tablename__ = "llm_usage"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    tokens: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))

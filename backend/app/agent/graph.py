@@ -49,7 +49,7 @@ from app.agent.prompts import (
 )
 from app.agent.tools import McpResult, McpToolClient, McpUnavailable, canonical_from_llm
 from app.api.deps import load_user_context
-from app.audit import budget_status, record
+from app.audit import budget_status, daily_budget_spent, record, record_usage
 from app.audit.cost import BUDGET_TZ
 from app.core.fencing import UNTRUSTED_NOTICE
 from app.core.logging import get_logger
@@ -63,6 +63,7 @@ log = get_logger(__name__)
 MAX_TOOL_STEPS = 10
 HISTORY_MESSAGES = 10
 
+DAILY_BUDGET_BLOCKED = "Bản demo đã dùng hết hạn mức mô hình hôm nay; vui lòng quay lại vào ngày mai."
 BUDGET_BLOCKED = (
     "Phòng ban của bạn đã dùng hết hạn mức token AI của tháng này, nên yêu cầu chưa được xử lý. "
     "Vui lòng liên hệ quản trị hệ thống."
@@ -241,6 +242,17 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             ctx = await load_user_context(session, uuid.UUID(state["user_id"]))
             if ctx is None:
                 return {"error": USER_NOT_FOUND, "end_status": "failed"}
+            if await daily_budget_spent(session):
+                await record(
+                    session, source="api", ctx=ctx, event="budget_block", run_id=run_id, detail="daily budget"
+                )
+                await session.commit()
+                log.info("budget_block", run_id=str(run_id), department="*")
+                return {
+                    "user": ctx.model_dump(mode="json"),
+                    "error": DAILY_BUDGET_BLOCKED,
+                    "end_status": "denied",
+                }
             budget = await budget_status(session, ctx.department_code)
             if budget.over:
                 await record(
@@ -352,6 +364,9 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                 run_id, step, ok=False, summary=f"error: {type(exc).__name__}", ms=_ms(started)
             )
             raise
+        async with deps.session_factory() as session:
+            await record_usage(session, turn.tokens_in + turn.tokens_out)
+            await session.commit()
         calls = [call["name"] for call in turn.message.tool_calls]
         await steps.finish(
             run_id,

@@ -56,7 +56,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging()
-    app = FastAPI(title="MHC Agent API", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(
+        title="MHC Agent API",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None if settings.public_demo else "/docs",
+        redoc_url=None if settings.public_demo else "/redoc",
+        openapi_url=None if settings.public_demo else "/openapi.json",
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

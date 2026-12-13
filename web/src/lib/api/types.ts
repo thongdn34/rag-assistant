@@ -16,6 +16,12 @@ export type User = z.infer<typeof userSchema>;
 
 export const loginResponseSchema = z.object({ token: z.string(), user: userSchema });
 
+export const demoConfigSchema = z.object({
+  public_demo: z.boolean(),
+  admin_login: z.enum(["open", "password", "disabled"]),
+});
+export type DemoConfig = z.infer<typeof demoConfigSchema>;
+
 export const citationSchema = z.object({
   n: z.number().int(),
   document_id: z.string(),
