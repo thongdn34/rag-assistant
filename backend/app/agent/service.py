@@ -372,7 +372,7 @@ class AgentService:
 
     async def _finish_completed(self, run_id: uuid.UUID, elapsed_ms: int, values: dict[str, Any]) -> None:
         run = await self._update_run(run_id, "completed", elapsed_ms, values)
-        drafted = await self._reflect(run_id)
+        drafted = await self._reflect(run_id) if self.deps.learn else None
         if drafted is not None:
             await self.events.emit(
                 run_id,

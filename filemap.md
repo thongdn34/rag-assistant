@@ -83,7 +83,9 @@
 - `backend/scripts/mcp_probe.py` — `python -m scripts.mcp_probe --user an.nguyen --tool docs.search --args '{…}' [--approve]`: mints a service token and calls one tool on the running mcp service
 - `backend/scripts/chat_cli.py` — `python -m scripts.chat_cli --user an.nguyen --message "…" [--approve|--reject]`: logs in, starts a run on the running api and prints its SSE events (end-to-end check)
 - `backend/scripts/admin_cli.py` — `python -m scripts.admin_cli skills|approve-skill <id>|reject-skill <id>|experiences|approve-experience <id>|metrics|costs|runs`: admin API from the terminal (logs in as `minh.le`)
-- `backend/scripts/run_evals.py` — golden-set runner (`make eval`): per case login → run → SSE → auto approve/reject → checks (tools, denials, citations, text, steps, approvals) → `evals/report.{md,json}`; `--base-url`, `--only`, `--reset`; exit 1 on failure
+- `backend/app/evals/cases.py` — eval case schema (`channel`, `tags`, `origin`), `load_cases`, `case_hash`, `Observed`, `apply_event`, `evaluate`
+- `backend/scripts/run_evals.py` — golden-set runner (`make eval`): web cases log in → run → SSE → auto approve/reject; Teams cases go to `eval_teams.py`; extract cases upload a seeded scan → `evals/report.{md,json}`; `--base-url`, `--only`, `--golden`, `--reset`; exit 1 on failure, 2 on a setup error
+- `backend/scripts/eval_teams.py` — Teams cases: the real `TeamsAdapter` in the runner process with `tests/teams_helpers.py` (signed token, fake connector); refuses a model other than the api's
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/contracts/` — contract comparison (`docs.compare_contract`): `segment.py` (clause split, pairing and the annex/signature passages that are not compared; pure), `service.py` (ACL, admin-uploaded company template, budget, one judgement call, reporting rule, fenced result + citation hits), `schema.py`, `mock.py`
 - `backend/tests/test_contract_segment.py`, `backend/tests/db/test_contract_db.py` — segmentation/pairing on the seed contracts; ACL, budget, injection and the agent path
@@ -93,7 +95,8 @@
 - `browser/` — Playwright service (own uv project, image with headless Chromium): `main.py` (`POST /run`, grant check), `driver.py` (the only two forms it can fill; POST body must equal the approved values), `guard.py` (one-origin allowlist, one POST), `proxy.py` (egress proxy that also sees redirect hops)
 - `browser/tests/` — guard, proxy, grant and hostile-page tests (a fake ERP that redirects, pulls off-site subresources or changes the form); Chromium cases run with `make test-browser`
 - `erp/` — the fictional ERP (`main.py`, standard library only: login, timesheet and material requisition forms with planted page injection and off-site subresources; in-memory entries), Dockerfile
-- `backend/tests/test_run_evals.py` — the golden-set `approval_args` check
+- `backend/tests/test_run_evals.py` — eval checks: `approval_args`, refusals, sent Teams text, extraction fields
+- `backend/tests/test_eval_cases.py` — lint of the committed cases (tags, expectations, no personal data beyond the seed); `tests/db/test_eval_teams_db.py` runs every Teams case on the mock
 - `backend/app/transcription/` — speech to text behind `TRANSCRIBER_PROVIDER`: `base.py` (`Transcriber`, `Transcript`, error messages), `mock.py` (seed sample → its script, else a placeholder line), `whisper.py` (HTTP client of the `transcriber` service), `audio.py` (magic-byte sniffing, WAV duration)
 - `backend/app/meetings/` — meeting minutes: `service.py` (access, register, background processing: transcribe → delete audio → budget → one structured call → code checks; minutes text for the tool), `linking.py` (pure: owner → employee, task → RFI, due date), `schema.py`, `mock.py` (mock minutes responder)
 - `backend/app/teams/` — Microsoft Teams adapter (off unless `TEAMS_ENABLED`): `auth.py` (Bot Framework token, key set cache, `serviceUrl` checks), `service.py` (`TeamsAdapter`: user map, chat runs, approval buttons, message extension), `cards.py` (Adaptive Cards), `connector.py` (bot token + outbound activities through the Teams SDK client), `factory.py` (built from settings)
@@ -153,7 +156,7 @@
 - `data/seed/originals/` — text-layer sources of the scanned PDFs (not ingested; for comparison)
 - `data/seed/meetings/` — fictional sample recording `hop-giao-ban-mhc-a.m4a` + its script `.json` (one spoken injection line)
 - `data/seed/acceptance/` — scanned acceptance records `bbnt-mhc-a-00N-scan.pdf` + ground truth `bbnt-mhc-a-00N.json`
-- `evals/golden.yaml` — 29 golden cases (SPEC §10 scenarios, contract compare, meeting minutes, ERP browser agent, ACL, injection, approvals, out of scope); `evals/report.md` / `report.json` — latest committed run (Claude, on the first 23)
+- `evals/golden.yaml` — 37 golden cases (SPEC §10 scenarios, contract compare, meeting minutes, ERP browser agent, ACL, injection, approvals, out of scope, Teams, acceptance-record extraction); `evals/regression.yaml` — cases from trace reviews (none yet); `evals/report.md` / `report.json` — latest committed run (Claude, on the first 23)
 - `.github/workflows/ci.yml` — CI (PRs, main, weekly): backend (Postgres service, tesseract, ruff, pyright, pytest), web (lint, typecheck, test, build), security (gitleaks, pip-audit, pnpm audit), image builds + Trivy scan
 - `.github/dependabot.yml` — weekly uv, npm, actions and Docker updates; `.gitleaksignore` — test-only secrets the scan skips
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`

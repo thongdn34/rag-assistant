@@ -72,7 +72,7 @@ Playwright service that can reach nothing but that ERP. Details are in [docs/SPE
 | Document extraction mini-app | A scanned acceptance record (biên bản nghiệm thu) is turned into a validated Pydantic record with per-field confidence and OCR-tolerant post-checks. Fields below 0.7 are outlined for review, then the user saves the record to the project | `backend/app/extraction/`, `web/src/components/extract/` |
 | Meeting minutes from audio | A recording is transcribed by faster-whisper (optional service), turned into decisions and action items by one structured model call, then linked to employees and RFIs in code. The transcript is untrusted: it is fenced, the recording triggers no write, and the audio is deleted after transcription | `backend/app/meetings/`, `backend/app/transcription/`, `transcriber/`, `web/src/components/meetings/` |
 | Chat platform (Microsoft Teams) | Optional bot and search message extension over the same agent, tools and approvals. Bot Framework tokens and `serviceUrl` are checked before anything runs, Teams users are mapped to app users by an explicit list, and approval buttons pass the same owner and approval-id checks as the web. Tested with locally signed tokens and a fake connector, not yet against a Microsoft tenant | `backend/app/teams/`, `deploy/teams/` |
-| Evaluation, quality gates | A 29-case golden set runs through the real API, with checks on tools, denials, citations, leaked text, step budget and approvals. CI runs ruff, pyright (strict), pytest against Postgres, ESLint, tsc and Vitest, all offline | `evals/`, `backend/scripts/run_evals.py`, `.github/workflows/ci.yml` |
+| Evaluation, quality gates | A 37-case golden set runs through the real API and the Teams adapter, with checks on tools, denials, citations, leaked text, step budget and approvals. CI runs ruff, pyright (strict), pytest against Postgres, ESLint, tsc and Vitest, all offline | `evals/`, `backend/scripts/run_evals.py`, `.github/workflows/ci.yml` |
 | Deployment | Docker Compose (7 services, healthchecks), a production override with Caddy (TLS, SSE-safe proxy, security headers), and a VPS runbook | `docker-compose*.yml`, `deploy/` |
 
 ## Quick start
@@ -203,10 +203,11 @@ make eval EVAL_ARGS="--reset --only s4-engineer-salary-denied,s4-hr-salary-allow
 The golden set ([evals/golden.yaml](evals/golden.yaml)) covers the demo scenarios, approve and reject paths, salary
 denial vs HR access, injection for both roles, leave balance, leave request and policy, confidential and other-project
 documents, project access, the ERP browser agent (approve, reject, draft only, injection through the web page,
-denial), and an out-of-scope question. The runner logs in, starts each run, follows the SSE stream,
+denial), an out-of-scope question, five cases through the Teams adapter (locally signed tokens and a fake
+connector) and three acceptance-record extractions. The runner logs in, starts each run, follows the SSE stream,
 answers approvals, then grades the events and the final answer. It also reports steps, tokens, cost and latency, and
 exits non-zero on any failure. The committed [evals/report.md](evals/report.md) is a run on Claude Sonnet 5.5 from before the
-ERP cases were added (23 cases); the whole set runs on the mock with `LLM_PROVIDER=mock`. CI (`.github/workflows/ci.yml`) runs lint, type checks and tests
+ERP cases were added (23 cases; the Teams and extraction cases have never run on a real model); the whole set runs on the mock with `LLM_PROVIDER=mock`. CI (`.github/workflows/ci.yml`) runs lint, type checks and tests
 for the backend and the web with mock providers and no network calls to model APIs, and it builds the images on
 `main`.
 

@@ -79,6 +79,11 @@ QUERY_TOO_SHORT = "Nhập ít nhất 2 ký tự để tìm tài liệu."
 NO_RESULTS = "Không tìm thấy tài liệu phù hợp trong phạm vi bạn được xem."
 
 
+def teams_conversation_id(user_id: uuid.UUID, chat_conversation_id: str) -> uuid.UUID:
+    """The app conversation of this user in this Teams chat (stable across restarts)."""
+    return uuid.uuid5(_CONVERSATIONS, f"{user_id}:{chat_conversation_id}")
+
+
 @dataclass(frozen=True, slots=True)
 class Reply:
     """The HTTP response to the Bot Connector (for invokes, the invoke result)."""
@@ -282,8 +287,8 @@ class TeamsAdapter:
         return Reply()
 
     async def _conversation(self, ctx: UserContext, chat: Chat, text: str) -> uuid.UUID:
-        """The app conversation of this user in this Teams chat (stable across restarts)."""
-        conversation_id = uuid.uuid5(_CONVERSATIONS, f"{ctx.user_id}:{chat.conversation_id}")
+        """The app conversation of this user in this Teams chat, created on its first message."""
+        conversation_id = teams_conversation_id(ctx.user_id, chat.conversation_id)
         async with self._agent.session_factory() as session:
             await session.execute(
                 insert(Conversation)

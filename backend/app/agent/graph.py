@@ -126,6 +126,8 @@ class AgentDeps:
     retrieve_context: RetrieveContext = field(default=_default_retrieve)
     callbacks: list[BaseCallbackHandler] = field(default_factory=lambda: [])
     """Attached to every graph run (tracing)."""
+    learn: bool = True
+    """False for eval runs: the run drafts no skill and changes no success counter."""
     steps: StepRecorder = field(init=False)
 
     def __post_init__(self) -> None:

@@ -25,9 +25,12 @@ reset-demo:
 	$(COMPOSE) exec api python -m scripts.reset_demo --yes
 
 # Golden-set evals against the running stack (host → api on localhost:$API_PORT); writes evals/report.{md,json}.
+# The Teams cases run the agent in this host process, so it reads .env like the containers do.
 # Extra flags: make eval EVAL_ARGS="--reset --only s1-concrete-spec-and-open-rfis"
+EVAL_ENV = $(if $(wildcard .env),--env-file ../.env)
+
 eval:
-	$(BACKEND) uv run python -m scripts.run_evals $(EVAL_ARGS)
+	$(BACKEND) uv run $(EVAL_ENV) python -m scripts.run_evals $(EVAL_ARGS)
 
 # Regenerate the synthetic seed documents in data/seed (scripts and app are mounted, so no image rebuild needed).
 .PHONY: gen-docs
