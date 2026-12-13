@@ -380,7 +380,8 @@ RFIs and leave requests, names inside any of them, per-person export or erasure,
 groups, sign-on, disabled state, last directory read and live sessions (flagged when the groups or projects differ
 from what `app/policy` derives), the role→tool matrix, the write-approval and role checks of §12 over the quarter, a
 re-drawable sample of audit rows (redacted arguments), learned skills in use, the settings in force and a blank
-sign-off. Exit 1 when a check fails, 2 for bad arguments. It is a consistency check, not tamper evidence.
+sign-off. Exit 1 when a check fails, 2 when there is no report (bad arguments or an error). It is a consistency
+check, not tamper evidence.
 
 **Quarterly reminder** (`.github/workflows/quarterly-security.yml`): opens a public issue holding the unchecked list of
 `.github/quarterly-security-check.md` and the result of the last scheduled CI run, never review output. It runs no
