@@ -195,6 +195,7 @@ make lint        # ruff (backend, embedder, transcriber, browser, erp) + ESLint
 make typecheck   # pyright (strict on app/ and browser/) + tsc
 make test        # pytest (unit + Postgres integration on a throwaway mhc_test DB) + Vitest
 make test-browser # browser agent tests with real Chromium, in a container with no network
+make test-transcriber # the speech-to-text decoder against damaged files, in its container, no network
 make eval        # golden set against the running stack → evals/report.md + report.json
 make eval EVAL_ARGS="--reset --only s4-engineer-salary-denied,s4-hr-salary-allowed"
 ```

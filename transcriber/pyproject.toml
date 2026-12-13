@@ -12,8 +12,26 @@ dependencies = [
     "uvicorn[standard]==0.55.0",
 ]
 
+[dependency-groups]
+dev = [
+    "pyright==1.1.414",
+    "pytest==9.2.0",
+]
+
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.pyright]
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"
+include = ["main.py"]
+# Standard: av and faster-whisper ship no complete types.
+typeCheckingMode = "standard"
 
 [tool.ruff]
 line-length = 110
