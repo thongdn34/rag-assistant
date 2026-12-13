@@ -5,6 +5,10 @@ skill and experience, acceptance record, the leave requests and RFIs created by 
 (`created_by_run IS NOT NULL`), documents that are not in the seed manifest (+ their files under
 `DATA_DIR`) and the audit log. The seed then restores reference rows (leave balances, …).
 
+A document is kept only when it is a manifest entry as the seed stores it: same bytes, same ACL group and
+project, uploaded by an admin (or no uploader). Anyone can download a seed file from the repository and
+upload it elsewhere under their own title; that copy is deleted like any other upload.
+
 Run: `uv run python -m scripts.reset_demo --yes` (host, from backend/) or
 `python -m scripts.reset_demo --yes` (api container); `make reset-demo` wraps the latter.
 """
@@ -13,6 +17,7 @@ import argparse
 import asyncio
 import shutil
 import sys
+import uuid
 from pathlib import Path
 
 from sqlalchemy import Delete, delete, select, text
@@ -36,6 +41,7 @@ from app.models import (
     RunEvent,
     RunStep,
     Skill,
+    User,
 )
 from scripts.seed import load_manifest, seed_all
 
@@ -43,13 +49,28 @@ CHECKPOINT_SCHEMA = "langgraph"
 CHECKPOINT_KEEP = {"checkpoint_migrations"}
 
 
-def seed_hashes(seed_dir: Path) -> set[str]:
-    """sha256 of every document listed in the seed manifest (the documents a reset keeps)."""
+def seed_keys(seed_dir: Path) -> set[tuple[str, str, str | None]]:
+    """(sha256, ACL group, project) of every document listed in the seed manifest (what a reset keeps)."""
     return {
-        sha256_file(seed_dir / entry.file)
+        (sha256_file(seed_dir / entry.file), entry.acl_group, entry.project_code)
         for entry in load_manifest(seed_dir)
         if (seed_dir / entry.file).is_file()
     }
+
+
+async def _uploaded_documents(session: AsyncSession, seed_dir: Path) -> list[uuid.UUID]:
+    """Ids of the documents a reset deletes: everything that is not a seeded manifest entry."""
+    keep = seed_keys(seed_dir)
+    admins = set((await session.execute(select(User.id).where(User.role == "admin"))).scalars())
+    rows = await session.execute(
+        select(Document.id, Document.sha256, Document.acl_group, Document.project_code, Document.uploaded_by)
+    )
+    return [
+        row.id
+        for row in rows
+        if (row.sha256, row.acl_group, row.project_code) not in keep
+        or (row.uploaded_by is not None and row.uploaded_by not in admins)
+    ]
 
 
 async def _count_delete(session: AsyncSession, statement: Delete) -> int:
@@ -86,7 +107,6 @@ def _remove_files(root: Path, document_ids: list[str]) -> int:
 
 async def reset_demo(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -> dict[str, int]:
     """Delete demo-created rows (one transaction) and files; returns deleted counts per item."""
-    keep = seed_hashes(seed_dir)
     counts: dict[str, int] = {}
     # Rows pointing at runs with ON DELETE SET NULL go first, while `created_by_run` is still set.
     counts["rfis"] = await _count_delete(session, delete(Rfi).where(Rfi.created_by_run.is_not(None)))
@@ -103,7 +123,7 @@ async def reset_demo(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -
     counts["runs"] = await _count_delete(session, delete(Run))
     counts["conversations"] = await _count_delete(session, delete(Conversation))
     counts["checkpoint_rows"] = await _clear_checkpoints(session)
-    extra = (await session.execute(select(Document.id).where(Document.sha256.not_in(keep)))).scalars().all()
+    extra = await _uploaded_documents(session, seed_dir)
     extra_ids = [str(document_id) for document_id in extra]
     counts["documents"] = await _count_delete(session, delete(Document).where(Document.id.in_(extra)))
     counts["audit_log"] = await _count_delete(session, delete(AuditLog))

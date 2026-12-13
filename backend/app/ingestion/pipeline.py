@@ -17,7 +17,7 @@ import hashlib
 import shutil
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,6 +88,7 @@ async def register_document(
     uploaded_by: uuid.UUID | None,
     sha256: str | None = None,
     readable: Callable[[Document], bool] | None = None,
+    before_create: Callable[[], Awaitable[None]] | None = None,
 ) -> Registration:
     """Store the original and commit a `processing` document row (or return an existing one).
 
@@ -96,6 +97,9 @@ async def register_document(
     caller never learns about a copy they may not read. A previous `failed` attempt in the requested
     scope is reused: its metadata is refreshed and it is returned with `created=True` so the caller
     processes it again.
+
+    `before_create` is awaited only when a new row is about to be added (not for an existing document
+    or a retried `failed` one); raising from it stores nothing.
     """
     digest = sha256 or sha256_file(file_path)
     copies = (await session.execute(select(Document).where(Document.sha256 == digest))).scalars().all()
@@ -109,6 +113,8 @@ async def register_document(
             if copy.status != "failed" and (readable is None or readable(copy)):
                 return Registration(copy, created=False)
 
+    if same_scope is None and before_create is not None:
+        await before_create()
     document = same_scope or Document(id=uuid.uuid4(), sha256=digest)
     clean_name = safe_filename(filename)
     document.title = nfc(title).strip() or Path(clean_name).stem

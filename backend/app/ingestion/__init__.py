@@ -2,9 +2,13 @@
 
 from app.ingestion.chunking import CHUNK_CHARS, OVERLAP_CHARS, Chunk, chunk_pages, embedding_text, split_text
 from app.ingestion.extract import (
+    MAX_IMAGE_PIXELS,
+    PDF_MIME,
     SUPPORTED_MIMES,
+    ImageTooLargeError,
     PageContent,
     UnsupportedFileError,
+    check_image_size,
     count_pages,
     extract_pages,
     sniff_mime,
@@ -22,12 +26,16 @@ from app.ingestion.pipeline import (
 
 __all__ = [
     "CHUNK_CHARS",
+    "MAX_IMAGE_PIXELS",
     "OVERLAP_CHARS",
+    "PDF_MIME",
     "SUPPORTED_MIMES",
     "Chunk",
+    "ImageTooLargeError",
     "PageContent",
     "Registration",
     "UnsupportedFileError",
+    "check_image_size",
     "chunk_pages",
     "count_pages",
     "embedding_text",
