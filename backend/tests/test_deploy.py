@@ -797,3 +797,53 @@ def test_rotate_jwt_needs_the_deployments_compose_command(tmp_path: Path) -> Non
     assert result.returncode != 0
     assert "set COMPOSE" in result.stderr
     assert (secrets / "jwt_secret").read_text() == held
+
+
+# --- deploy/db-role.sh and the role it makes ---
+
+
+def test_db_role_gives_the_database_to_the_role_and_moves_the_app_to_it(tmp_path: Path) -> None:
+    deploy = Deploy(tmp_path, "db-role.sh")
+    shutil.copy(_REPO / "deploy" / "db_role.sql", tmp_path / "deploy")
+    (tmp_path / ".env").write_text("DOMAIN=agent.example.com\nAPP_DB_USER=mhc_web\n")
+    result = deploy.run(STUB_RUNNING="postgres mcp api")
+    assert result.returncode == 0, result.stderr
+    log = deploy.log.read_text()
+    assert "sql: SET mhc.app_role = 'mhc_web';" in log
+    assert log.index("CREATE ROLE") < log.index("--force-recreate --wait mcp") < log.index("--wait api")
+    assert (tmp_path / ".env").read_text() == "DOMAIN=agent.example.com\nAPP_DB_USER=mhc_web\n"
+
+
+def test_db_role_defaults_the_name_and_recreates_only_what_runs(tmp_path: Path) -> None:
+    deploy = Deploy(tmp_path, "db-role.sh")
+    shutil.copy(_REPO / "deploy" / "db_role.sql", tmp_path / "deploy")
+    result = deploy.run()
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / ".env").read_text() == "APP_DB_USER=mhc_app\n"
+    assert deploy.calls("--force-recreate") == 0
+    refused = deploy.run(APP_DB_USER="mhc'; DROP")
+    assert refused.returncode == 1 and deploy.log.read_text() == ""  # nothing was asked of compose
+
+
+def test_restore_hands_the_restored_database_to_the_applications_role(tmp_path: Path) -> None:
+    deploy = _restore(tmp_path)
+    shutil.copy(_REPO / "deploy" / "db_role.sql", tmp_path / "deploy")
+    (tmp_path / ".env").write_text("APP_DB_USER=mhc_app\n")
+    result = deploy.run("--yes", "db.dump.age", "mhc.key", AGE=str(tmp_path / "age-ok"))
+    assert result.returncode == 0, result.stderr
+    log = deploy.log.read_text()
+    assert "--no-owner" in log
+    assert log.index("sql: SET mhc.app_role = 'mhc_app';") < log.index("RENAME TO mhc")
+
+
+@pytest.mark.parametrize("secrets_overlay", [False, True])
+def test_app_db_user_is_the_role_api_and_mcp_connect_as(tmp_path: Path, secrets_overlay: bool) -> None:
+    files = _PROD_FILES + (("docker-compose.secrets.yml",) if secrets_overlay else ())
+    values = {"DOMAIN": _REQUIRED["DOMAIN"]} if secrets_overlay else _REQUIRED
+    remove = ("JWT_SECRET", "POSTGRES_PASSWORD") if secrets_overlay else ()
+    for extra, user in (("", "mhc"), ("APP_DB_USER=mhc_app\n", "mhc_app")):
+        services = _services(_render(tmp_path, *files, extra_env=extra, values=values, remove=remove))
+        for name in ("api", "mcp"):
+            for url in ("DATABASE_URL", "DATABASE_URL_SYNC"):
+                assert f"://{user}" in services[name]["environment"][url], (name, url)
+        assert services["postgres"]["environment"]["POSTGRES_USER"] == "mhc"

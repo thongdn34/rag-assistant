@@ -381,6 +381,17 @@ file counts as unset. `DATABASE_PASSWORD` is put into the database URLs, which t
 `docker-compose.secrets.yml` (last `-f` file) mounts one file per secret from `SECRETS_DIR` (from `.env`, default
 `./secrets`) into only the services that use it. Those files are plaintext on the host.
 
+**Database role** (`deploy/db-role.sh`, `deploy/db_role.sql`; off by default). `APP_DB_USER` is the role api and mcp
+log in as; unset, it is `POSTGRES_USER`, the superuser. The script creates a `NOSUPERUSER` role that owns the
+application database and its objects, creates the three extensions, moves the superuser's password verifier to the
+role and leaves the superuser with none (local socket only). `secrets.sh rotate postgres_password` changes that role,
+and `restore.sh --yes` restores without owners and runs the same SQL before the databases are swapped.
+
+**Containers in production** (`docker-compose.prod.yml`). Every service has `no-new-privileges`; api, mcp, web,
+embedder, transcriber and caddy (which gets back `NET_BIND_SERVICE`) drop all capabilities. caddy and web are on the
+network `front` with api only. caddy and postgres are built from pinned images with the distribution's security
+updates (`deploy/images/`), which CI builds and scans and Dependabot bumps.
+
 **Secrets manager** (`deploy/secrets.sh`, [SOPS](https://github.com/getsops/sops) with age; no service runs). When
 `secrets.sops.json` exists (`SECRETS_STORE`; made by `vault-init`) it is the source of every secret: each value is
 encrypted to the age recipients given at creation (this server's key and a recovery key), every change writes the

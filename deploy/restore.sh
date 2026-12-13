@@ -26,6 +26,11 @@ else
   scratch=mhc_restore
 fi
 AGE=${AGE:-age}
+# The application's own database role (deploy/db-role.sh), if this deployment has one.
+role=${APP_DB_USER:-}
+if [ -z "$role" ] && [ -f .env ]; then
+  role=$(sed -nE "s/^APP_DB_USER=[\"']?([a-z0-9_]*)[\"']?[[:space:]]*\$/\1/p" .env | tail -n 1)
+fi
 psql() {
   $COMPOSE exec -T -e PGOPTIONS=--client-min-messages=warning postgres psql -U mhc -v ON_ERROR_STOP=1 "$@"
 }
@@ -45,7 +50,8 @@ cleanup() {
 }
 psql -d postgres -qc "DROP DATABASE IF EXISTS $scratch WITH (FORCE)" -c "CREATE DATABASE $scratch"
 trap cleanup EXIT
-$AGE -d -i "$key" <"$dump" | $COMPOSE exec -T postgres pg_restore -U mhc --exit-on-error -d "$scratch"
+# Without owners, so a dump also restores where its roles do not exist.
+$AGE -d -i "$key" <"$dump" | $COMPOSE exec -T postgres pg_restore -U mhc --exit-on-error --no-owner -d "$scratch"
 
 if [ "$mode" = --check ]; then
   psql -d "$scratch" -At -F ' ' -c "
@@ -56,6 +62,10 @@ if [ "$mode" = --check ]; then
     SELECT 'audit_log', count(*) FROM audit_log"
   echo "restore check passed"
 else
+  # Everything restored belongs to the superuser; hand it to the application's role before it goes live.
+  if [ -n "$role" ]; then
+    { printf "SET mhc.app_role = '%s';\n" "$role" && cat deploy/db_role.sql; } | psql -d "$scratch" -q
+  fi
   stopped=true
   $COMPOSE stop api mcp
   # The backup predates any account disabled since it was made: note who is disabled now, before that is lost.

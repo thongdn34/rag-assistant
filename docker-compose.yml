@@ -15,8 +15,9 @@ x-backend: &backend
   env_file: .env
   environment: &backend-env
     APP_ENV: ${APP_ENV:-dev}
-    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mhc}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
-    DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-mhc}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
+    # APP_DB_USER: the role of deploy/db-role.sh, which is not a superuser. Unset, the database's own user.
+    DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-${POSTGRES_USER:-mhc}}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
+    DATABASE_URL_SYNC: postgresql://${APP_DB_USER:-${POSTGRES_USER:-mhc}}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
     EMBEDDER_URL: http://embedder:8200
     TRANSCRIBER_URL: http://transcriber:8300
     MCP_BASE_URL: http://mcp:8100

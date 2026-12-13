@@ -136,6 +136,23 @@ are limited to 5 MB and 180 seconds.
 **Microsoft Teams (optional, off by default).** A bot and a search message extension over the same agent, policy and
 approvals: app registration, bot resource, `.env` values and the app package are in [`teams/README.md`](teams/README.md).
 
+### 4.1 A database role that is not a superuser (recommended)
+
+As started above, api and mcp log in as `POSTGRES_USER`, which is a Postgres **superuser**: whoever runs code in one of
+those containers, the parser of uploaded files included, or injects SQL, can run programs in the database container
+(`COPY … FROM PROGRAM`). One command moves them to a role that owns the application database and nothing more:
+
+```bash
+COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" deploy/db-role.sh   # or set COMPOSE in deploy/backup.env
+```
+
+It creates `mhc_app` (`APP_DB_USER` in `.env` for another name), hands it the database, writes `APP_DB_USER` to `.env`
+and recreates `mcp` and `api`. No password changes: the new role takes over the database password, and the superuser is
+left **without one**, so it works over the database container's local socket only (which is what backup, restore,
+rotation and failover use). It can be run again, and on a new server it can be run before the first
+`up -d --build`. To undo: give the superuser a password again (`dcp exec postgres psql -U mhc -d mhc`, then
+`\password`), delete `APP_DB_USER` from `.env` and run `dcp up -d`.
+
 ## 5. Updates
 
 ```bash
@@ -143,6 +160,12 @@ git pull
 dcp up -d --build          # migrations run automatically when the api starts (alembic upgrade head)
 docker image prune -f
 ```
+
+`caddy` and `postgres` are built here from pinned images, with the distribution's security updates applied when the
+image is built (`deploy/images/`). A new pin arrives with `git pull` (Dependabot proposes them) and `up -d --build`
+applies it, restarting Postgres for a moment. To take updates published since the last build, about once a quarter:
+`dcp build --pull --no-cache caddy postgres && dcp up -d`. The first update onto these images also moves caddy, web
+and api onto a separate network and drops container privileges; nothing needs to be set.
 
 After updating a deployment set up before this runbook told you to leave `PUBLIC_DEMO` and `DAILY_TOKEN_BUDGET`
 commented out, remove those lines from `.env` (section 3) and run `dcp up -d`.
@@ -229,6 +252,9 @@ On another machine `--check` needs no production settings, only this repository,
 cp -n .env.example .env && docker compose up -d --wait postgres
 deploy/restore.sh --check db-<stamp>.dump.age mhc-backup.key
 ```
+
+Neither mode restores owners; `--yes` then hands the restored database to `APP_DB_USER` when there is one (section
+4.1), also for a dump made before the split or restored on a new server.
 
 `--yes` takes `COMPOSE` from `deploy/backup.env`, like the nightly job. It first reads both archives to the end, then restores into a new database and swaps it in only when that
 succeeded, so a wrong key or a damaged dump leaves the live database as it was (it needs disk space for a second
@@ -439,7 +465,8 @@ healthy; requests fail for a few seconds.
 | `deploy/secrets.sh rotate admin_password` | `api` recreated | public demo only; read it with `cat "$SECRETS_DIR/admin_password"`; admin tokens already issued last until they expire |
 
 With secrets in `.env`: change the line and `dcp up -d --force-recreate` the services above. For the database password,
-first `dcp exec postgres psql -U mhc -d mhc` and `\password` at its prompt. The replica's own password is replaced by
+first `dcp exec postgres psql -U mhc -d mhc` and `\password` at its prompt (`\password mhc_app` after section 4.1, which
+`secrets.sh rotate` does by itself). The replica's own password is replaced by
 `deploy/ha.sh init --rebuild --yes`.
 
 ### 7.5 Secrets issued elsewhere
