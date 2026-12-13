@@ -89,6 +89,7 @@ echo "$*" >>"$STUB_LOG"
 case "$*" in
   *get_settings*) echo "$STUB_PUBLIC_DEMO" ;;
   *scripts.reset_demo*) exit "${STUB_RESET_EXIT:-0}" ;;
+  *scripts.trace_eval*) exit "${STUB_TRACE_EXIT:-0}" ;;
   *pg_restore*) cat >/dev/null; exit "${STUB_RESTORE_EXIT:-0}" ;;
 esac
 """
@@ -122,7 +123,9 @@ class Deploy:
 
 def _nightly(tmp_path: Path, *, backup_exit: int) -> Deploy:
     deploy = Deploy(tmp_path, "nightly.sh")
-    _executable(tmp_path / "deploy" / "backup.sh", f"#!/bin/sh\nexit {backup_exit}\n")
+    _executable(
+        tmp_path / "deploy" / "backup.sh", f'#!/bin/sh\necho backup >>"$STUB_LOG"\nexit {backup_exit}\n'
+    )
     return deploy
 
 
@@ -130,9 +133,37 @@ def test_nightly_resets_with_the_api_stopped(tmp_path: Path) -> None:
     deploy = _nightly(tmp_path, backup_exit=0)
     assert deploy.run().returncode == 0
     lines = deploy.log.read_text().splitlines()
-    assert lines[0] == "stop api mcp erp"  # the ERP stand-in forgets its entries when it stops
-    assert lines[1] == "run --rm --no-deps -T api python -m scripts.reset_demo --yes"
-    assert lines[2:] == ["start erp api mcp"]
+    # The report reads the runs the reset deletes, so it comes before both the backup and the reset.
+    assert lines[:2] == [
+        "run --rm --no-deps -T api python -m scripts.trace_eval report --since 26h",
+        "backup",
+    ]
+    assert lines[2] == "stop api mcp erp"  # the ERP stand-in forgets its entries when it stops
+    assert lines[3] == "run --rm --no-deps -T api python -m scripts.reset_demo --yes"
+    assert lines[4:] == ["start erp api mcp"]
+
+
+@pytest.mark.parametrize(
+    ("trace_exit", "message"),
+    [("1", "A check on the stored runs failed"), ("2", "The trace report could not be made")],
+)
+def test_nightly_alerts_on_the_trace_report_and_still_backs_up_and_resets(
+    tmp_path: Path, trace_exit: str, message: str
+) -> None:
+    deploy = _nightly(tmp_path, backup_exit=0)
+    result = deploy.run(STUB_TRACE_EXIT=trace_exit)
+    assert result.returncode == 1
+    assert deploy.calls("backup") >= 1
+    assert deploy.calls("scripts.reset_demo") == deploy.calls("start erp api mcp") == 1
+    assert deploy.calls(f"scripts.send_alert MHC demo nightly job: {message}") == 1
+
+
+def test_nightly_reports_a_failed_check_and_a_failed_backup_together(tmp_path: Path) -> None:
+    deploy = _nightly(tmp_path, backup_exit=1)
+    result = deploy.run(STUB_TRACE_EXIT="1", STUB_PUBLIC_DEMO="False")
+    assert result.returncode == 1
+    assert "A check on the stored runs failed" in result.stderr
+    assert "the backup failed." in result.stderr
 
 
 def test_nightly_reads_nightly_reset_from_backup_env(tmp_path: Path) -> None:

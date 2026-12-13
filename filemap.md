@@ -85,6 +85,9 @@
 - `backend/scripts/admin_cli.py` — `python -m scripts.admin_cli skills|approve-skill <id>|reject-skill <id>|experiences|approve-experience <id>|metrics|costs|runs`: admin API from the terminal (logs in as `minh.le`)
 - `backend/app/evals/cases.py` — eval case schema (`channel`, `tags`, `origin`), `load_cases`, `case_hash`, `Observed`, `apply_event`, `evaluate`
 - `backend/scripts/run_evals.py` — golden-set runner (`make eval`): web cases log in → run → SSE → auto approve/reject; Teams cases go to `eval_teams.py`; extract cases upload a seeded scan → `evals/report.{md,json}`; `--base-url`, `--only`, `--golden`, `--reset`; exit 1 on failure, 2 on a setup error
+- `backend/app/evals/checks.py` — invariants on stored runs (`run_checks`: approved writes, role tools, readable citations, salary figures, step limit)
+- `backend/app/evals/sampling.py` — text-free `TraceShape`, three strata, hash-ordered `sample`
+- `backend/scripts/trace_eval.py` — `report --since 26h`: checks + rates + samples → `DATA_DIR/evals/trace-<time>.json`; exit 0/1/2; prunes its reports after 90 days (`make trace-eval`)
 - `backend/scripts/eval_teams.py` — Teams cases: the real `TeamsAdapter` in the runner process with `tests/teams_helpers.py` (signed token, fake connector); refuses a model other than the api's
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/contracts/` — contract comparison (`docs.compare_contract`): `segment.py` (clause split, pairing and the annex/signature passages that are not compared; pure), `service.py` (ACL, admin-uploaded company template, budget, one judgement call, reporting rule, fenced result + citation hits), `schema.py`, `mock.py`
@@ -96,7 +99,7 @@
 - `browser/tests/` — guard, proxy, grant and hostile-page tests (a fake ERP that redirects, pulls off-site subresources or changes the form); Chromium cases run with `make test-browser`
 - `erp/` — the fictional ERP (`main.py`, standard library only: login, timesheet and material requisition forms with planted page injection and off-site subresources; in-memory entries), Dockerfile
 - `backend/tests/test_run_evals.py` — eval checks: `approval_args`, refusals, sent Teams text, extraction fields
-- `backend/tests/test_eval_cases.py` — lint of the committed cases (tags, expectations, no personal data beyond the seed); `tests/db/test_eval_teams_db.py` runs every Teams case on the mock
+- `backend/tests/test_eval_cases.py` — lint of the committed cases (tags, expectations, no personal data beyond the seed); `tests/db/test_eval_teams_db.py` runs every Teams case on the mock; `tests/db/test_trace_eval_db.py` plants one break per invariant and checks the report holds no text
 - `backend/app/transcription/` — speech to text behind `TRANSCRIBER_PROVIDER`: `base.py` (`Transcriber`, `Transcript`, error messages), `mock.py` (seed sample → its script, else a placeholder line), `whisper.py` (HTTP client of the `transcriber` service), `audio.py` (magic-byte sniffing, WAV duration)
 - `backend/app/meetings/` — meeting minutes: `service.py` (access, register, background processing: transcribe → delete audio → budget → one structured call → code checks; minutes text for the tool), `linking.py` (pure: owner → employee, task → RFI, due date), `schema.py`, `mock.py` (mock minutes responder)
 - `backend/app/teams/` — Microsoft Teams adapter (off unless `TEAMS_ENABLED`): `auth.py` (Bot Framework token, key set cache, `serviceUrl` checks), `service.py` (`TeamsAdapter`: user map, chat runs, approval buttons, message extension), `cards.py` (Adaptive Cards), `connector.py` (bot token + outbound activities through the Teams SDK client), `factory.py` (built from settings)
@@ -164,7 +167,7 @@
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
 - `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
-- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in; and restore check), nightly backup + demo reset + failure alert
+- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in; and restore check), nightly trace report + backup + demo reset + failure alert
 - `backend/scripts/send_alert.py` — `python -m scripts.send_alert "…"`: post an operations alert to `ALERT_WEBHOOK_URL` (used by `nightly.sh`)
 - `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), `nightly.sh`/`restore.sh` against stand-ins, the alert script
 - `.github/workflows/uptime.yml` — health check of the hosted demo when the `DEMO_URL` repository variable is set
