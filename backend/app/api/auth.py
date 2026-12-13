@@ -1,10 +1,11 @@
 """Demo authentication (SPEC §7): `POST /auth/demo-login {username}` → `{token, user}` and `GET /me`."""
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession, user_context_from_row
+from app.api.limits import limit_login
 from app.audit import record
 from app.core.security import create_user_token
 from app.models import Department, User
@@ -44,7 +45,7 @@ class LoginResponse(BaseModel):
     user: UserOut
 
 
-@router.post("/auth/demo-login")
+@router.post("/auth/demo-login", dependencies=[Depends(limit_login)])
 async def demo_login(body: DemoLoginRequest, session: DbSession) -> LoginResponse:
     row = (
         await session.execute(

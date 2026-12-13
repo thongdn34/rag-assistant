@@ -34,8 +34,8 @@ class Document(Base):
     title: Mapped[str] = mapped_column(Text)
     filename: Mapped[str] = mapped_column(Text)
     mime: Mapped[str] = mapped_column(Text)
-    sha256: Mapped[str | None] = mapped_column(Text, unique=True)
-    """Hex sha256 of the original file; ingestion is idempotent on it."""
+    sha256: Mapped[str | None] = mapped_column(Text, index=True)
+    """Hex sha256 of the original file; ingestion is idempotent on it within one access scope."""
     project_code: Mapped[str | None] = mapped_column(
         Text, ForeignKey("projects.code", ondelete="SET NULL"), index=True
     )
@@ -53,6 +53,13 @@ class Document(Base):
     __table_args__ = (
         CheckConstraint(in_check("acl_group", ACL_GROUPS), name="acl_group"),
         CheckConstraint(in_check("status", DOCUMENT_STATUSES), name="status"),
+        UniqueConstraint(
+            "sha256",
+            "acl_group",
+            "project_code",
+            name="uq_documents_sha256_scope",
+            postgresql_nulls_not_distinct=True,
+        ),
     )
 
 

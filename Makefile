@@ -62,10 +62,10 @@ fmt:
 
 ## Local dev servers (postgres/embedder from `make up` or `docker compose up -d postgres embedder`)
 dev-api:
-	$(BACKEND) uv run --env-file ../.env uvicorn app.main:app --reload --port 8000
+	$(BACKEND) APP_ENV=$${APP_ENV:-dev} uv run --env-file ../.env uvicorn app.main:app --reload --port 8000
 
 dev-mcp:
-	$(BACKEND) uv run --env-file ../.env uvicorn app.mcp_main:app --reload --port 8100
+	$(BACKEND) APP_ENV=$${APP_ENV:-dev} uv run --env-file ../.env uvicorn app.mcp_main:app --reload --port 8100
 
 dev-web:
 	$(WEB) pnpm dev

@@ -17,11 +17,12 @@ import hashlib
 import shutil
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import structlog
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,7 +72,7 @@ def resolve_data_path(relative: str) -> Path | None:
 class Registration:
     document: Document
     created: bool
-    """False when a document with the same content already existed (and was not in a failed state)."""
+    """False when an existing document with the same content is returned."""
 
 
 async def register_document(
@@ -86,18 +87,29 @@ async def register_document(
     acl_group: str,
     uploaded_by: uuid.UUID | None,
     sha256: str | None = None,
+    readable: Callable[[Document], bool] | None = None,
 ) -> Registration:
-    """Store the original and commit a `processing` document row (or return the existing one).
+    """Store the original and commit a `processing` document row (or return an existing one).
 
-    A previous `failed` attempt for the same bytes is reused: its metadata is refreshed and it is
-    returned with `created=True` so the caller processes it again.
+    The same bytes are stored once per access scope (ACL group + project). An existing document is
+    returned when it is in the requested scope, or in another scope that `readable` accepts, so a
+    caller never learns about a copy they may not read. A previous `failed` attempt in the requested
+    scope is reused: its metadata is refreshed and it is returned with `created=True` so the caller
+    processes it again.
     """
     digest = sha256 or sha256_file(file_path)
-    existing = (await session.execute(select(Document).where(Document.sha256 == digest))).scalar_one_or_none()
-    if existing is not None and existing.status != "failed":
-        return Registration(existing, created=False)
+    copies = (await session.execute(select(Document).where(Document.sha256 == digest))).scalars().all()
+    same_scope = next(
+        (d for d in copies if d.acl_group == acl_group and d.project_code == project_code), None
+    )
+    if same_scope is not None and same_scope.status != "failed":
+        return Registration(same_scope, created=False)
+    if same_scope is None:
+        for copy in copies:
+            if copy.status != "failed" and (readable is None or readable(copy)):
+                return Registration(copy, created=False)
 
-    document = existing or Document(id=uuid.uuid4(), sha256=digest)
+    document = same_scope or Document(id=uuid.uuid4(), sha256=digest)
     clean_name = safe_filename(filename)
     document.title = nfc(title).strip() or Path(clean_name).stem
     document.filename = clean_name
@@ -116,12 +128,33 @@ async def register_document(
     try:
         await session.commit()
     except IntegrityError:
-        # Lost a race with a concurrent upload of the same bytes.
+        # Lost a race with a concurrent upload of the same bytes into the same scope.
         await session.rollback()
         await asyncio.to_thread(shutil.rmtree, upload_dir, True)
-        winner = (await session.execute(select(Document).where(Document.sha256 == digest))).scalar_one()
+        winner = (
+            await session.execute(
+                select(Document).where(
+                    Document.sha256 == digest,
+                    Document.acl_group == acl_group,
+                    Document.project_code.is_not_distinct_from(project_code),
+                )
+            )
+        ).scalar_one()
         return Registration(winner, created=False)
     return Registration(document, created=True)
+
+
+async def fail_interrupted_documents(session: AsyncSession) -> int:
+    """Mark documents left in `processing` by a previous process as failed, so a re-upload retries."""
+    result = await session.execute(
+        update(Document)
+        .where(Document.status == "processing")
+        .values(status="failed", error="Interrupted: the server stopped while processing the file.")
+        .returning(Document.id)
+    )
+    interrupted = len(result.all())
+    await session.commit()
+    return interrupted
 
 
 def _store_original(source: Path, target: Path) -> None:

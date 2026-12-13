@@ -14,13 +14,13 @@ import pytest
 from httpx import AsyncClient
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import load_user_context
 from app.core.settings import get_settings
 from app.embeddings import EmbeddingKind, Embeddings, HashEmbeddings
-from app.ingestion import ingest_document
+from app.ingestion import fail_interrupted_documents, ingest_document
 from app.models import AuditLog, Chunk, Document, DocumentPage, User
 from app.policy import UserContext
 from app.search import hybrid_search
@@ -341,15 +341,19 @@ async def test_upload_flow(
         denied = await client.post("/documents", headers=engineer, data=bad_form, files=files)
         assert denied.status_code == 403, bad_form
 
-    # Same bytes as a document the uploader cannot read → 409, nothing revealed.
+    # Same bytes as a document the uploader cannot read → an ordinary new upload, nothing revealed.
     salary_bytes = (get_settings().seed_dir / SALARY).read_bytes()
-    conflict = await client.post(
+    own_copy = await client.post(
         "/documents",
         headers=engineer,
         data={"doc_type": "policy", "acl_group": "all-staff"},
         files={"file": ("x.pdf", salary_bytes, "application/pdf")},
     )
-    assert conflict.status_code == 409 and str(docs[SALARY].id) not in conflict.text
+    assert own_copy.status_code == 202, own_copy.text
+    assert own_copy.json()["id"] != str(docs[SALARY].id)
+    assert str(docs[SALARY].id) not in own_copy.text
+    await session.execute(delete(Document).where(Document.id == uuid.UUID(own_copy.json()["id"])))
+    await session.commit()
 
     bad_type = await client.post(
         "/documents",
@@ -362,3 +366,31 @@ async def test_upload_flow(
         "/documents", headers=engineer, data={"doc_type": "note", "acl_group": "everyone"}, files=files
     )
     assert bad_acl.status_code == 422
+
+
+async def test_login_is_rate_limited(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RATE_LIMIT_LOGIN", "2")
+    get_settings.cache_clear()
+    for _ in range(2):
+        assert (await client.post("/auth/demo-login", json={"username": "an.nguyen"})).status_code == 200
+    blocked = await client.post("/auth/demo-login", json={"username": "an.nguyen"})
+    assert blocked.status_code == 429 and int(blocked.headers["retry-after"]) > 0
+
+
+async def test_interrupted_documents_become_retryable(seeded: None, session: AsyncSession) -> None:
+    stuck = Document(
+        title="stuck",
+        filename="stuck.pdf",
+        mime="application/pdf",
+        sha256="0" * 64,
+        doc_type="note",
+        acl_group="all-staff",
+        status="processing",
+    )
+    session.add(stuck)
+    await session.commit()
+    assert await fail_interrupted_documents(session) >= 1
+    await session.refresh(stuck)
+    assert stuck.status == "failed" and stuck.error is not None
+    await session.execute(delete(Document).where(Document.id == stuck.id))
+    await session.commit()

@@ -25,6 +25,7 @@ from app.api.health import router as health_router
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.logging import configure_logging
 from app.core.settings import get_settings
+from app.ingestion import fail_interrupted_documents
 from app.llm.chat import create_chat_model
 
 
@@ -41,6 +42,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         )
         service = AgentService(deps, checkpointer)
         await service.recover_orphans()
+        async with session_factory() as session:
+            await fail_interrupted_documents(session)
         app.state.agent = service
         try:
             yield
