@@ -25,8 +25,9 @@ from app.models import (
     Skill,
     User,
 )
+from scripts import reset_demo as reset_script
 from scripts.reset_demo import main, reset_demo, seed_keys
-from scripts.seed import seed_all
+from scripts.seed import SeedSummary, seed_all
 
 
 def _write_manifest(seed_dir: Path) -> bytes:
@@ -209,6 +210,25 @@ async def test_reset_demo_deletes_a_visitor_copy_of_a_seed_file_in_the_seeded_sc
         deleted = await reset_demo(s, seed_dir=seed_dir, data_dir=tmp_path / "data")
         await seed_all(s, documents=False)
     assert deleted["documents"] == 1
+
+
+def test_the_reset_fails_when_the_seed_leaves_a_document_unindexed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def deleted(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -> dict[str, int]:
+        return {"runs": 2}
+
+    async def seeded_without(session: AsyncSession) -> SeedSummary:
+        return SeedSummary(counts={"users": 3}, unready=["spec.pdf: failed"])
+
+    monkeypatch.setattr(reset_script, "reset_demo", deleted)
+    monkeypatch.setattr(reset_script, "seed_all", seeded_without)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--yes"])
+    assert stopped.value.code == 1
+    out, err = capsys.readouterr()
+    assert "demo reset done" not in out
+    assert "spec.pdf: failed" in err and "run the reset again" in err
 
 
 def test_reset_demo_requires_yes() -> None:

@@ -483,6 +483,14 @@ async def seed_meetings(session: AsyncSession, *, seed_dir: Path | None = None) 
     return meetings
 
 
+def unready_message(unready: list[str], rerun: str) -> str:
+    """Why a seed that left documents unindexed failed, and what to do."""
+    return (
+        f"{len(unready)} seed document(s) not indexed ({'; '.join(unready)}): see the errors above (the "
+        f"embedder and EMBEDDINGS_PROVIDER, or Tesseract) and run {rerun} again"
+    )
+
+
 async def table_counts(session: AsyncSession) -> dict[str, int]:
     counts: dict[str, int] = {}
     for model in (Department, Employee, User, LeaveBalance, Salary, Project, ProgressItem, Rfi):
@@ -512,11 +520,7 @@ async def _main() -> None:
     print("seed complete:", ", ".join(f"{name}={count}" for name, count in summary.counts.items()))
     if summary.unready:
         # Searching and citing would fail much later with a misleading message: fail here, with the cause.
-        print(
-            f"{len(summary.unready)} seed document(s) not indexed ({'; '.join(summary.unready)}): see the "
-            "errors above (the embedder and EMBEDDINGS_PROVIDER, or Tesseract) and run the seed again",
-            file=sys.stderr,
-        )
+        print(unready_message(summary.unready, "the seed"), file=sys.stderr)
         sys.exit(1)
 
 
