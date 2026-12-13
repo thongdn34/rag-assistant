@@ -28,6 +28,23 @@ def test_env_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.embeddings_provider == "hash"
 
 
+@pytest.mark.parametrize("secret", ["change-me-local-dev-only-use-at-least-32-bytes", "short"])
+def test_weak_jwt_secret_is_refused_outside_dev(monkeypatch: pytest.MonkeyPatch, secret: str) -> None:
+    monkeypatch.setenv("JWT_SECRET", secret)
+    monkeypatch.setenv("APP_ENV", "prod")
+    with pytest.raises(ValueError, match="JWT_SECRET"):
+        Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+    monkeypatch.setenv("APP_ENV", "dev")
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+    assert settings.jwt_secret.get_secret_value() == secret
+
+
+def test_app_env_defaults_to_prod(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv("JWT_SECRET", "a" * 64)
+    assert Settings(_env_file=None).app_env == "prod"  # pyright: ignore[reportCallIssue]
+
+
 def test_invalid_provider_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     with pytest.raises(ValueError):

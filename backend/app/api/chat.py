@@ -18,6 +18,7 @@ from app import learning
 from app.agent.events import TERMINAL_EVENTS
 from app.agent.service import AgentService
 from app.api.deps import CurrentUser, DbSession, SessionFactory
+from app.api.limits import limit_chat
 from app.core.errors import Conflict, NotFound
 from app.core.logging import get_logger
 from app.models import Conversation, Feedback, Message, Run
@@ -59,7 +60,7 @@ class RunCreated(BaseModel):
     conversation_id: uuid.UUID
 
 
-@router.post("/chat/runs", status_code=status.HTTP_201_CREATED)
+@router.post("/chat/runs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_chat)])
 async def create_run(body: RunCreate, ctx: CurrentUser, agent: Agent) -> RunCreated:
     if not body.message.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tin nhắn không được để trống.")
@@ -181,7 +182,7 @@ async def _learn_from_feedback(
     return None
 
 
-@router.post("/runs/{run_id}/feedback")
+@router.post("/runs/{run_id}/feedback", dependencies=[Depends(limit_chat)])
 async def give_feedback(
     run_id: uuid.UUID,
     body: FeedbackIn,

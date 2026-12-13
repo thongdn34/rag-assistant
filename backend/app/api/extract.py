@@ -14,12 +14,13 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, DbSession
 from app.api.documents import MAX_UPLOAD_BYTES, spool_upload
+from app.api.limits import limit_upload
 from app.audit import record as audit_record
 from app.core.errors import AccessDenied, Conflict, DomainError, InvalidInput, NotFound
 from app.core.settings import get_settings
@@ -110,7 +111,7 @@ async def _target_project(session: AsyncSession, ctx: UserContext, project_code:
     return project
 
 
-@router.post("/acceptance-record")
+@router.post("/acceptance-record", dependencies=[Depends(limit_upload)])
 async def upload_and_extract(
     request: Request,
     ctx: CurrentUser,
@@ -138,15 +139,14 @@ async def upload_and_extract(
             acl_group=f"project-{project}",
             uploaded_by=ctx.user_id,
             sha256=sha256,
+            readable=lambda existing: can_read_document(
+                ctx, acl_group=existing.acl_group, project_code=existing.project_code
+            ),
         )
     finally:
         await asyncio.to_thread(tmp_path.unlink, True)
 
     document = registration.document
-    if not registration.created and not can_read_document(
-        ctx, acl_group=document.acl_group, project_code=document.project_code
-    ):
-        raise HTTPException(status.HTTP_409_CONFLICT, "Tài liệu này đã tồn tại trong hệ thống.")
     await _audit(
         session,
         ctx,

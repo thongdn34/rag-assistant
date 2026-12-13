@@ -10,6 +10,7 @@ from app.ingestion.extract import (
 )
 from app.ingestion.pipeline import (
     Registration,
+    fail_interrupted_documents,
     ingest_document,
     process_document,
     register_document,
@@ -29,6 +30,7 @@ __all__ = [
     "chunk_pages",
     "embedding_text",
     "extract_pages",
+    "fail_interrupted_documents",
     "ingest_document",
     "process_document",
     "register_document",

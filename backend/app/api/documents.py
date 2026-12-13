@@ -18,6 +18,7 @@ import structlog
 from fastapi import (
     APIRouter,
     BackgroundTasks,
+    Depends,
     File,
     Form,
     HTTPException,
@@ -32,6 +33,7 @@ from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import CurrentUser, DbSession, SessionFactory
+from app.api.limits import limit_upload
 from app.audit import record
 from app.core.settings import get_settings
 from app.ingestion import (
@@ -194,7 +196,7 @@ async def spool_upload(upload: UploadFile, directory: Path) -> tuple[Path, str, 
         raise _error(exc.code, exc.detail) from exc
 
 
-@router.post("", status_code=status.HTTP_202_ACCEPTED)
+@router.post("", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(limit_upload)])
 async def upload_document(
     request: Request,
     response: Response,
@@ -211,7 +213,7 @@ async def upload_document(
     """Store the file, register the document (`processing`) and ingest it in a background task.
 
     202 for a new document; 200 with the existing document when the same bytes were already uploaded
-    (409 if that existing document is not readable by the caller).
+    and the caller may read that copy. Copies the caller may not read are never revealed.
     """
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD:
@@ -245,13 +247,12 @@ async def upload_document(
             acl_group=acl_group,
             uploaded_by=ctx.user_id,
             sha256=sha256,
+            readable=lambda existing: _can_read(ctx, existing),
         )
     finally:
         await asyncio.to_thread(tmp_path.unlink, True)
 
     doc = registration.document
-    if not registration.created and not _can_read(ctx, doc):
-        raise _error(status.HTTP_409_CONFLICT, "Tài liệu này đã tồn tại trong hệ thống.")
     await record(
         session,
         source="api",

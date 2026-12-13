@@ -38,6 +38,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
+      APP_ENV: dev
       LLM_PROVIDER: mock
       EMBEDDINGS_PROVIDER: hash
       TEST_DATABASE_URL: postgresql+asyncpg://mhc:mhc@localhost:5432/mhc_test

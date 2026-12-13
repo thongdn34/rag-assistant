@@ -4,6 +4,7 @@
 # Requires in .env: DOMAIN, JWT_SECRET, POSTGRES_PASSWORD, ANTHROPIC_API_KEY.
 
 x-prod-backend-env: &prod-backend-env
+  APP_ENV: prod
   LLM_PROVIDER: anthropic
   EMBEDDINGS_PROVIDER: bge
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
@@ -22,7 +23,10 @@ services:
   api:
     ports: !reset []
     restart: always
-    environment: *prod-backend-env
+    environment:
+      <<: *prod-backend-env
+      # Only Caddy can reach the api, so its X-Forwarded-For (the real client IP) is trusted.
+      FORWARDED_ALLOW_IPS: "*"
 
   mcp:
     ports: !reset []

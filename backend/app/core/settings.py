@@ -4,11 +4,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Repo checkout layout: backend/app/core/settings.py → repo root is three levels above `app/`.
 _REPO_SEED_DIR = Path(__file__).resolve().parents[3] / "data" / "seed"
+
+# Placeholders shipped in this repo; anyone can sign a token with them.
+_PLACEHOLDER_SECRET_MARKER = "change-me"
+_MIN_JWT_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -18,10 +22,18 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://mhc:mhc@localhost:5432/mhc"
     database_url_sync: str | None = None
 
+    # "dev" accepts the placeholder JWT secret; anything else must bring its own.
+    app_env: Literal["dev", "prod"] = "prod"
+
     # Auth
     jwt_secret: SecretStr = SecretStr("change-me-in-env")
     jwt_ttl_minutes: int = 480
     service_jwt_ttl_seconds: int = 60
+
+    # Request limits per minute (per client IP for login, per user for the rest); 0 turns a limit off.
+    rate_limit_login: int = 30
+    rate_limit_chat: int = 30
+    rate_limit_upload: int = 20
 
     # LLM
     llm_provider: Literal["anthropic", "mock"] = "mock"
@@ -56,6 +68,17 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
+
+    @model_validator(mode="after")
+    def _require_real_secret_outside_dev(self) -> "Settings":
+        secret = self.jwt_secret.get_secret_value()
+        weak = _PLACEHOLDER_SECRET_MARKER in secret or len(secret) < _MIN_JWT_SECRET_LENGTH
+        if self.app_env != "dev" and weak:
+            raise ValueError(
+                "JWT_SECRET is a placeholder or shorter than 32 characters. Set a random one "
+                "(openssl rand -hex 32), or APP_ENV=dev for local development."
+            )
+        return self
 
     @property
     def checkpointer_url(self) -> str:
