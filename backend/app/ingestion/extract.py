@@ -3,6 +3,10 @@
 Pure CPU/subprocess work; call `extract_pages` (async, runs in a worker thread). pdfium is not thread-safe,
 so all pdfium calls for one document happen in that single thread; only the Tesseract subprocesses run in
 parallel.
+
+Memory is bounded whatever the file declares: a rendered page is at most `MAX_VIEW_PX` (viewer) /
+`MAX_OCR_PX` (OCR) on its longest side, at most `OCR_WORKERS` OCR bitmaps exist at a time, and images above
+`MAX_IMAGE_PIXELS` are refused.
 """
 
 import asyncio
@@ -29,7 +33,11 @@ OCR_DPI = 300
 OCR_LANG = "vie+eng"
 OCR_WORKERS = 4
 MAX_VIEW_PX = 2000
-"""Longest side of the stored viewer PNG for image uploads."""
+"""Longest side of the stored viewer PNG. An A4 page at 150 dpi (1754 px) is not scaled down."""
+MAX_OCR_PX = 5000
+"""Longest side of the image given to Tesseract. A4 and A3 pages at 300 dpi (3508, 4961 px) fit."""
+MAX_IMAGE_PIXELS = 50_000_000
+"""Largest accepted PNG/JPEG upload (an A4 scan at 600 dpi is 35 million pixels)."""
 _PDFIUM_LOCK = threading.Lock()
 """pdfium is not thread-safe, so every use of it holds this lock."""
 
@@ -41,6 +49,10 @@ SUPPORTED_MIMES = (PDF_MIME, PNG_MIME, JPEG_MIME)
 
 class UnsupportedFileError(ValueError):
     """The bytes are not a PDF, PNG or JPEG."""
+
+
+class ImageTooLargeError(ValueError):
+    """The image declares more than `MAX_IMAGE_PIXELS` pixels."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,10 +131,16 @@ def _ocr_many(images: list[Image.Image]) -> list[tuple[str, float | None]]:
         return list(pool.map(ocr_image, images))
 
 
-def _render(page: pdfium.PdfPage, dpi: int, *, grayscale: bool = False) -> Image.Image:
+def _render(page: pdfium.PdfPage, dpi: int, max_px: int, *, grayscale: bool = False) -> Image.Image:
+    """Render at `dpi`, scaled down when the longest side would exceed `max_px`.
+
+    The page size is whatever the file says (a few hundred bytes can declare a 5 m page), so it must not
+    decide how much memory the bitmap takes.
+    """
     # pypdfium2's render() is only partially annotated (scale: int, Unknown return); fractional scales work.
     render = cast(Callable[..., Any], page.render)  # pyright: ignore[reportUnknownMemberType]
-    bitmap = render(scale=dpi / 72, grayscale=grayscale)
+    scale = min(dpi / 72, max_px / max(page.get_size()))
+    bitmap = render(scale=scale, grayscale=grayscale)
     try:
         return cast(Image.Image, bitmap.to_pil()).copy()
     finally:
@@ -147,38 +165,57 @@ def count_pages(path: Path, mime: str) -> int:
 def extract_pdf_pages(path: Path, ocr: OcrMany = _ocr_many) -> list[PageContent]:
     texts: list[str] = []
     views: list[bytes] = []
-    ocr_inputs: dict[int, Image.Image] = {}
+    ocr_results: dict[int, tuple[str, float | None]] = {}
+    pending: dict[int, Image.Image] = {}
+
+    def run_ocr() -> None:
+        """OCR the waiting pages and drop their bitmaps (outside the pdfium lock)."""
+        if pending:
+            ocr_results.update(zip(pending, ocr(list(pending.values())), strict=True))
+            pending.clear()
+
     with _PDFIUM_LOCK:
-        _read_pdf(path, texts, views, ocr_inputs)
-
-    return _with_ocr(texts, views, ocr_inputs, ocr)
-
-
-def _read_pdf(path: Path, texts: list[str], views: list[bytes], ocr_inputs: dict[int, Image.Image]) -> None:
-    pdf = pdfium.PdfDocument(str(path))
+        pdf = pdfium.PdfDocument(str(path))
+        page_count = len(pdf)
     try:
-        for index in range(len(pdf)):
-            page = pdf[index]
-            try:
-                textpage = page.get_textpage()
-                try:
-                    text = tidy_text(textpage.get_text_range())
-                finally:
-                    textpage.close()
-                views.append(_png_bytes(_render(page, VIEW_DPI)))
-                if non_space_len(text) < MIN_TEXT_CHARS:
-                    ocr_inputs[index] = _render(page, OCR_DPI, grayscale=True)
-                texts.append(text)
-            finally:
-                page.close()
+        for index in range(page_count):
+            with _PDFIUM_LOCK:
+                text, view, ocr_input = _read_page(pdf, index)
+            texts.append(text)
+            views.append(view)
+            if ocr_input is not None:
+                pending[index] = ocr_input
+                del ocr_input
+            if len(pending) >= OCR_WORKERS:
+                run_ocr()
+        run_ocr()
     finally:
-        pdf.close()
+        with _PDFIUM_LOCK:
+            pdf.close()
+    return _merge_pages(texts, views, ocr_results)
 
 
-def _with_ocr(
-    texts: list[str], views: list[bytes], ocr_inputs: dict[int, Image.Image], ocr: OcrMany
+def _read_page(pdf: pdfium.PdfDocument, index: int) -> tuple[str, bytes, Image.Image | None]:
+    """Text layer, viewer PNG and, for a page without enough text, the bitmap to OCR."""
+    page = pdf[index]
+    try:
+        textpage = page.get_textpage()
+        try:
+            text = tidy_text(textpage.get_text_range())
+        finally:
+            textpage.close()
+        view = _png_bytes(_render(page, VIEW_DPI, MAX_VIEW_PX))
+        ocr_input = None
+        if non_space_len(text) < MIN_TEXT_CHARS:
+            ocr_input = _render(page, OCR_DPI, MAX_OCR_PX, grayscale=True)
+        return text, view, ocr_input
+    finally:
+        page.close()
+
+
+def _merge_pages(
+    texts: list[str], views: list[bytes], ocr_results: dict[int, tuple[str, float | None]]
 ) -> list[PageContent]:
-    ocr_results = dict(zip(ocr_inputs, ocr(list(ocr_inputs.values())), strict=True))
     pages: list[PageContent] = []
     for index, text in enumerate(texts):
         if index in ocr_results:
@@ -199,10 +236,23 @@ def _with_ocr(
     return pages
 
 
+def check_image_size(path: Path) -> None:
+    """Raise `ImageTooLargeError` from the header alone, before any pixel is decoded."""
+    try:
+        with Image.open(path) as opened:
+            width, height = opened.size
+    except Image.DecompressionBombError as exc:
+        raise ImageTooLargeError(str(exc)) from exc
+    if width * height > MAX_IMAGE_PIXELS:
+        raise ImageTooLargeError(f"image is {width}x{height} pixels (limit {MAX_IMAGE_PIXELS})")
+
+
 def extract_image_page(path: Path) -> list[PageContent]:
+    check_image_size(path)
     with Image.open(path) as opened:
         oriented = ImageOps.exif_transpose(opened)
         image = oriented.convert("RGB") if oriented.mode not in ("RGB", "L") else oriented.copy()
+    image.thumbnail((MAX_OCR_PX, MAX_OCR_PX))  # only ever shrinks
     text, confidence = ocr_image(image)
     view = image.copy()
     view.thumbnail((MAX_VIEW_PX, MAX_VIEW_PX))

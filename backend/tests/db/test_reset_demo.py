@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import (
@@ -23,7 +23,7 @@ from app.models import (
     Skill,
     User,
 )
-from scripts.reset_demo import main, reset_demo, seed_hashes
+from scripts.reset_demo import main, reset_demo, seed_keys
 from scripts.seed import seed_all
 
 
@@ -63,17 +63,25 @@ async def test_reset_demo_deletes_activity_and_keeps_seed(
     seed_dir = tmp_path / "seed"
     seed_dir.mkdir()
     _write_manifest(seed_dir)
-    (kept_hash,) = seed_hashes(seed_dir)
+    ((kept_hash, _, _),) = seed_keys(seed_dir)
     data_dir = tmp_path / "data"
 
     async with sessionmaker() as s:
         user = (await s.execute(select(User).where(User.username == "an.nguyen"))).scalar_one()
         employee = (await s.execute(select(Employee).where(Employee.id == user.employee_id))).scalar_one()
+        admin = (await s.execute(select(User).where(User.username == "minh.le"))).scalar_one()
         conversation = Conversation(id=uuid.uuid4(), user_id=user.id, title="Demo")
         run = Run(id=uuid.uuid4(), conversation_id=conversation.id, user_id=user.id, status="completed")
-        kept = _document(kept_hash, user.id)
+        kept = _document(kept_hash, admin.id)
         extra = _document("f" * 64, user.id)
-        s.add_all([conversation, kept, extra])
+        # A visitor's upload of the seed file's own bytes: into another scope, or as the seeded scope's
+        # row (when the seeded one had failed and was retried).
+        elsewhere = _document(kept_hash, user.id)
+        elsewhere.acl_group, elsewhere.title = "project-MHC-A", "visitor title"
+        elsewhere.project_code = "MHC-A"
+        other_project = _document(kept_hash, user.id)
+        other_project.project_code, other_project.title = "MHC-B", "visitor title"
+        s.add_all([conversation, kept, extra, elsewhere, other_project])
         await s.flush()
         s.add(run)
         await s.flush()
@@ -122,7 +130,7 @@ async def test_reset_demo_deletes_activity_and_keeps_seed(
 
     assert deleted["runs"] == 1 and deleted["conversations"] == 1 and deleted["messages"] == 1
     assert deleted["rfis"] == 1 and deleted["leave_requests"] == 1 and deleted["skills"] == 1
-    assert deleted["documents"] == 1 and deleted["document_folders"] == 2
+    assert deleted["documents"] == 3 and deleted["document_folders"] == 2
     assert deleted["audit_log"] >= 1
     assert not (data_dir / "pages" / extra_id).exists()
 
@@ -139,6 +147,24 @@ async def test_reset_demo_deletes_activity_and_keeps_seed(
             )
         ).scalar_one()
         assert balance.used == 4  # restored by the seed
+
+
+async def test_reset_demo_deletes_a_visitor_copy_of_a_seed_file_in_the_seeded_scope(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: None, tmp_path: Path
+) -> None:
+    seed_dir = tmp_path / "seed"
+    seed_dir.mkdir()
+    _write_manifest(seed_dir)
+    ((kept_hash, _, _),) = seed_keys(seed_dir)
+    async with sessionmaker() as s:
+        await s.execute(delete(Document))
+        user = (await s.execute(select(User).where(User.username == "an.nguyen"))).scalar_one()
+        s.add(_document(kept_hash, user.id))
+        await s.commit()
+    async with sessionmaker() as s:
+        deleted = await reset_demo(s, seed_dir=seed_dir, data_dir=tmp_path / "data")
+        await seed_all(s, documents=False)
+    assert deleted["documents"] == 1
 
 
 def test_reset_demo_requires_yes() -> None:

@@ -20,7 +20,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.graph import DAILY_BUDGET_BLOCKED
 from app.api.deps import CurrentUser, DbSession
-from app.api.documents import MAX_UPLOAD_BYTES, enforce_demo_limits, spool_upload
+from app.api.documents import (
+    MAX_UPLOAD_BYTES,
+    enforce_demo_limits,
+    enforce_demo_upload_count,
+    lock_demo_uploads,
+    spool_upload,
+)
 from app.api.limits import limit_upload
 from app.audit import daily_budget_spent
 from app.audit import record as audit_record
@@ -99,17 +105,24 @@ async def _require_tool(session: AsyncSession, ctx: UserContext, tool: str, args
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=decision.reason)
 
 
+async def _refuse_project(session: AsyncSession, ctx: UserContext, project: str) -> HTTPException:
+    reason = project_denied_reason(project)
+    args = {"project_code": project[:40]}
+    await _audit(session, ctx, "tool_denied", EXTRACT_TOOL, args, detail=reason[:200])
+    return HTTPException(status.HTTP_403_FORBIDDEN, reason)
+
+
 async def _target_project(session: AsyncSession, ctx: UserContext, project_code: str | None) -> str:
     project = (project_code or "").strip() or (ctx.project_codes[0] if ctx.project_codes else None)
     if project is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Vui lòng chọn dự án cho biên bản.")
     if not can_access_project(ctx, project):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, project_denied_reason(project))
+        raise await _refuse_project(session, ctx, project)
     if await session.get(Project, project) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Dự án {project} không tồn tại.")
     acl_group = f"project-{project}"
     if acl_group not in ACL_GROUPS or not can_read_acl(ctx, acl_group):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, project_denied_reason(project))
+        raise await _refuse_project(session, ctx, project)
     return project
 
 
@@ -130,7 +143,8 @@ async def upload_and_extract(
     filename = safe_filename(file.filename or "bien-ban.pdf")
     tmp_path, sha256, mime = await spool_upload(file, get_settings().data_dir / "tmp")
     try:
-        await enforce_demo_limits(session, tmp_path, mime)
+        await enforce_demo_limits(tmp_path, mime)
+        await lock_demo_uploads(session)
         registration = await register_document(
             session,
             file_path=tmp_path,
@@ -145,6 +159,7 @@ async def upload_and_extract(
             readable=lambda existing: can_read_document(
                 ctx, acl_group=existing.acl_group, project_code=existing.project_code
             ),
+            before_create=lambda: enforce_demo_upload_count(session),
         )
     finally:
         await asyncio.to_thread(tmp_path.unlink, True)

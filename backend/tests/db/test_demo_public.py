@@ -1,6 +1,9 @@
 """Public demo mode, denied-access audit and the daily token budget (SPEC §7)."""
 
+import asyncio
 import io
+import struct
+import zlib
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -14,7 +17,8 @@ from app.agent.graph import DAILY_BUDGET_BLOCKED
 from app.audit import daily_budget_spent, record_usage
 from app.audit.usage import crossed_percents
 from app.core.settings import get_settings
-from app.models import AuditLog, Document, LlmUsage
+from app.ingestion import extract
+from app.models import AuditLog, Document, LlmUsage, User
 from app.policy import UserContext
 from tests.db.agent_harness import ServiceFactory, _auth, _run  # pyright: ignore[reportPrivateUsage]
 
@@ -41,10 +45,11 @@ async def _denials(session: AsyncSession) -> list[str]:
     return [detail or "" for detail in rows.scalars()]
 
 
-def _pdf(pages: int) -> bytes:
+def _pdf(pages: int, size: float = 200) -> bytes:
+    """A blank PDF; different `size` values give different bytes (documents dedupe on their hash)."""
     pdf = pdfium.PdfDocument.new()
     for _ in range(pages):
-        pdf.new_page(200, 200)
+        pdf.new_page(size, size)
     buffer = io.BytesIO()
     pdf.save(buffer)
     pdf.close()
@@ -113,6 +118,114 @@ async def test_public_demo_upload_limits(
     assert await upload() == 422
     _env(monkeypatch, DEMO_MAX_PAGES="10", DEMO_MAX_UPLOADS="0")
     assert await upload() == 429
+
+
+async def _drop_uploads(session: AsyncSession) -> None:
+    """Delete what non-admins uploaded (the demo cap counts it, and the test database is shared)."""
+    guests = select(User.id).where(User.role != "admin")
+    await session.execute(delete(Document).where(Document.uploaded_by.in_(guests)))
+    await session.commit()
+
+
+@pytest.fixture
+async def no_uploads(session: AsyncSession, seeded: None) -> AsyncIterator[None]:
+    await _drop_uploads(session)
+    yield
+    await _drop_uploads(session)
+
+
+async def test_concurrent_uploads_cannot_pass_the_cap(
+    client: AsyncClient,
+    session: AsyncSession,
+    offline_env: Path,
+    no_uploads: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engineer = await _auth(client, "an.nguyen")
+    _env(monkeypatch, PUBLIC_DEMO="true", DEMO_MAX_UPLOADS="2")
+    form = {"doc_type": "note", "acl_group": "all-staff"}
+
+    async def upload(size: int) -> int:
+        files = {"file": ("note.pdf", _pdf(1, size), "application/pdf")}
+        return (await client.post("/documents", headers=engineer, data=form, files=files)).status_code
+
+    codes = await asyncio.gather(*(upload(300 + n) for n in range(6)))
+    assert sorted(codes) == [202, 202, 429, 429, 429, 429], codes
+
+
+async def test_stored_file_is_returned_at_the_cap(
+    client: AsyncClient,
+    offline_env: Path,
+    no_uploads: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The blank page must ingest without Tesseract: a `failed` document is re-processed on re-upload.
+    monkeypatch.setattr(extract, "ocr_image", lambda image: ("Biên bản thử nghiệm của bản demo MHC", 0.9))
+    engineer = await _auth(client, "an.nguyen")
+    _env(monkeypatch, PUBLIC_DEMO="true", DEMO_MAX_UPLOADS="1")
+    form = {"doc_type": "note", "acl_group": "project-MHC-A", "project_code": "MHC-A"}
+    files = {"file": ("note.pdf", _pdf(1, 410), "application/pdf")}
+    first = await client.post("/documents", headers=engineer, data=form, files=files)
+    assert first.status_code == 202
+
+    again = await client.post("/documents", headers=engineer, data=form, files=files)
+    assert again.status_code == 200 and again.json()["id"] == first.json()["id"]
+    extracted = await client.post(
+        "/extract/acceptance-record", headers=engineer, data={"project_code": "MHC-A"}, files=files
+    )
+    assert extracted.status_code != 429, extracted.text
+
+    other = {"file": ("other.pdf", _pdf(1, 411), "application/pdf")}
+    assert (await client.post("/documents", headers=engineer, data=form, files=other)).status_code == 429
+    assert (
+        await client.post(
+            "/extract/acceptance-record", headers=engineer, data={"project_code": "MHC-A"}, files=other
+        )
+    ).status_code == 429
+
+
+async def test_refused_upload_scopes_are_audited(
+    client: AsyncClient, session: AsyncSession, offline_env: Path
+) -> None:
+    engineer = await _auth(client, "an.nguyen")
+    files = {"file": ("a.pdf", _pdf(1), "application/pdf")}
+    for data in (
+        {"doc_type": "note", "acl_group": "all-staff", "project_code": "MHC-B"},
+        {"doc_type": "note", "acl_group": "hr-confidential"},
+    ):
+        assert (await client.post("/documents", headers=engineer, data=data, files=files)).status_code == 403
+    response = await client.post(
+        "/extract/acceptance-record", headers=engineer, data={"project_code": "MHC-B"}, files=files
+    )
+    assert response.status_code == 403
+
+    denials = await _denials(session)
+    assert "upload project_code=MHC-B" in denials and "upload acl_group=hr-confidential" in denials
+    refused = await session.execute(
+        select(AuditLog.args_redacted).where(
+            AuditLog.event == "tool_denied", AuditLog.tool == "extract.acceptance_record"
+        )
+    )
+    assert {"project_code": "MHC-B"} in list(refused.scalars())
+
+
+async def test_oversized_images_and_titles_are_refused(client: AsyncClient, offline_env: Path) -> None:
+    engineer = await _auth(client, "an.nguyen")
+    header = struct.pack(">IIBBBBB", 9000, 9000, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        for kind, data in ((b"IHDR", header), (b"IDAT", b""), (b"IEND", b""))
+    )
+    huge = {"file": ("huge.png", png, "image/png")}
+    form = {"doc_type": "note", "acl_group": "all-staff"}
+    assert (await client.post("/documents", headers=engineer, data=form, files=huge)).status_code == 422
+    assert (await client.post("/extract/acceptance-record", headers=engineer, files=huge)).status_code == 422
+
+    files = {"file": ("a.pdf", _pdf(1), "application/pdf")}
+    long_title = {**form, "title": "x" * 301}
+    assert (
+        await client.post("/documents", headers=engineer, data=long_title, files=files)
+    ).status_code == 422
 
 
 def test_alert_thresholds() -> None:

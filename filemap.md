@@ -38,7 +38,7 @@
 - `backend/app/audit/cost.py` — price table, `cost_usd`, monthly department token budget (`department_tokens_used`, `is_over_budget`)
 - `backend/app/core/text.py` — NFC + whitespace/hyphenation tidy (`tidy_text`), length-preserving `fold_diacritics`, `words`
 - `backend/app/embeddings/` — `Embeddings` protocol (`base.py`), `BgeEmbeddings` http client (`bge.py`: batching, timeout, retry ×2), `HashEmbeddings` (`hashing.py`: signed feature hashing, offline), `get_embeddings()` (`factory.py`, `EMBEDDINGS_PROVIDER`)
-- `backend/app/ingestion/extract.py` — `extract_pages`: pypdfium2 text layer per page, Tesseract `vie+eng` OCR for pages with < 30 chars (300 dpi, mean confidence), 150 dpi viewer PNGs, PNG/JPEG uploads; `sniff_mime`
+- `backend/app/ingestion/extract.py` — `extract_pages`: pypdfium2 text layer per page, Tesseract `vie+eng` OCR for pages with < 30 chars (300 dpi, mean confidence), 150 dpi viewer PNGs, PNG/JPEG uploads; pixel caps per page/image (`MAX_VIEW_PX`, `MAX_OCR_PX`, `MAX_IMAGE_PIXELS`); `sniff_mime`
 - `backend/app/ingestion/chunking.py` — `chunk_pages` (~1,800 chars / ~200 overlap, per page, heading/paragraph-aware), `embedding_text` (title prefix for vectors only)
 - `backend/app/ingestion/pipeline.py` — `register_document` (sha256 dedupe, original under `DATA_DIR/uploads`, commits `processing` row), `process_document` (pages + chunks + `ready` in one transaction, else `failed` + `error`), `ingest_document`
 - `backend/app/search/fusion.py` — pure `rrf_fuse` (k=60), `make_snippet`, `query_terms`
@@ -72,7 +72,7 @@
 - `backend/alembic/versions/0003_run_events.py` — `run_events` (PK `run_id, seq`)
 - `backend/alembic/versions/0004_documents_sha256_per_scope.py` — `sha256` unique per `acl_group` + `project_code`
 - `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin; `python -m scripts.seed`
-- `backend/scripts/reset_demo.py` — `python -m scripts.reset_demo --yes` (`make reset-demo`): deletes runs/conversations/checkpoints/audit/skills/experiences/feedback/acceptance records, agent-created RFIs and leave requests, non-seed documents (+ upload/page folders), then re-runs the seed and prints counts
+- `backend/scripts/reset_demo.py` — `python -m scripts.reset_demo --yes` (`make reset-demo`): deletes runs/conversations/checkpoints/audit/skills/experiences/feedback/acceptance records, agent-created RFIs and leave requests, documents that are not the manifest entries as seeded (+ upload/page folders), then re-runs the seed and prints counts
 - `backend/scripts/search_cli.py` — `python -m scripts.search_cli --user an.nguyen --query "…"` (manual hybrid-search check)
 - `backend/scripts/mcp_probe.py` — `python -m scripts.mcp_probe --user an.nguyen --tool docs.search --args '{…}' [--approve]`: mints a service token and calls one tool on the running mcp service
 - `backend/scripts/chat_cli.py` — `python -m scripts.chat_cli --user an.nguyen --message "…" [--approve|--reject]`: logs in, starts a run on the running api and prints its SSE events (end-to-end check)
@@ -87,6 +87,7 @@
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
 - `backend/tests/test_policy.py` / `test_redact.py` / `test_security.py` / `test_cost.py` — pure unit tests (role × tool matrix, redaction, JWT, cost)
+- `backend/tests/test_extract_limits.py` — page/image pixel caps and OCR batching
 - `backend/tests/test_policy_documents.py` / `test_chunking.py` / `test_embeddings.py` / `test_fusion.py` / `test_extract.py` — document policy, chunking + text tidy, hash/bge embeddings, RRF + snippets, extraction/OCR routing (real OCR skipped without `tesseract`)
 - `backend/tests/db/` — `db`-marked integration tests on a throwaway `mhc_test` DB (`TEST_DATABASE_URL`): migrations, seed, auth API, audit, budget, documents (`test_documents_db.py`: ingestion, search ACL, documents API; OCR cases need `tesseract`), MCP tools through a real MCP client (`test_mcp_tools_db.py`), extraction + `/extract` API (`test_extraction_db.py`), the agent end to end with the mock model + Postgres checkpointer + chat API (`test_chat_db.py`), the learning loop + admin API (`test_learning_db.py`: scenario 3 5 → 3 steps, versioning, eligibility, experiences, reflection failure, admin-only); `conftest.py` has the shared `data_dir`, `offline_env`, `mcp_app` fixtures and registers the agent fixtures of `agent_harness.py` (`users`, `chat_docs`, `checkpointer`, `make_service`, `api` + run helpers)
 - `backend/tests/mcp_client.py` — test helper: `running(app)` (lifespan in its own task), `call_tool`/`list_tools` via the streamable-HTTP client over `httpx.ASGITransport`

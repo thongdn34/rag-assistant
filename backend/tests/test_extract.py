@@ -52,8 +52,11 @@ def test_scanned_pages_are_routed_to_ocr() -> None:
     seen: list[tuple[int, int]] = []
 
     def fake_ocr(images: list[Image.Image]) -> list[tuple[str, float | None]]:
+        first = len(seen)
         seen.extend(img.size for img in images)
-        return [(f"trang {i} văn bản nhận dạng quang học đủ dài để dùng", 0.9) for i in range(len(images))]
+        return [
+            (f"trang {i} văn bản nhận dạng quang học đủ dài để dùng", 0.9) for i in range(first, len(seen))
+        ]
 
     pages = extract_pdf_pages(SEED / "spec-mhc-a-concrete-foundation-scan.pdf", ocr=fake_ocr)
     assert len(pages) == 8 and len(seen) == 8
