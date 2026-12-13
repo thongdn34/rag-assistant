@@ -5,18 +5,17 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
-  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
 
-import { demoLogin, getMe, ssoLogout } from "@/lib/api/endpoints";
+import { demoLogin, ssoLogout } from "@/lib/api/endpoints";
 import { SSO } from "@/lib/env";
 
 import { sessionStore, type Session } from "./store";
+import { useSharedSignOn } from "./tabs";
 
 type AuthContextValue = {
   /** `false` until the client knows who is signed in: localStorage (demo) or `GET /me` (SSO). */
@@ -37,26 +36,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => true,
     () => false,
   );
-  const [asked, setAsked] = useState(!SSO);
+  const { asked, signedOut } = useSharedSignOn();
   const ready = hydrated && asked;
   const session = useSyncExternalStore(sessionStore.subscribe, sessionStore.get, () => null);
-
-  useEffect(() => {
-    if (!SSO) return;
-    let stale = false;
-    // Only the server knows whether the cookie is still a session; without an answer the login page is shown.
-    getMe()
-      .then((user) => {
-        if (!stale) sessionStore.set({ user });
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!stale) setAsked(true);
-      });
-    return () => {
-      stale = true;
-    };
-  }, []);
 
   const login = useCallback(
     async (username: string, password?: string) => {
@@ -81,8 +63,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     sessionStore.set(null);
     queryClient.clear();
+    if (SSO) signedOut();
     if (providerLogout) window.location.assign(providerLogout);
-  }, [queryClient]);
+  }, [queryClient, signedOut]);
 
   const value = useMemo(() => ({ ready, session, login, logout }), [ready, session, login, logout]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { RequireAuth } from "@/components/app-shell/require-auth";
 import { SsoLogin } from "@/components/auth/sso-login";
 import { apiFetch } from "@/lib/api/client";
 import { contentSecurityPolicy } from "@/lib/csp";
@@ -66,9 +67,9 @@ function Who() {
   );
 }
 
-function renderWithAuth(children: ReactNode) {
+function renderWithAuth(children: ReactNode, client: QueryClient = new QueryClient()) {
   return render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <AuthProvider>{children}</AuthProvider>
     </QueryClientProvider>,
   );
@@ -133,6 +134,99 @@ describe("SSO sign-on", () => {
   });
 });
 
+describe("SSO with several tabs", () => {
+  const OTHER = { ...USER, id: "v", username: "lan.tran@mhc.example", role: "hr" };
+  const open: BroadcastChannel[] = [];
+
+  /** Stands in for another tab of the portal. */
+  function otherTab() {
+    const channel = new BroadcastChannel("mhc.auth");
+    const heard: unknown[] = [];
+    channel.onmessage = (event) => heard.push(event.data);
+    open.push(channel);
+    return { channel, heard };
+  }
+
+  afterEach(() => {
+    for (const channel of open.splice(0)) channel.close();
+  });
+
+  async function signedInWithData() {
+    const client = new QueryClient();
+    renderWithAuth(<Who />, client);
+    await screen.findByText(USER.username);
+    client.setQueryData(["conversations"], ["An's chat"]);
+    return client;
+  }
+
+  test("a logout in another tab signs this one out and drops its data", async () => {
+    const tab = otherTab();
+    const client = await signedInWithData();
+    answer = () => json({ detail: "Chưa đăng nhập." }, 401);
+    tab.channel.postMessage("signed-out");
+    expect(await screen.findByText("nobody")).toBeInTheDocument();
+    expect(client.getQueryData(["conversations"])).toBeUndefined();
+    expect(sessionStore.get()).toBeNull();
+  });
+
+  test("a sign-in as someone else in another tab replaces the user and the data", async () => {
+    const tab = otherTab();
+    const client = await signedInWithData();
+    answer = () => json(OTHER);
+    tab.channel.postMessage("signed-in");
+    expect(await screen.findByText(OTHER.username)).toBeInTheDocument();
+    expect(client.getQueryData(["conversations"])).toBeUndefined();
+  });
+
+  test("coming back to the tab asks again who is signed in", async () => {
+    const client = await signedInWithData();
+    fireEvent.focus(window);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => {});
+    expect(client.getQueryData(["conversations"])).toEqual(["An's chat"]); // the same person: nothing is dropped
+    answer = () => json(OTHER);
+    fireEvent.focus(window);
+    expect(await screen.findByText(OTHER.username)).toBeInTheDocument();
+    expect(client.getQueryData(["conversations"])).toBeUndefined();
+  });
+
+  test("a check that gets no answer changes nothing", async () => {
+    const client = await signedInWithData();
+    answer = () => json({}, 503);
+    fireEvent.focus(window);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => {});
+    expect(sessionStore.get()).toEqual({ user: USER });
+    expect(client.getQueryData(["conversations"])).toEqual(["An's chat"]);
+  });
+
+  test("tells the other tabs about a sign-in and a logout, naming nobody", async () => {
+    const tab = otherTab();
+    answer = (url) => (url.endsWith("/me") ? json(USER) : json({ logout_url: "https://idp.example/logout" }));
+    renderWithAuth(<Who />);
+    await waitFor(() => expect(tab.heard).toEqual(["signed-in"]));
+    fireEvent.click(await screen.findByText("out"));
+    await waitFor(() => expect(tab.heard).toEqual(["signed-in", "signed-out"]));
+    expect(stored()).toEqual({ length: 0, session: null });
+  });
+
+  test("what a page remembers does not carry over to another user", async () => {
+    function Draft() {
+      const [text, setText] = useState("");
+      return <input aria-label="draft" value={text} onChange={(event) => setText(event.target.value)} />;
+    }
+    renderWithAuth(
+      <RequireAuth>
+        <Draft />
+      </RequireAuth>,
+    );
+    fireEvent.change(await screen.findByLabelText("draft"), { target: { value: "An's unsent question" } });
+    answer = () => json(OTHER);
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByLabelText("draft")).toHaveValue(""));
+  });
+});
+
 describe("SSO login page", () => {
   beforeEach(() => {
     answer = () => json({ detail: "Chưa đăng nhập." }, 401);
@@ -148,7 +242,7 @@ describe("SSO login page", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  test.each(["failed", "no_role", "disabled", "unavailable"])("explains ?error=%s in Vietnamese", async (code) => {
+  test.each(["failed", "no_role", "disabled", "unavailable", "busy"])("explains ?error=%s in Vietnamese", async (code) => {
     search = new URLSearchParams({ error: code });
     renderWithAuth(<SsoLogin />);
     expect(screen.getByRole("alert").textContent).toMatch(/[ăâđêôơưạảấầậắằặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹáàãéèíìóòõúùý]/);

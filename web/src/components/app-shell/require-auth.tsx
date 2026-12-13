@@ -2,7 +2,7 @@
 
 import { Loader2Icon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, type ReactNode } from "react";
+import { Fragment, useEffect, type ReactNode } from "react";
 
 import { useAuth } from "@/lib/auth/session";
 
@@ -20,5 +20,6 @@ export function RequireAuth({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  return <>{children}</>;
+  // Keyed by the person: what a page remembers (a draft, an open run) never carries over to another one.
+  return <Fragment key={session.user.id}>{children}</Fragment>;
 }
