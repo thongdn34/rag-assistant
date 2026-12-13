@@ -3,6 +3,7 @@
 Named to sort before `test_migrations.py`, which wipes the session database.
 """
 
+import asyncio
 import io
 import uuid
 import wave
@@ -15,9 +16,11 @@ import pytest
 from httpx import AsyncClient, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.applications import Starlette
 
 from app.audit import record_usage
 from app.core.ratelimit import limiter
+from app.core.security import create_service_token
 from app.core.settings import get_settings
 from app.llm.structured import LLMError, StructuredRequest, StructuredResult
 from app.meetings.service import (
@@ -29,7 +32,7 @@ from app.meetings.service import (
     process_meeting,
     register_meeting,
 )
-from app.models import AuditLog, LlmUsage, Meeting, Rfi
+from app.models import AuditLog, Document, LlmUsage, Meeting, Rfi, User
 from app.policy import UserContext
 from app.transcription import Segment, Transcript, load_samples
 from scripts.seed import seed_meetings
@@ -40,6 +43,7 @@ from tests.db.agent_harness import (  # pyright: ignore[reportPrivateUsage]
     _run,
     _tools_called,
 )
+from tests.mcp_client import call_tool, text_of
 
 
 @pytest.fixture(autouse=True)
@@ -197,6 +201,89 @@ async def test_daily_budget(
     assert blocked.status_code == 429
     blocks = await session.execute(select(AuditLog.detail).where(AuditLog.event == "budget_block"))
     assert "daily budget; meeting" in set(blocks.scalars())
+
+
+async def test_concurrent_uploads_leave_one_recording_in_processing(
+    client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(*args: object) -> None:  # the first recording stays in `processing`
+        return None
+
+    monkeypatch.setattr("app.api.meetings._process_in_background", never)
+    engineer = await _auth(client, "an.nguyen")
+    results = await asyncio.gather(*(upload(client, engineer, wav(level=n)) for n in range(1, 7)))
+    assert sorted(r.status_code for r in results) == [202, 429, 429, 429, 429, 429]
+    assert await _count(session, Meeting) == 1
+
+
+async def test_concurrent_uploads_cannot_pass_the_public_demo_cap(
+    client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(*args: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.api.documents._process_in_background", never)
+    taken = 0
+    for owner in (Document.uploaded_by, Meeting.created_by):
+        query = select(func.count()).select_from(owner.class_).join(User, User.id == owner)
+        taken += await session.scalar(query.where(User.role != "admin")) or 0
+    monkeypatch.setenv("PUBLIC_DEMO", "true")
+    monkeypatch.setenv("DEMO_MAX_UPLOADS", str(taken + 1))
+    get_settings.cache_clear()
+
+    async def document(username: str) -> Response:
+        return await client.post(
+            "/documents",
+            headers=await _auth(client, username),
+            files={"file": ("a.png", b"\x89PNG\r\n\x1a\n" + uuid.uuid4().bytes)},
+            data={"doc_type": "notice", "acl_group": "all-staff"},
+        )
+
+    monkeypatch.setattr("app.api.documents.count_pages", lambda path, mime: 1)
+    results = await asyncio.gather(*(document(name) for name in ("an.nguyen", "lan.tran") * 3))
+    assert sorted(r.status_code for r in results) == [202, 429, 429, 429, 429, 429]
+    await session.execute(
+        delete(Document).where(
+            Document.id == uuid.UUID(next(r.json()["id"] for r in results if r.status_code == 202))
+        )
+    )
+    await session.commit()
+
+
+async def test_the_other_meetings_of_a_project_exclude_the_one_shown(
+    mcp_app: Starlette, users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    ctx = users["an.nguyen"]
+    ids: list[str] = []
+    for day in (3, 10):
+        meeting, _ = await register_meeting(
+            session,
+            project_code="MHC-A",
+            title=f"Họp ngày {day}",
+            meeting_date=date(2026, 12, day),
+            filename="a.wav",
+            mime="audio/wav",
+            sha256=uuid.uuid4().hex,
+            created_by=ctx.user_id,
+        )
+        meeting.status, meeting.minutes = (
+            "ready",
+            {"summary": "Họp.", "decisions": [], "action_items": [], "warnings": []},
+        )
+        await session.commit()
+        ids.append(str(meeting.id))
+    older, latest = ids
+
+    for asked, other in ((older, latest), (latest, older)):
+        result = await call_tool(
+            mcp_app,
+            create_service_token(ctx, uuid.uuid4()),
+            "project",
+            "get_meeting_minutes",
+            {"project_code": "MHC-A", "meeting_id": asked},
+        )
+        listed = text_of(result).split("Các biên bản khác của dự án:")[1]
+        assert other in listed and asked not in listed
 
 
 class Heard:

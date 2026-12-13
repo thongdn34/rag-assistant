@@ -188,6 +188,28 @@ Microsoft side and the acceptance check in `deploy/teams/README.md`.
 reach an allowlisted host and cannot submit without an approval token; new tools are covered by the policy module
 and audited.
 
+Gate D, 2026-12-13: its conditions hold in local checks on `phase-d-features`; the items below stay open.
+
+| Check | Result |
+|---|---|
+| Threat model | `docs/THREAT_MODEL.md`: ERP pages, meeting audio, contracts, Teams; each with what is not covered |
+| Allowlisted host only | Browser tests in the image with no network: 68 passed. On the running stack the `browser` container reaches `erp` and `mcp` (which requires a service token), not Postgres, the api or the internet |
+| No submit without approval | MCP, browser-grant and agent tests; eval cases for approve, reject and injected pages |
+| Policy and audit | Every new tool is in the policy table test and runs through the audited MCP runner |
+| Review of tasks 27–28 and 26 | Fixed, with regression tests: 1 high and 3 medium in contract comparison (text left out of the comparison), 5 low (queued and unconfirmed ERP submits, explicit template, concurrent meeting uploads, other-meetings list, a meeting eval case that could pass without a meeting). 1 finding refuted (meeting tokens outside department budgets is as specified) |
+| Gates | lint, typecheck, backend 494 passed and 7 skipped (OCR and font tests that need the api image), web 48 passed, api/mcp and browser images built, eval 29/29 on the mock model |
+
+Still open:
+
+- No Microsoft tenant: the Teams adapter has never run against one (`deploy/teams/README.md`).
+- Nothing in Phase D has been tried on the real model, including the injection cases for contracts, transcripts and
+  ERP pages.
+- CI has not run on this branch (not pushed).
+- The gaps listed in the threat model, among them: text after a `PHỤ LỤC`/`ĐẠI DIỆN` line is not compared, minutes
+  text is not checked against the transcript, and the transcriber container has network access.
+- Task 30 stays `todo`: contracts, meetings and the ERP have eval cases; Teams has none (the eval set drives the web
+  API).
+
 ### Phase E: production grade (2027-04 onwards)
 
 | # | Task | Tier | After | Status |

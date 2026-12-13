@@ -246,6 +246,46 @@ async def submit(
     await _claim(session, ctx, row, draft_id)
     session.add(row)
     await session.commit()
+    row_id = row.id
+    try:
+        return await _send(session, browser, row, kind, fields, run_id=run_id, approval_id=approval_id)
+    except DomainError:
+        raise
+    except Exception as exc:
+        # The request may have left: whatever broke here, never answer "nothing was sent" or "try again".
+        log.exception("erp_submit_unrecorded", erp_run_id=str(row_id))
+        await _mark_unknown(session, row_id)
+        error = Conflict(UNCONFIRMED)
+        error.audit_detail = f"erp_run={row_id}"
+        raise error from exc
+
+
+async def _mark_unknown(session: AsyncSession, row_id: uuid.UUID) -> None:
+    """Best effort; the draft stays consumed either way, so it cannot be sent again."""
+    try:
+        await session.rollback()
+        await session.execute(
+            update(ErpRun)
+            .where(ErpRun.id == row_id)
+            .values(status="unknown", error=UNCONFIRMED, finished_at=_now())
+        )
+        await session.commit()
+    except Exception:
+        log.exception("erp_run_not_updated", erp_run_id=str(row_id))
+
+
+async def _send(
+    session: AsyncSession,
+    browser: BrowserClient,
+    row: ErpRun,
+    kind: Kind,
+    fields: dict[str, str],
+    *,
+    run_id: uuid.UUID,
+    approval_id: uuid.UUID,
+) -> Entry:
+    """Run the submit of a claimed draft and record its outcome."""
+    draft_id = row.draft_id
 
     async def release() -> None:
         await session.execute(update(ErpRun).where(ErpRun.id == draft_id).values(consumed_by=None))

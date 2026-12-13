@@ -26,6 +26,10 @@ GRANT_AUDIENCE = "mhc-browser"
 GRANT_ISSUER = "mhc-mcp"
 MIN_KEY_CHARS = 32
 MAX_VALUE_CHARS = 200
+CONCURRENT_RUNS = 2
+SLOT_WAIT_S = 10.0
+"""Longest a run waits for a free browser. With `driver.JOB_TIMEOUT_S` it must stay below the caller's 60 s,
+so that no run starts after the caller gave up on it or its grant expired."""
 
 log = logging.getLogger("browser")
 
@@ -112,7 +116,7 @@ Runner = Callable[..., Awaitable[Result]]
 def create_app(config: Config, runner: Runner = run_job) -> FastAPI:
     app = FastAPI(title="MHC browser agent", docs_url=None, redoc_url=None, openapi_url=None)
     used = UsedGrants()
-    slots = asyncio.Semaphore(2)
+    slots = asyncio.Semaphore(CONCURRENT_RUNS)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -128,8 +132,15 @@ def create_app(config: Config, runner: Runner = run_job) -> FastAPI:
         ):
             raise HTTPException(422, "unexpected fields")
         check_grant(config, job, token, used)
-        async with slots:
+        try:
+            await asyncio.wait_for(slots.acquire(), SLOT_WAIT_S)
+        except TimeoutError as exc:
+            # A 4xx: the caller knows nothing ran (the grant is spent; the next run signs a new one).
+            raise HTTPException(429, "browser busy") from exc
+        try:
             result = await runner(config.erp, job.kind, job.fields, submit=job.action == "submit")
+        finally:
+            slots.release()
         log.info(
             "run action=%s kind=%s ok=%s error=%s blocked=%d",
             job.action,

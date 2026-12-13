@@ -14,17 +14,20 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from mcp.types import CallToolResult
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.applications import Starlette
 
+from app.agent.prompts import TOOL_UNAVAILABLE_MESSAGE
+from app.agent.service import RUN_STOPPED_AFTER_SUBMIT
+from app.agent.tools import McpResult, McpUnavailable
 from app.core.security import args_sha256, create_service_token
 from app.core.settings import get_settings
 from app.erp.client import Action, BrowserError, BrowserResult
 from app.erp.entries import Kind
 from app.erp.service import DRAFT_DIFFERS, DRAFT_NOT_FOUND, DRAFT_USED, UNCONFIRMED
 from app.mcp_main import create_app as create_mcp_app
-from app.models import AuditLog, ErpRun
+from app.models import AuditLog, ErpRun, Run
 from app.policy import UserContext
 from scripts.reset_demo import reset_demo
 from tests.db.agent_harness import ServiceFactory, _auth, _resume, _run, _tools_called
@@ -341,6 +344,78 @@ async def test_agent_sends_nothing_when_the_user_rejects_or_wants_a_draft(
     assert draft_only.run.status == "completed"
     assert _tools_called(draft_only) == ["erp.draft_timesheet"]
     assert browser.submits() == []
+
+
+async def test_a_crash_after_the_send_is_reported_as_unconfirmed(
+    mcp_app: Starlette,
+    browser: FakeBrowser,
+    engineer: UserContext,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    args = _submit_args(await _draft(mcp_app, engineer))
+
+    def crash(row: ErpRun, result: BrowserResult) -> None:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr("app.erp.service._record", crash)
+    text = _error(await _call(mcp_app, engineer, "submit_timesheet", args, approved=True))
+    assert UNCONFIRMED in text and "thử lại" not in text
+    row = (await _erp_runs(session))[-1]
+    assert (row.action, row.status, row.error) == ("submit", "unknown", UNCONFIRMED)
+    again = await _call(mcp_app, engineer, "submit_timesheet", args, approved=True)
+    assert DRAFT_USED in _error(again)
+    assert len(browser.submits()) == 1
+
+
+async def test_a_lost_connection_during_a_submit_is_not_answered_with_try_again(
+    make_service: ServiceFactory,
+    browser: FakeBrowser,
+    engineer: UserContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = make_service()
+    out = await _run(service, engineer, MESSAGE)
+    call = service.deps.mcp.call
+
+    async def drop_after_sending(canonical: str, args: dict[str, Any], token: str) -> McpResult:
+        result = await call(canonical, args, token)
+        if canonical.startswith("erp.submit_"):
+            raise McpUnavailable("connection dropped")
+        return result
+
+    monkeypatch.setattr(service.deps.mcp, "call", drop_after_sending)
+    done = await _resume(service, engineer, out.run.id, approve=True)
+    assert len(browser.submits()) == 1
+    assert done.of("tool.result")[-1]["summary"] == UNCONFIRMED
+    assert TOOL_UNAVAILABLE_MESSAGE not in done.final["text"]
+    assert "kiểm tra trong ERP" in done.final["text"]
+
+
+async def test_a_run_that_stops_after_a_submit_says_to_check_the_erp(
+    make_service: ServiceFactory,
+    browser: FakeBrowser,
+    engineer: UserContext,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = make_service()
+    out = await _run(service, engineer, MESSAGE)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the model call after the submit failed")
+
+    monkeypatch.setattr("app.agent.graph.collect_hits", broken)
+    done = await _resume(service, engineer, out.run.id, approve=True)
+    assert len(browser.submits()) == 1
+    assert done.of("run.failed") == [{"error": RUN_STOPPED_AFTER_SUBMIT}]
+
+    # The same after an api restart while the submit was in flight.
+    await session.execute(update(Run).where(Run.id == done.run.id).values(status="running"))
+    await session.commit()
+    await service.recover_orphans()
+    events = await service.events.events_after(done.run.id, 0)
+    assert events[-1].data == {"error": RUN_STOPPED_AFTER_SUBMIT}
 
 
 async def test_admin_reads_the_runs_and_the_screenshot(

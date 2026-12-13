@@ -11,7 +11,7 @@ import pytest
 
 from app.core.errors import InvalidInput
 from app.core.settings import get_settings
-from app.erp.client import BrowserError, HttpBrowserClient, create_grant, default_browser
+from app.erp.client import TIMEOUT_S, BrowserError, HttpBrowserClient, create_grant, default_browser
 from app.erp.entries import FIELDS, entry_sha256, form_fields
 
 TODAY = date(2026, 12, 13)
@@ -89,6 +89,11 @@ def test_grant_is_bound_to_action_values_and_approval() -> None:
         create_grant(KEY, "submit", "timesheet", fields, run_id=run_id)
 
 
+def test_the_browser_service_counts_on_this_timeout() -> None:
+    """`browser/tests/test_grant.py` keeps the slot wait plus the longest run below it."""
+    assert TIMEOUT_S == 60
+
+
 def _client(handler: Any) -> HttpBrowserClient:
     return HttpBrowserClient("http://browser:8500", KEY, transport=httpx.MockTransport(handler))
 
@@ -118,6 +123,7 @@ async def test_client_sends_the_values_with_a_matching_grant() -> None:
         (httpx.RemoteProtocolError("x"), True),
         (httpx.Response(401), False),
         (httpx.Response(422), False),
+        (httpx.Response(429), False),
         (httpx.Response(500), True),
         (httpx.Response(200, content=b"<html>"), True),
     ],

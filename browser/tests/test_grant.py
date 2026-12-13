@@ -1,5 +1,6 @@
 """`POST /run` refuses everything that is not a fresh grant for exactly these values."""
 
+import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -9,7 +10,8 @@ import httpx
 import jwt
 import pytest
 
-from driver import ErpConfig, Result
+import main
+from driver import JOB_TIMEOUT_S, ErpConfig, Result
 from guard import parse_origin
 from main import Config, create_app, values_sha256
 
@@ -86,6 +88,35 @@ async def test_only_a_matching_grant_runs(client: httpx.AsyncClient, calls: list
 async def test_unexpected_fields_are_refused(client: httpx.AsyncClient) -> None:
     assert await _post(client, _grant(), extra="1") == 422
     assert await _post(client, _grant(), task="a\nb") == 422
+
+
+async def test_a_run_that_waits_too_long_for_a_browser_never_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main, "SLOT_WAIT_S", 0.05)
+    started: list[bool] = []
+    release, all_busy = asyncio.Event(), asyncio.Event()
+
+    async def runner(config: ErpConfig, kind: str, fields: dict[str, str], *, submit: bool) -> Result:
+        started.append(submit)
+        if len(started) == main.CONCURRENT_RUNS:
+            all_busy.set()
+        await release.wait()
+        return Result(ok=True)
+
+    erp = ErpConfig(parse_origin("http://erp:8400"), "u", "p")
+    transport = httpx.ASGITransport(app=create_app(Config(erp=erp, key=KEY), runner))
+    async with httpx.AsyncClient(transport=transport, base_url="http://browser") as c:
+        busy = [asyncio.create_task(_post(c, _grant("draft"), "draft")) for _ in range(main.CONCURRENT_RUNS)]
+        await all_busy.wait()
+        assert await asyncio.wait_for(_post(c, _grant()), 2) == 429  # queued behind the busy browsers
+        release.set()
+        assert await asyncio.gather(*busy) == [200] * main.CONCURRENT_RUNS
+        assert started == [False] * main.CONCURRENT_RUNS  # the submit was dropped, not queued
+        assert await _post(c, _grant()) == 200  # the slots are free again
+
+
+def test_the_longest_run_ends_before_the_caller_gives_up() -> None:
+    """The backend's client waits 60 s (`app.erp.client.TIMEOUT_S`, see `backend/tests/test_erp.py`)."""
+    assert main.SLOT_WAIT_S + JOB_TIMEOUT_S < 60
 
 
 def test_values_digest_matches_the_backend() -> None:
