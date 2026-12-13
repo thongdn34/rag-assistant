@@ -61,10 +61,11 @@ eval-skill:
 trace-eval:
 	$(COMPOSE) exec api python -m scripts.trace_eval report $(TRACE_ARGS)
 
-# What the RETENTION_* periods would delete (a dry run; `deploy/nightly.sh` deletes on a server).
+# What the RETENTION_* periods would delete (a dry run; `deploy/nightly.sh` deletes on a server). A new api
+# container, as the nightly job uses: `exec` would read the periods the running one started with.
 .PHONY: retention review
 retention:
-	$(COMPOSE) exec api python -m scripts.retention
+	$(COMPOSE) run --rm --no-deps api python -m scripts.retention
 
 # The quarterly access review and audit check → reviews/<quarter>.md (not in git: it holds names). It never
 # replaces a report that is there, and leaves none behind when the script gives none. On a server set

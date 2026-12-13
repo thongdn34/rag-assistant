@@ -385,9 +385,11 @@ periods are in `docs/governance/pii-retention-policy.md`, a draft: get them appr
 | `RETENTION_ERP_SCREENSHOT_DAYS` | screenshots of ERP entries |
 | `RETENTION_AUDIT_DAYS` | audit rows and ERP entry records (0 or at least 90) |
 
-`dcp exec api python -m scripts.retention` (`make retention` on a local stack) is a dry run that prints the counts;
-`--yes` deletes. `nightly.sh` runs it after each successful backup; a deployment without that cron job needs its own
-line. Run rows (who, when, cost) stay. Deleted data is still in earlier backups until those are removed, and a
+`dcp run --rm --no-deps api python -m scripts.retention` (`make retention` on a local stack) is a dry run that prints
+the counts; `--yes` deletes. `nightly.sh` runs it after each successful backup; a deployment without that cron job
+needs its own line. After editing a period, run `dcp up -d`: `run` and `nightly.sh` read the new value at once, but
+`dcp exec`, the running app and the quarterly review's "Settings in force" keep the old one until the api container is
+recreated. Run rows (who, when, cost) stay. Deleted data is still in earlier backups until those are removed, and a
 restore brings it back.
 
 ### Quarterly review
