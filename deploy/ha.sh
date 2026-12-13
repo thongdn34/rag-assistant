@@ -63,7 +63,7 @@ require_overlay() {
   volumes
 }
 
-last_replayed() { replica_sql "SELECT COALESCE(pg_last_xact_replay_timestamp()::text, 'unknown')"; }
+last_replayed() { replica_sql "SELECT COALESCE(pg_last_xact_replay_timestamp()::text, 'none replayed since the replica started')"; }
 
 status() {
   local row state lag slot

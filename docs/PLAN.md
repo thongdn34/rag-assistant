@@ -220,7 +220,7 @@ Still open:
 |---|---|---|---|---|
 | 31 | Entra ID / OIDC SSO, roles and ACL groups mapped from directory groups; remove demo login from production builds | heavy | — | in progress: built and checked against a mock identity provider only; not tried with Entra (below) |
 | 32 | Continuous evals on sampled production traces, regression gates on model, prompt and skill changes | careful | 30 | in progress: built and checked offline; no real-model baseline, no production traffic (below) |
-| 33 | Operations: HA Postgres, secrets in a manager instead of `.env`, log retention and PII policy, key rotation | heavy | 31 | in progress: **partly done** (no HA, no secrets manager, only the JWT key rotation is tooled, policy not approved; below) |
+| 33 | Operations: HA Postgres, secrets in a manager instead of `.env`, log retention and PII policy, key rotation | heavy | 31 | in progress: **buildable part done, tried on a developer machine only** (replica on the same host, not HA; optional SOPS store; rotation tooled; no real server or second host; policy not approved; below) |
 | 34 | Governance: data-processing review, access reviews each quarter, AI usage policy (see `docs/ROADMAP.md`) | medium | 31 | in progress: **drafts and report ready, not approved**; no review of a live system (below) |
 
 **Gate E:** an external penetration test of auth, policy and approval flows with every high finding fixed; a
@@ -352,3 +352,27 @@ and the CI secret scan would have failed on a made-up value in a test.
 
 The chat limit (`RATE_LIMIT_CHAT`, 30 a minute per user) is not handled by the runner: one run of the set is under it,
 a second run started within a minute of the first on the same api fails cases with 429.
+
+### Task 33 gaps: replica, secrets manager, rotation, 2026-12-14 (branch `phase-e-gaps`)
+
+All optional and off by default; the quick start and the public demo are unchanged. Replaces the first three rows of
+the task 33 table above.
+
+| Asked for | State |
+|---|---|
+| HA Postgres | **Not high availability.** `docker-compose.ha.yml` and `deploy/ha.sh`: an asynchronous streaming replica on the same host, a status check (also in `nightly.sh`), promotion by hand, rebuild (`docs/operations/postgres-ha.md`). A replica on the same host does not survive the loss of the host or its disk |
+| Secrets in a manager | SOPS with age (`deploy/secrets.sh`, `deploy/README.md` 7.2), chosen over OpenBao: on one host a server's unseal credential sits on the same machine or a person attends every restart. No access log, per-person access or expiry. The files containers read are still plaintext |
+| Rotation | One command for the database, ERP, browser service and demo admin passwords and the JWT key; `set` for values issued elsewhere, with a runbook line each |
+
+Still open, and needing something this repository does not have: a real server (the tmpfs directory for the rendered
+files, unsealing after a reboot, `restart: always` across it), a second host or a managed database with agreed RPO and
+RTO, rotation of the externally issued keys on real accounts, approval of the policy drafts, and the Gate E penetration
+test.
+
+| Check | Result |
+|---|---|
+| Static and tests | ruff check and format, pyright 0 errors (backend), `check_baseline` (no real-model baseline); backend 1072 passed, 10 skipped on the host, with `sops` 3.13.3 and `age` 1.4.0; the deploy tests also in a Linux container (GNU tools, age 1.2.1): 89 passed, 15 skipped there (no Compose); ShellCheck notes only; gitleaks 8.30.1 over the new commits clean |
+| Stack, replica | A separate Compose project (production, secrets and HA files), mock model: writes through the application visible on the replica; lagging and stopped replica refused for promotion; planned switch and killed primary (with `--force`), each about 20 s, no row lost in these runs; old volume refused as a second primary; rebuild; golden set 32/32 without the five Teams cases after two switches |
+| Stack, secrets | Plain files moved into the store with the database password kept; every rotation with the old value refused or the new one in use (database, ERP login, admin login, signing key) and an ERP entry after the browser key change; render without the key changed nothing; unattended and attended render; store backed up, restored and opened with the recovery key; recipient changed; no value in any container's environment, `.env`, the store or the logs |
+| Not run | CI on GitHub (also the new step that installs `sops`); a server or a second host; the SSO files with the replica; web, browser and transcriber tests (no change to them); any real model |
+
