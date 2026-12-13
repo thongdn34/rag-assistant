@@ -94,7 +94,7 @@
 - `backend/scripts/chat_cli.py` — `python -m scripts.chat_cli --user an.nguyen --message "…" [--approve|--reject]`: logs in, starts a run on the running api and prints its SSE events (end-to-end check)
 - `backend/scripts/admin_cli.py` — `python -m scripts.admin_cli skills|approve-skill <id>|reject-skill <id>|experiences|approve-experience <id>|metrics|costs|runs`: admin API from the terminal (logs in as `minh.le`)
 - `backend/app/evals/cases.py` — eval case schema (`channel`, `tags`, `origin`), `load_cases`, `case_hash`, `Observed`, `apply_event`, `evaluate`
-- `backend/scripts/run_evals.py` — golden-set runner (`make eval`): web cases log in → run → SSE → auto approve/reject; Teams cases go to `eval_teams.py`; extract cases upload a seeded scan → `evals/report.{md,json}`; `--base-url` (default: `docker compose port api 8000`), `--only`, `--golden`, `--tag`, `--reset`, `--allow-other-stack` (else a URL or Teams setting that is not this Compose project's is refused); exit 1 on failure, 2 on a setup error
+- `backend/scripts/run_evals.py` — golden-set runner (`make eval`): web cases log in → run → SSE → auto approve/reject; Teams cases go to `eval_teams.py`; extract cases upload a seeded scan → `evals/report.{md,json}`; `--base-url` (default: `docker compose port api 8000`), `--only`, `--golden`, `--tag`, `--skip-teams`, `--reset`, `--allow-other-stack` (else a URL or Teams setting that is not this Compose project's is refused); exit 1 on failure, 2 on a setup error
 - `backend/app/evals/checks.py` — invariants on stored runs (`run_checks`: approved writes, role tools, readable citations, salary figures, step limit)
 - `backend/app/evals/sampling.py` — text-free `TraceShape`, three strata, hash-ordered `sample`
 - `backend/app/evals/fingerprint.py` / `baseline.py` — hash of what the model is sent; `evals/baseline.json` model and merge rules
@@ -115,7 +115,7 @@
 - `browser/tests/` — guard, proxy, grant and hostile-page tests (a fake ERP that redirects, pulls off-site subresources or changes the form); Chromium cases run with `make test-browser`
 - `erp/` — the fictional ERP (`main.py`, standard library only: login, timesheet and material requisition forms with planted page injection and off-site subresources; in-memory entries), Dockerfile
 - `backend/tests/test_run_evals.py` — eval checks: `approval_args`, refusals, sent Teams text, extraction fields
-- `backend/tests/test_run_evals_target.py` — which stack `make eval` drives: the published port, the refusals (Docker faked)
+- `backend/tests/test_run_evals_target.py` — which stack `make eval` drives: the published port, the refusals, a stack with no Teams ports, one login per account (Docker and the api faked)
 - `backend/tests/test_eval_cases.py` — lint of the committed cases (tags, expectations, no personal data beyond the seed); `tests/db/test_eval_teams_db.py` runs every Teams case on the mock; `tests/db/test_trace_eval_db.py` plants one break per invariant and checks the report holds no text
 - `backend/tests/test_skill_lint.py` — each lint rule; `tests/db/test_skill_gate_db.py` — the replay writes nothing, and what approval does with its result
 - `backend/tests/test_fingerprint.py`, `test_check_baseline.py` — what changes the fingerprint; each way the gate fails

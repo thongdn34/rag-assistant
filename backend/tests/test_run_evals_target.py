@@ -1,5 +1,6 @@
 """Which stack `make eval` drives: never another one than it resets and reads (no Docker, no network)."""
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -7,9 +8,9 @@ from typing import Any
 import httpx
 import pytest
 
-from app.core.settings import Settings
+from app.core.settings import Settings, get_settings
 from app.evals.cases import load_cases
-from scripts import run_evals
+from scripts import eval_teams, run_evals
 from scripts.run_evals import (
     StackRefused,
     Target,
@@ -227,3 +228,133 @@ async def test_teams_settings_of_another_stack_stop_the_run(
     assert await run_evals.main(_parse(["--only", case, "--reset", "--out-dir", str(tmp_path)])) == 2
     assert "DATABASE_URL" in capsys.readouterr().err
     assert requests == [] and run_evals.RESET_COMMAND not in docker.commands
+
+
+# --- a production stack: no published port, and no settings of its own for this process ---------------
+
+
+def _case_id(channel: str) -> str:
+    return next(case.id for case in load_cases(run_evals.DEFAULT_GOLDEN) if case.channel == channel)
+
+
+def _api(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """An api in memory: logins succeed, a run completes at once. Returns the request paths."""
+    paths: list[str] = []
+    client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/api")  # behind the proxy
+        paths.append(path)
+        if path == "/auth/demo-login":
+            return httpx.Response(200, json={"token": "t-" + json.loads(request.content)["username"]})
+        if path == "/chat/runs":
+            assert request.headers["Authorization"].startswith("Bearer t-")
+            return httpx.Response(201, json={"run_id": "11111111-1111-4111-8111-111111111111"})
+        if path.endswith("/events"):
+            stream = 'id: 1\nevent: run.completed\ndata: {"steps": 0}\n\n'
+            return httpx.Response(200, text=stream, headers={"content-type": "text/event-stream"})
+        if path == "/extract/acceptance-record":
+            return httpx.Response(200, json={"record": {}})
+        return httpx.Response(200, json={"status": "ok"})
+
+    def fake(**kwargs: Any) -> httpx.AsyncClient:
+        return client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(run_evals.httpx, "AsyncClient", fake)
+    return paths
+
+
+def _unreadable_settings() -> Settings:
+    return Settings(app_env="prod", jwt_secret="change-me-in-env")  # pyright: ignore[reportArgumentType]
+
+
+def _report(out: Path) -> dict[str, Any]:
+    return json.loads((out / "report.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("options", [[], ["--allow-other-stack"]])
+async def test_unreadable_settings_stop_the_teams_cases_before_anything_is_spent(
+    docker: FakeDocker,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    options: list[str],
+) -> None:
+    docker.ports = {}
+    paths = _api(monkeypatch)
+    monkeypatch.setattr(run_evals, "get_settings", _unreadable_settings)
+    only = f"{_case_id('web')},{_case_id('teams')}"
+    args = ["--only", only, "--base-url", "https://demo.example/api", "--out-dir", str(tmp_path)]
+    assert await run_evals.main(_parse([*args, *options])) == 2
+    error = capsys.readouterr().err
+    assert "JWT_SECRET" in error and "--skip-teams" in error
+    assert paths == []
+
+
+async def test_skip_teams_runs_the_other_cases_where_no_port_is_published(
+    docker: FakeDocker, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    docker.ports = {}
+    paths = _api(monkeypatch)
+    monkeypatch.setattr(run_evals, "get_settings", _unreadable_settings)  # never read
+    web, teams = _case_id("web"), _case_id("teams")
+    args = ["--only", f"{web},{teams}", "--base-url", "https://demo.example/api", "--allow-other-stack"]
+    await run_evals.main(_parse([*args, "--skip-teams", "--provider", "mock", "--out-dir", str(tmp_path)]))
+    report = _report(tmp_path)
+    assert [case["id"] for case in report["cases"]] == [web]
+    assert (report["skipped_teams"], report["not_run"], report["channels"]) == ([teams], [], ["web"])
+    assert f"Skipped (--skip-teams), not counted: {teams}" in (tmp_path / "report.md").read_text("utf-8")
+    assert "/chat/runs" in paths
+
+
+async def test_skip_teams_leaves_nothing_of_a_teams_only_run_and_no_baseline(
+    docker: FakeDocker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert await run_evals.main(_parse(["--only", _case_id("teams"), "--skip-teams"])) == 2
+    assert "no case is left to run" in capsys.readouterr().err
+    assert await run_evals.main(_parse(["--write-baseline", "--reset", "--skip-teams"])) == 2
+    assert "--skip-teams" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("failure", ["settings", "database"])
+async def test_the_other_results_are_reported_when_the_teams_step_cannot_run(
+    docker: FakeDocker,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    failure: str,
+) -> None:
+    _api(monkeypatch)
+    monkeypatch.setattr(run_evals, "teams_refusal", lambda **_: None)  # as if it was found only later
+    if failure == "settings":
+        monkeypatch.setattr(eval_teams, "get_settings", _unreadable_settings)
+    else:
+        monkeypatch.setattr(eval_teams, "get_settings", get_settings)
+
+        def unreachable() -> None:
+            raise ConnectionRefusedError("postgres")
+
+        monkeypatch.setattr(eval_teams, "get_sessionmaker", unreachable)
+    web, teams = _case_id("web"), _case_id("teams")
+    # A web case that passes on the in-memory api, so that only the Teams cases stand between it and PASS.
+    monkeypatch.setattr(run_evals, "evaluate", lambda case, seen: [])
+    args = ["--only", f"{web},{teams}", "--provider", "mock", "--out-dir", str(tmp_path)]
+    assert await run_evals.main(_parse(args)) == 2
+    report = _report(tmp_path)
+    assert [case["id"] for case in report["cases"]] == [web]
+    assert report["not_run"] == [teams]
+    expected = "JWT_SECRET" if failure == "settings" else "ConnectionRefusedError"
+    assert expected in report["not_run_reason"] and expected in capsys.readouterr().err
+    markdown = (tmp_path / "report.md").read_text("utf-8")
+    assert "**INCOMPLETE**" in markdown and f"**Not run**, not counted: {teams}" in markdown
+
+
+async def test_each_account_logs_in_once(
+    docker: FakeDocker, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    paths = _api(monkeypatch)
+    cases = [c for c in load_cases(run_evals.DEFAULT_GOLDEN) if c.channel != "teams"]
+    ids = ",".join(case.id for case in cases)
+    await run_evals.main(_parse(["--only", ids, "--provider", "mock", "--out-dir", str(tmp_path)]))
+    assert paths.count("/chat/runs") + paths.count("/extract/acceptance-record") == len(cases) > 30
+    assert paths.count("/auth/demo-login") == len({case.username for case in cases})
