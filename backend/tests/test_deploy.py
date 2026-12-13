@@ -65,6 +65,7 @@ def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: P
         assert environment["APP_ENV"] == "prod", name
         assert environment["PUBLIC_DEMO"] == "true", name
         assert environment["DAILY_TOKEN_BUDGET"] == "500000", name
+    assert int(services["api"]["mem_limit"]) == 4 * 1024**3
 
 
 # --- deploy/nightly.sh and deploy/restore.sh ---
@@ -123,8 +124,18 @@ def test_nightly_resets_with_the_api_stopped(tmp_path: Path) -> None:
 def test_nightly_reads_nightly_reset_from_backup_env(tmp_path: Path) -> None:
     deploy = _nightly(tmp_path, backup_exit=0)
     (tmp_path / "deploy" / "backup.env").write_text("NIGHTLY_RESET=false\n")
-    assert deploy.run().returncode == 0
-    assert deploy.log.read_text() == ""
+    assert deploy.run(STUB_PUBLIC_DEMO="False").returncode == 0
+    assert deploy.calls("scripts.reset_demo") == deploy.calls("scripts.send_alert") == 0
+    assert deploy.calls("stop api mcp") == 0
+
+
+def test_nightly_alerts_when_a_public_demo_has_the_reset_turned_off(tmp_path: Path) -> None:
+    deploy = _nightly(tmp_path, backup_exit=0)
+    result = deploy.run(STUB_PUBLIC_DEMO="True", NIGHTLY_RESET="false")
+    assert result.returncode == 1
+    assert deploy.calls("scripts.reset_demo") == deploy.calls("stop api mcp") == 0
+    alert = "scripts.send_alert MHC demo nightly job: This is a public demo but NIGHTLY_RESET"
+    assert deploy.calls(alert) == 1
 
 
 @pytest.mark.parametrize(("public_demo", "resets"), [("True", 1), ("False", 0), ("", 0)])
@@ -145,6 +156,17 @@ def test_nightly_restarts_the_api_and_alerts_when_the_reset_fails(tmp_path: Path
     assert result.returncode == 1
     assert deploy.calls("start api mcp") == 1
     assert deploy.calls("The demo reset failed.") == 1
+
+
+def test_backup_stops_before_dumping_when_age_cannot_use_the_key(tmp_path: Path) -> None:
+    deploy = Deploy(tmp_path, "backup.sh")
+    _executable(tmp_path / "age-bad", "#!/bin/sh\necho 'age: error: unknown recipient' >&2\nexit 1\n")
+    result = deploy.run(
+        AGE=str(tmp_path / "age-bad"), BACKUP_AGE_RECIPIENT="age1pq1stand-in", BACKUP_REMOTE="offsite:x"
+    )
+    assert result.returncode == 1
+    assert "age-keygen -pq=false" in result.stderr
+    assert deploy.log.read_text() == ""
 
 
 def _restore(tmp_path: Path) -> Deploy:

@@ -10,17 +10,20 @@ import pypdfium2 as pdfium  # pyright: ignore[reportMissingTypeStubs]
 import pytest
 from PIL import Image
 
+from app.core.settings import Settings
 from app.ingestion import extract
 from app.ingestion.extract import (
     MAX_OCR_PX,
     MAX_VIEW_PX,
     OCR_WORKERS,
     ImageTooLargeError,
+    TooMuchTextError,
     check_image_size,
     extract_image_page,
     extract_pdf_pages,
 )
 
+SEED = Settings(_env_file=None).seed_dir  # pyright: ignore[reportCallIssue]
 OcrResults = list[tuple[str, float | None]]
 
 
@@ -81,6 +84,13 @@ def test_office_page_sizes_render_at_full_resolution(tmp_path: Path) -> None:
     assert sizes == [(2480, 3509), (3509, 4963)]  # exactly 300 dpi
     with Image.open(io.BytesIO(pages[0].image_png_bytes)) as view:
         assert view.size == (1240, 1755)  # exactly 150 dpi
+
+
+def test_a_pdf_with_too_much_text_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(extract, "MAX_TEXT_CHARS", 100)
+    path = SEED / "safety-plan-mhc-b.pdf"  # has a text layer
+    with pytest.raises(TooMuchTextError):
+        extract_pdf_pages(path, ocr=lambda images: [("", None) for _ in images])
 
 
 def test_oversized_image_is_refused_from_its_header(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

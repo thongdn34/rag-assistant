@@ -38,7 +38,8 @@
 - `backend/app/audit/cost.py` — price table, `cost_usd`, monthly department token budget (`department_tokens_used`, `is_over_budget`)
 - `backend/app/core/text.py` — NFC + whitespace/hyphenation tidy (`tidy_text`), length-preserving `fold_diacritics`, `words`
 - `backend/app/embeddings/` — `Embeddings` protocol (`base.py`), `BgeEmbeddings` http client (`bge.py`: batching, timeout, retry ×2), `HashEmbeddings` (`hashing.py`: signed feature hashing, offline), `get_embeddings()` (`factory.py`, `EMBEDDINGS_PROVIDER`)
-- `backend/app/ingestion/extract.py` — `extract_pages`: pypdfium2 text layer per page, Tesseract `vie+eng` OCR for pages with < 30 chars (300 dpi, mean confidence), 150 dpi viewer PNGs, PNG/JPEG uploads; pixel caps per page/image (`MAX_VIEW_PX`, `MAX_OCR_PX`, `MAX_IMAGE_PIXELS`); `sniff_mime`
+- `backend/app/ingestion/sandbox.py` / `worker.py` — `extract_pages` / `count_pdf_pages`: every uploaded file is parsed in a child process (`python -m app.ingestion.worker`) with a memory limit (Linux) and a time limit, one at a time
+- `backend/app/ingestion/extract.py` — `extract_pages_sync` (runs in that child): pypdfium2 text layer per page, Tesseract `vie+eng` OCR for pages with < 30 chars (300 dpi, mean confidence), 150 dpi viewer PNGs, PNG/JPEG uploads; pixel caps per page/image (`MAX_VIEW_PX`, `MAX_OCR_PX`, `MAX_IMAGE_PIXELS`) and a text cap (`MAX_TEXT_CHARS`); `sniff_mime`
 - `backend/app/ingestion/chunking.py` — `chunk_pages` (~1,800 chars / ~200 overlap, per page, heading/paragraph-aware), `embedding_text` (title prefix for vectors only)
 - `backend/app/ingestion/pipeline.py` — `register_document` (sha256 dedupe, original under `DATA_DIR/uploads`, commits `processing` row), `process_document` (pages + chunks + `ready` in one transaction, else `failed` + `error`), `ingest_document`
 - `backend/app/search/fusion.py` — pure `rrf_fuse` (k=60), `make_snippet`, `query_terms`
@@ -87,7 +88,8 @@
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
 - `backend/tests/test_policy.py` / `test_redact.py` / `test_security.py` / `test_cost.py` — pure unit tests (role × tool matrix, redaction, JWT, cost)
-- `backend/tests/test_extract_limits.py` — page/image pixel caps and OCR batching
+- `backend/tests/test_extract_limits.py` — page/image pixel caps, text cap and OCR batching
+- `backend/tests/test_sandbox.py` — the parsing child: same result as in-process, errors, time and memory limits (memory: Linux only), one at a time
 - `backend/tests/test_policy_documents.py` / `test_chunking.py` / `test_embeddings.py` / `test_fusion.py` / `test_extract.py` — document policy, chunking + text tidy, hash/bge embeddings, RRF + snippets, extraction/OCR routing (real OCR skipped without `tesseract`)
 - `backend/tests/db/` — `db`-marked integration tests on a throwaway `mhc_test` DB (`TEST_DATABASE_URL`): the daily budget inside a run and on failed calls (`test_demo_budget.py`), migrations, seed, auth API, audit, budget, documents (`test_documents_db.py`: ingestion, search ACL, documents API; OCR cases need `tesseract`), MCP tools through a real MCP client (`test_mcp_tools_db.py`), extraction + `/extract` API (`test_extraction_db.py`), the agent end to end with the mock model + Postgres checkpointer + chat API (`test_chat_db.py`), the learning loop + admin API (`test_learning_db.py`: scenario 3 5 → 3 steps, versioning, eligibility, experiences, reflection failure, admin-only); `conftest.py` has the shared `data_dir`, `offline_env`, `mcp_app` fixtures and registers the agent fixtures of `agent_harness.py` (`users`, `chat_docs`, `checkpointer`, `make_service`, `api` + run helpers)
 - `backend/tests/mcp_client.py` — test helper: `running(app)` (lifespan in its own task), `call_tool`/`list_tools` via the streamable-HTTP client over `httpx.ASGITransport`

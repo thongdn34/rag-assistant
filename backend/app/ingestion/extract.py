@@ -1,15 +1,16 @@
 """Per-page text extraction: PDF text layer via pypdfium2, Tesseract OCR (`vie+eng`) for pages without one.
 
-Pure CPU/subprocess work; call `extract_pages` (async, runs in a worker thread). pdfium is not thread-safe,
-so all pdfium calls for one document happen in that single thread; only the Tesseract subprocesses run in
-parallel.
+Pure CPU/subprocess work. The api never runs it in its own process:
+`app.ingestion.sandbox.extract_pages` runs it in a child with memory and time limits. pdfium is not
+thread-safe, so all pdfium calls for one document happen in a single thread; only the Tesseract subprocesses
+run in parallel.
 
-Memory is bounded whatever the file declares: a rendered page is at most `MAX_VIEW_PX` (viewer) /
-`MAX_OCR_PX` (OCR) on its longest side, at most `OCR_WORKERS` OCR bitmaps exist at a time, and images above
-`MAX_IMAGE_PIXELS` are refused.
+What we allocate ourselves is bounded: a rendered page is at most `MAX_VIEW_PX` (viewer) / `MAX_OCR_PX` (OCR)
+on its longest side, at most `OCR_WORKERS` OCR bitmaps exist at a time, images above `MAX_IMAGE_PIXELS` are
+refused and a PDF may carry at most `MAX_TEXT_CHARS` of text. What the decoders allocate while reading a file
+(embedded images, compressed streams) is not bounded here; only the child process's limit does that.
 """
 
-import asyncio
 import io
 import os
 import threading
@@ -38,6 +39,8 @@ MAX_OCR_PX = 5000
 """Longest side of the image given to Tesseract. A4 and A3 pages at 300 dpi (3508, 4961 px) fit."""
 MAX_IMAGE_PIXELS = 50_000_000
 """Largest accepted PNG/JPEG upload (an A4 scan at 600 dpi is 35 million pixels)."""
+MAX_TEXT_CHARS = 5_000_000
+"""Most text-layer characters one PDF may carry (over 1000 dense pages): all of it is chunked and embedded."""
 _PDFIUM_LOCK = threading.Lock()
 """pdfium is not thread-safe, so every use of it holds this lock."""
 
@@ -53,6 +56,10 @@ class UnsupportedFileError(ValueError):
 
 class ImageTooLargeError(ValueError):
     """The image declares more than `MAX_IMAGE_PIXELS` pixels."""
+
+
+class TooMuchTextError(ValueError):
+    """The text layer of a PDF holds more than `MAX_TEXT_CHARS` characters."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,10 +184,14 @@ def extract_pdf_pages(path: Path, ocr: OcrMany = _ocr_many) -> list[PageContent]
     with _PDFIUM_LOCK:
         pdf = pdfium.PdfDocument(str(path))
         page_count = len(pdf)
+    chars = 0
     try:
         for index in range(page_count):
             with _PDFIUM_LOCK:
                 text, view, ocr_input = _read_page(pdf, index)
+            chars += len(text)
+            if chars > MAX_TEXT_CHARS:
+                raise TooMuchTextError(f"the PDF holds more than {MAX_TEXT_CHARS} characters of text")
             texts.append(text)
             views.append(view)
             if ocr_input is not None:
@@ -267,8 +278,3 @@ def extract_pages_sync(path: Path) -> list[PageContent]:
     if mime in (PNG_MIME, JPEG_MIME):
         return extract_image_page(path)
     raise UnsupportedFileError(f"unsupported file type: {path.name}")
-
-
-async def extract_pages(path: Path) -> list[PageContent]:
-    """Extract every page of a PDF (text layer or OCR) or a single OCR'd PNG/JPEG page, in a worker thread."""
-    return await asyncio.to_thread(extract_pages_sync, path)

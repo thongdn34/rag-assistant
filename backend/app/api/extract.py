@@ -117,7 +117,8 @@ async def _target_project(session: AsyncSession, ctx: UserContext, project_code:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Vui lòng chọn dự án cho biên bản.")
     if not can_access_project(ctx, project):
         raise await _refuse_project(session, ctx, project)
-    if await session.get(Project, project) is None:
+    # A NUL byte cannot even be looked up in the database.
+    if not project.isprintable() or await session.get(Project, project) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Dự án {project} không tồn tại.")
     acl_group = f"project-{project}"
     if acl_group not in ACL_GROUPS or not can_read_acl(ctx, acl_group):
@@ -138,6 +139,7 @@ async def upload_and_extract(
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Tệp vượt quá dung lượng cho phép (25 MB).")
     await _require_tool(session, ctx, EXTRACT_TOOL, {"filename": file.filename, "project_code": project_code})
     project = await _target_project(session, ctx, project_code)
+    await session.commit()  # no connection held while the file is copied and measured
 
     filename = safe_filename(file.filename or "bien-ban.pdf")
     tmp_path, sha256, mime = await spool_upload(file, get_settings().data_dir / "tmp")

@@ -7,10 +7,9 @@ from app.ingestion.extract import (
     SUPPORTED_MIMES,
     ImageTooLargeError,
     PageContent,
+    TooMuchTextError,
     UnsupportedFileError,
     check_image_size,
-    count_pages,
-    extract_pages,
     sniff_mime,
 )
 from app.ingestion.pipeline import (
@@ -23,6 +22,7 @@ from app.ingestion.pipeline import (
     safe_filename,
     sha256_file,
 )
+from app.ingestion.sandbox import SandboxError, count_pdf_pages, extract_pages
 
 __all__ = [
     "CHUNK_CHARS",
@@ -34,10 +34,12 @@ __all__ = [
     "ImageTooLargeError",
     "PageContent",
     "Registration",
+    "SandboxError",
+    "TooMuchTextError",
     "UnsupportedFileError",
     "check_image_size",
     "chunk_pages",
-    "count_pages",
+    "count_pdf_pages",
     "embedding_text",
     "extract_pages",
     "fail_interrupted_documents",

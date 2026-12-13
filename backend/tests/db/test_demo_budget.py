@@ -1,6 +1,8 @@
 """Daily token budget inside a run and around failed calls; the alert webhook URL stays out of the logs."""
 
 import asyncio
+import hashlib
+import io
 import logging
 import threading
 import uuid
@@ -9,29 +11,35 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import pypdfium2 as pdfium  # pyright: ignore[reportMissingTypeStubs]
 import pytest
+from httpx import ASGITransport, AsyncClient
 from langchain_core.messages import AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGenerationChunk
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.applications import Starlette
 
 from app.agent import graph
+from app.api.deps import get_db
 from app.audit import DAILY_BUDGET_BLOCKED, record_usage, usage_counter
 from app.audit.usage import _post  # pyright: ignore[reportPrivateUsage]
 from app.core.logging import configure_logging
 from app.core.security import create_service_token
 from app.core.settings import get_settings
 from app.extraction.service import extract_acceptance_record
+from app.llm import structured
 from app.llm.chat import ChatModel
 from app.llm.mock_chat import MockChatModel
 from app.llm.structured import LLMError, StructuredRequest, StructuredResult, generate_structured
+from app.main import create_app
+from app.mcp_main import create_app as create_mcp_app
 from app.models import AuditLog, Document, DocumentPage, LlmUsage, Message, Rfi, RunStep
 from app.policy import UserContext
-from tests.db.agent_harness import ServiceFactory, _resume, _run  # pyright: ignore[reportPrivateUsage]
+from tests.db.agent_harness import ServiceFactory, _auth, _resume, _run  # pyright: ignore[reportPrivateUsage]
 from tests.db.conftest import user_context
-from tests.mcp_client import call_tool, text_of
+from tests.mcp_client import call_tool, running, text_of
 
 RFI_QUESTION = "Lập RFI cho sai khác cao độ đáy móng trục 3 so với bản vẽ kết cấu dự án MHC-A"
 
@@ -254,3 +262,100 @@ async def test_alert_webhook_url_is_not_logged(caplog: pytest.LogCaptureFixture)
         server.shutdown()
     assert received == ["/services/SECRETTOKEN"]
     assert "SECRETTOKEN" not in caplog.text
+
+
+class _SlowMock(structured.MockStructuredLLM):
+    async def generate[T: BaseModel](self, request: StructuredRequest[T]) -> StructuredResult[T]:
+        await asyncio.sleep(0.5)
+        return await super().generate(request)
+
+
+@pytest.fixture
+async def pooled(database_url: str) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """A real pool with two connections and no overflow, so a request that needs a second one is seen."""
+    engine = create_async_engine(database_url, pool_size=2, max_overflow=0, pool_timeout=3)
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+async def _ready_scan(session: AsyncSession, data: bytes) -> uuid.UUID:
+    """An already ingested acceptance record with the bytes `data` (a re-upload returns it)."""
+    document = Document(
+        title="Biên bản",
+        filename="b.pdf",
+        mime="application/pdf",
+        doc_type="acceptance_record",
+        acl_group="project-MHC-A",
+        project_code="MHC-A",
+        status="ready",
+        page_count=1,
+        sha256=hashlib.sha256(data).hexdigest(),
+    )
+    session.add(document)
+    await session.flush()
+    session.add(DocumentPage(document_id=document.id, page_no=1, text="Biên bản nghiệm thu"))
+    await session.commit()
+    return document.id
+
+
+@pytest.mark.parametrize("via", ["api", "mcp"])
+async def test_concurrent_extractions_hold_no_connection_during_the_model_call(
+    via: str,
+    client: AsyncClient,
+    pooled: async_sessionmaker[AsyncSession],
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    offline_env: Path,
+    budget: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(structured, "get_structured_llm", _SlowMock)
+    buffer = io.BytesIO()
+    pdf = pdfium.PdfDocument.new()
+    pdf.new_page(200, 200 + len(via))  # distinct bytes per case
+    pdf.save(buffer)
+    pdf.close()
+    data = buffer.getvalue()
+    document_id = await _ready_scan(session, data)
+    usage_before = await _used(session)
+
+    if via == "api":
+        headers = await _auth(client, "an.nguyen")
+
+        async def _get_db() -> AsyncIterator[AsyncSession]:
+            async with pooled() as s:
+                yield s
+
+        app = create_app()
+        app.dependency_overrides[get_db] = _get_db
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+
+            async def extract_once() -> None:
+                response = await c.post(
+                    "/extract/acceptance-record",
+                    headers=headers,
+                    data={"project_code": "MHC-A"},
+                    files={"file": ("b.pdf", data, "application/pdf")},
+                )
+                assert response.status_code == 200, response.text
+
+            await extract_once()
+            one = await _used(session) - usage_before
+            await asyncio.gather(extract_once(), extract_once())
+    else:
+        async with running(create_mcp_app(session_factory=pooled)) as app:
+
+            async def extract_once() -> None:
+                token = create_service_token(users["an.nguyen"], uuid.uuid4())
+                args = {"document_id": str(document_id)}
+                result = await call_tool(app, token, "extract", "acceptance_record", args)
+                assert not result.isError, text_of(result)
+
+            await extract_once()
+            one = await _used(session) - usage_before
+            await asyncio.gather(extract_once(), extract_once())
+
+    assert one > 0
+    assert await _used(session) - usage_before == 3 * one, "every model call is counted"
+    await session.delete(await session.get_one(Document, document_id))
+    await session.commit()

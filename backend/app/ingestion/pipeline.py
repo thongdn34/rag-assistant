@@ -30,7 +30,8 @@ from app.core.settings import get_settings
 from app.core.text import nfc
 from app.embeddings import Embeddings, get_embeddings
 from app.ingestion.chunking import chunk_pages, embedding_text
-from app.ingestion.extract import PageContent, extract_pages
+from app.ingestion.extract import PageContent
+from app.ingestion.sandbox import extract_pages
 from app.models import Chunk as ChunkRow
 from app.models import Document, DocumentPage
 
