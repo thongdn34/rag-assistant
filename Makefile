@@ -32,6 +32,11 @@ EVAL_ENV = $(if $(wildcard .env),--env-file ../.env)
 eval:
 	$(BACKEND) uv run $(EVAL_ENV) python -m scripts.run_evals $(EVAL_ARGS)
 
+# Check the runs stored in the running stack (no model call); the report goes to DATA_DIR/evals.
+.PHONY: trace-eval
+trace-eval:
+	$(COMPOSE) exec api python -m scripts.trace_eval report $(TRACE_ARGS)
+
 # Regenerate the synthetic seed documents in data/seed (scripts and app are mounted, so no image rebuild needed).
 .PHONY: gen-docs
 gen-docs:

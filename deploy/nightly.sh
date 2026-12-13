@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Run once a night (cron): back up, then put the demo back to its seed data.
+# Run once a night (cron): check the day's runs, back up, then put the demo back to its seed data.
+# The trace report (backend/scripts/trace_eval.py) comes first: the reset deletes the runs and audit rows it
+# reads. A failed check or a failed report is posted like any other problem and stops neither of the rest.
 # NIGHTLY_RESET=false (deploy/backup.env or the environment) keeps the data; on a public demo that is reported
 # as a failure every night.
 # When the backup fails, a public demo (PUBLIC_DEMO=true) is still reset, because its visitors are told the data
@@ -19,10 +21,18 @@ public_demo() {
 }
 
 problems=""
+trace=0
+in_api python -m scripts.trace_eval report --since "${TRACE_SINCE:-26h}" || trace=$?
+case $trace in
+  0) ;;
+  1) problems="$problems A check on the stored runs failed (see the trace report in /data/evals)." ;;
+  *) problems="$problems The trace report could not be made." ;;
+esac
+
 backup_ok=true
 if ! deploy/backup.sh; then
   backup_ok=false
-  problems="the backup failed."
+  problems="$problems the backup failed."
 fi
 
 if [ "${NIGHTLY_RESET:-true}" = true ]; then

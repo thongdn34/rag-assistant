@@ -198,6 +198,7 @@ make test-browser # browser agent tests with real Chromium, in a container with 
 make test-transcriber # the speech-to-text decoder against damaged files, in its container, no network
 make eval        # golden set against the running stack → evals/report.md + report.json
 make eval EVAL_ARGS="--reset --only s4-engineer-salary-denied,s4-hr-salary-allowed"
+make trace-eval  # check the runs stored in the running stack; a report with no text in it
 ```
 
 The golden set ([evals/golden.yaml](evals/golden.yaml)) covers the demo scenarios, approve and reject paths, salary
