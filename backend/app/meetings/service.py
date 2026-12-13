@@ -17,7 +17,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.audit import daily_budget_spent, record, record_usage
+from app.audit import daily_budget_spent, record, usage_counter
 from app.core.errors import AccessDenied, InvalidInput, NotFound
 from app.core.fencing import MEETING_NOTICE, fence_untrusted
 from app.core.logging import get_logger
@@ -387,11 +387,11 @@ async def process_meeting(
             schema=MinutesDraft,
             context=mock_context(segments[: len(lines)]),
             llm=llm,
+            # Counted in a transaction of its own: a failed, refused or cancelled call was billed too.
+            on_usage=usage_counter(session_factory),
         )
 
         async with session_factory() as session:
-            await record_usage(session, result.tokens_in + result.tokens_out)
-            await session.commit()  # billed: counted whatever happens to the minutes
             meeting = await session.get(Meeting, meeting_id)
             if meeting is None:
                 return

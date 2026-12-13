@@ -3,19 +3,23 @@
 Named to sort before `test_migrations.py`, which wipes the session database.
 """
 
+import asyncio
 import re
 import threading
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.applications import Starlette
 
+from app.audit import DAILY_BUDGET_BLOCKED, record_usage
 from app.contracts.schema import ClauseJudgement, ContractJudgement
 from app.contracts.segment import Clause, Pair, pair_clauses
 from app.contracts.service import (
-    BUDGET_SPENT,
+    JUDGE_FAILED,
     NO_TEMPLATE,
     NOT_A_CONTRACT,
     NOT_A_TEMPLATE,
@@ -28,13 +32,15 @@ from app.contracts.service import (
 )
 from app.core.errors import AccessDenied, Conflict, InvalidInput, NotFound
 from app.core.fencing import UNTRUSTED_NOTICE
+from app.core.security import create_service_token
 from app.core.settings import get_settings
 from app.embeddings import HashEmbeddings
-from app.llm.structured import StructuredRequest, StructuredResult
-from app.models import Document, DocumentPage, LlmUsage, RunStep, User
+from app.llm.structured import LLMError, StructuredRequest, StructuredResult
+from app.models import AuditLog, Document, DocumentPage, LlmUsage, RunStep, User
 from app.policy import UserContext
 from scripts.seed import seed_documents
 from tests.db.agent_harness import ServiceFactory, _audit, _run, _tools_called
+from tests.mcp_client import call_tool, text_of
 
 TEMPLATE = "subcontract-template.pdf"
 CONTRACT = "subcontract-mhc-a-painting.pdf"
@@ -203,10 +209,87 @@ async def test_usage_is_recorded_and_a_spent_budget_stops_the_call(
 
     monkeypatch.setenv("DAILY_TOKEN_BUDGET", "1")
     get_settings.cache_clear()
-    with pytest.raises(Conflict, match=BUDGET_SPENT):
+    with pytest.raises(Conflict, match=DAILY_BUDGET_BLOCKED):
         await compare_contract(session, users["an.nguyen"], contract_docs[CONTRACT].id)
     await session.rollback()
     get_settings.cache_clear()
+
+
+@pytest.fixture
+async def budget(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """A daily budget far above what a test uses, and an empty counter."""
+    monkeypatch.setenv("DAILY_TOKEN_BUDGET", "1000000")
+    get_settings.cache_clear()
+    await session.execute(delete(LlmUsage))
+    await session.commit()
+    yield
+    await session.execute(delete(LlmUsage))
+    await session.commit()
+    get_settings.cache_clear()
+
+
+class Unusable(Lenient):
+    """A refused or cut off answer: billed, then an error."""
+
+    async def generate(
+        self, request: StructuredRequest[ContractJudgement]
+    ) -> StructuredResult[ContractJudgement]:
+        raise LLMError("structured output truncated (max_tokens)", tokens=46_000)
+
+
+async def test_an_unusable_judgement_is_still_counted(
+    contract_docs: dict[str, Document], users: dict[str, UserContext], session: AsyncSession, budget: None
+) -> None:
+    with pytest.raises(Conflict, match=JUDGE_FAILED):
+        await compare_contract(session, users["an.nguyen"], contract_docs[CONTRACT].id, llm=Unusable())  # pyright: ignore[reportArgumentType]
+    await session.rollback()
+    assert await _used_tokens(session) == 46_000
+
+
+async def test_a_cancelled_judgement_is_counted(
+    contract_docs: dict[str, Document], users: dict[str, UserContext], session: AsyncSession, budget: None
+) -> None:
+    sent = asyncio.Event()
+
+    class Hanging(Lenient):
+        async def generate(
+            self, request: StructuredRequest[ContractJudgement]
+        ) -> StructuredResult[ContractJudgement]:
+            sent.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    task = asyncio.create_task(
+        compare_contract(session, users["an.nguyen"], contract_docs[CONTRACT].id, llm=Hanging())  # pyright: ignore[reportArgumentType]
+    )
+    await asyncio.wait_for(sent.wait(), 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await _used_tokens(session) > 0
+
+
+async def test_the_tool_audits_a_spent_budget(
+    contract_docs: dict[str, Document],
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    mcp_app: Starlette,
+    budget: None,
+) -> None:
+    await record_usage(session, 1_000_000)
+    await session.commit()
+    run_id = uuid.uuid4()
+    result = await call_tool(
+        mcp_app,
+        create_service_token(users["an.nguyen"], run_id),
+        "docs",
+        "compare_contract",
+        {"document_id": str(contract_docs[CONTRACT].id)},
+    )
+    assert result.isError and text_of(result) == DAILY_BUDGET_BLOCKED
+    assert result.structuredContent == {"error": {"code": "conflict", "message": DAILY_BUDGET_BLOCKED}}
+    events = await session.scalars(select(AuditLog.event).where(AuditLog.run_id == run_id))
+    assert "budget_block" in set(events)
 
 
 async def test_agent_compares_and_cites(

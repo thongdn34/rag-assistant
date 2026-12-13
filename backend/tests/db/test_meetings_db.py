@@ -415,6 +415,64 @@ async def test_a_billed_call_is_counted_even_if_the_minutes_cannot_be_assembled(
     assert int(used or 0) > 0
 
 
+class _Unusable:
+    """A refused or cut off answer: billed, then an error."""
+
+    async def generate(self, request: StructuredRequest) -> StructuredResult:  # type: ignore[type-arg]
+        raise LLMError("structured output truncated (max_tokens)", tokens=46_000)
+
+
+class _Hanging:
+    def __init__(self) -> None:
+        self.sent = asyncio.Event()
+
+    async def generate(self, request: StructuredRequest) -> StructuredResult:  # type: ignore[type-arg]
+        self.sent.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+
+@pytest.mark.parametrize("ending", ["unusable", "cancelled"])
+async def test_a_minutes_call_without_a_result_is_still_counted(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    monkeypatch.setenv("DAILY_TOKEN_BUDGET", "100000000")
+    get_settings.cache_clear()
+    ctx = users["an.nguyen"]
+    meeting, _ = await register_meeting(
+        session,
+        project_code="MHC-A",
+        title="Họp",
+        meeting_date=date(2026, 12, 10),
+        filename="hop.m4a",
+        mime="audio/mp4",
+        sha256="c" * 64,
+        created_by=ctx.user_id,
+    )
+    audio = audio_path(meeting.id)
+    audio.parent.mkdir(parents=True, exist_ok=True)
+    audio.write_bytes(sample_audio())
+    used = select(func.coalesce(func.sum(LlmUsage.tokens), 0))
+
+    if ending == "unusable":
+        await process_meeting(sessionmaker, meeting.id, audio, ctx, llm=_Unusable())
+        assert await session.scalar(used) == 46_000
+        await session.refresh(meeting)
+        assert (meeting.status, meeting.error) == ("failed", MINUTES_FAILED)
+    else:
+        llm = _Hanging()
+        task = asyncio.create_task(process_meeting(sessionmaker, meeting.id, audio, ctx, llm=llm))
+        await asyncio.wait_for(llm.sent.wait(), 30)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert int(await session.scalar(used) or 0) > 0
+
+
 @pytest.mark.parametrize("meeting_date", ["0001-01-01", "1999-12-31", "2101-01-01", "9999-12-31"])
 async def test_a_meeting_date_out_of_range_is_refused(
     client: AsyncClient, session: AsyncSession, meeting_date: str
