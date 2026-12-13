@@ -294,6 +294,8 @@ async def test_documents_api_reads_are_acl_filtered(client: AsyncClient, docs: d
     image = await client.get(f"/documents/{rebar}/pages/2/image", headers=engineer)
     assert image.status_code == 200 and image.headers["content-type"] == "image/png"
     assert image.content.startswith(b"\x89PNG")
+    # No browser may show it again without asking: the next person at it may not be allowed to.
+    assert image.headers["cache-control"] == "no-store"
     assert (await client.get(f"/documents/{rebar}/pages/99", headers=engineer)).status_code == 404
 
     for path in ("", "/pages/1", "/pages/1/image"):
@@ -366,6 +368,54 @@ async def test_upload_flow(
         "/documents", headers=engineer, data={"doc_type": "note", "acl_group": "everyone"}, files=files
     )
     assert bad_acl.status_code == 422
+
+
+async def test_an_admin_upload_takes_over_a_copy_somebody_else_stored_first(
+    client: AsyncClient, docs: dict[str, Document], session: AsyncSession
+) -> None:
+    engineer, admin = await _auth(client, "an.nguyen"), await _auth(client, "minh.le")
+    pdf = _pdf_bytes(["Mau hop dong thau phu son ba, ban sua doi nam 2027."])
+    files = {"file": ("mau.pdf", pdf, "application/pdf")}
+    first = await client.post(
+        "/documents",
+        headers=engineer,
+        data={"title": "nhap", "doc_type": "other", "acl_group": "all-staff"},
+        files=files,
+    )
+    assert first.status_code == 202, first.text
+
+    form = {"title": "Mẫu hợp đồng thầu phụ 2027", "doc_type": "contract_template", "acl_group": "all-staff"}
+    again = await client.post("/documents", headers=admin, data=form, files=files)
+    assert again.status_code == 200 and again.json()["id"] == first.json()["id"]
+    assert (again.json()["title"], again.json()["doc_type"]) == (form["title"], "contract_template")
+    stored = await session.get(Document, uuid.UUID(first.json()["id"]))
+    assert stored is not None
+    admin_id = await session.scalar(select(User.id).where(User.username == "minh.le"))
+    assert stored.uploaded_by == admin_id
+    [row] = (await session.scalars(select(AuditLog).where(AuditLog.event == "admin_action"))).all()
+    assert row.user_id == admin_id and row.detail is not None and str(stored.id) in row.detail
+
+    # A non-admin re-uploading changes nothing, and neither does an admin's copy of an admin's document.
+    await client.post("/documents", headers=engineer, data={**form, "title": "khác"}, files=files)
+    await client.post("/documents", headers=admin, data={**form, "title": "khác"}, files=files)
+    await session.refresh(stored)
+    assert (stored.title, stored.uploaded_by) == (form["title"], admin_id)
+
+
+async def test_an_admin_template_is_not_answered_with_a_copy_from_another_scope(
+    client: AsyncClient, docs: dict[str, Document], session: AsyncSession
+) -> None:
+    engineer, admin = await _auth(client, "an.nguyen"), await _auth(client, "minh.le")
+    pdf = _pdf_bytes(["Mau hop dong thau phu son ba, ban rieng cua du an."])
+    files = {"file": ("mau.pdf", pdf, "application/pdf")}
+    project = {"doc_type": "other", "acl_group": "project-MHC-A", "project_code": "MHC-A"}
+    first = await client.post("/documents", headers=engineer, data=project, files=files)
+    assert first.status_code == 202, first.text
+
+    form = {"doc_type": "contract_template", "acl_group": "all-staff"}
+    own = await client.post("/documents", headers=admin, data=form, files=files)
+    assert own.status_code == 202, own.text
+    assert own.json()["id"] != first.json()["id"] and own.json()["acl_group"] == "all-staff"
 
 
 async def test_login_is_rate_limited(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
