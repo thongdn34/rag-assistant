@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -66,8 +67,18 @@ class User(Base):
     project_codes: Mapped[list[str]] = mapped_column(text_array(), server_default=text("'{}'"))
     acl_groups: Mapped[list[str]] = mapped_column(text_array(), server_default=text("'{}'"))
     created_at: Mapped[CreatedAt]
+    # SSO identity (SPEC §7): both set for users provisioned from the directory, never for demo accounts.
+    external_issuer: Mapped[str | None] = mapped_column(Text)
+    external_id: Mapped[str | None] = mapped_column(Text)
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    directory_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    __table_args__ = (CheckConstraint(in_check("role", ROLES), name="role"),)
+    __table_args__ = (
+        CheckConstraint(in_check("role", ROLES), name="role"),
+        CheckConstraint("(external_issuer IS NULL) = (external_id IS NULL)", name="external_identity"),
+        UniqueConstraint("external_issuer", "external_id"),
+    )
 
 
 class LeaveBalance(Base):
