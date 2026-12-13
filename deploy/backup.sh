@@ -4,6 +4,7 @@
 #   BACKUP_AGE_RECIPIENT  age public key; keep the private key somewhere that is not this server
 #   BACKUP_REMOTE         rclone destination, e.g. "offsite:mhc-backups"
 #   BACKUP_DIR (./backups), KEEP_DAYS (14, local copies only)
+#   COMPOSE (the production files; a deployment with company sign-on adds docker-compose.sso.yml here)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -f deploy/backup.env ]; then set -a && . deploy/backup.env && set +a; fi

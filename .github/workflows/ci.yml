@@ -163,6 +163,11 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Build with company sign-on (NEXT_PUBLIC_AUTH_MODE=oidc)
+        run: pnpm build
+        env:
+          NEXT_PUBLIC_AUTH_MODE: oidc
+
   security:
     name: security (dependency audit, secret scan)
     runs-on: ubuntu-latest
@@ -223,6 +228,12 @@ jobs:
           tags: construction-agent-demo-${{ matrix.image }}:ci
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      - name: The default backend image holds no demo sign-on
+        if: matrix.image == 'backend'
+        run: >-
+          docker run --rm --network none construction-agent-demo-backend:ci
+          sh -c 'test -e app/api/sso.py && ! find / -name "demo_auth*" 2>/dev/null | grep .'
 
       - name: Browser agent against hostile pages (in its image, no network)
         if: matrix.image == 'browser'

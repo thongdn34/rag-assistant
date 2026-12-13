@@ -3,7 +3,8 @@
 #   deploy/restore.sh --check db-….dump.age KEY [files-….tgz.age]   restore into a scratch database, count rows, drop it
 #   deploy/restore.sh --yes   db-….dump.age KEY [files-….tgz.age]   replace the live database (and put the files back)
 # KEY is the age identity file (the private key). Paths are relative to the repository root.
-# --check needs only a running postgres service; it uses no production settings.
+# --check needs only a running postgres service; it uses no production settings. --yes reads COMPOSE (and the rest)
+# from deploy/backup.env, like the nightly job, so it uses the same compose files as the deployment.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-}
@@ -12,7 +13,7 @@ key=${3:-}
 files=${4:-}
 if { [ "$mode" != --check ] && [ "$mode" != --yes ]; } || [ ! -f "$dump" ] || [ ! -f "$key" ] ||
   { [ -n "$files" ] && [ ! -f "$files" ]; }; then
-  sed -n '2,6p' "$0" >&2
+  sed -n '2,7p' "$0" >&2
   exit 2
 fi
 
@@ -20,6 +21,7 @@ if [ "$mode" = --check ]; then
   COMPOSE=${COMPOSE:-docker compose}
   scratch=mhc_restore_check
 else
+  if [ -f deploy/backup.env ]; then set -a && . deploy/backup.env && set +a; fi
   COMPOSE=${COMPOSE:-docker compose -f docker-compose.yml -f docker-compose.prod.yml}
   scratch=mhc_restore
 fi
