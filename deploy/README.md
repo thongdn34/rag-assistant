@@ -5,6 +5,7 @@ There are two kinds of deployment, and a database belongs to one of them for goo
 | | Public demo | Company sign-on |
 |---|---|---|
 | Compose files | `docker-compose.yml`, `docker-compose.prod.yml` | the same two plus `docker-compose.sso.yml` |
+| Secrets from files (optional, section 7) | add `docker-compose.secrets.yml` last | add `docker-compose.secrets.yml` last |
 | Sign-in | one-click demo accounts (admin with a password) | Microsoft Entra ID; the backend image has no demo sign-in code |
 | Data | fictional seed data, deleted every night | kept |
 
@@ -55,6 +56,8 @@ git clone <your fork> construction-agent-demo && cd construction-agent-demo
 cp .env.example .env
 ```
 
+Secrets can come from files instead of `.env` (section 7.1). Then fill in here only what is not a secret.
+
 Edit `.env`:
 
 | Variable | Value |
@@ -100,6 +103,9 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.yml -f docker-compose.prod.yml ps        # wait for healthy
 make seed                                                                 # users, HR/project data, documents
 ```
+
+A required secret that is missing is reported by the container that needs it, when it starts, not by
+`docker compose config`: after `up`, check `ps` and, for a container that keeps restarting, its `logs`.
 
 The first start downloads bge-m3 (~2.3 GB) into the `hf_cache` volume; the embedder is healthy only after that.
 Open `https://$DOMAIN`, log in as one of the demo users. Tip: `alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml'`.
@@ -179,13 +185,15 @@ What `nightly.sh` does:
 
 - First it checks the last 26 hours of runs and writes the trace report (section "Trace report" below). A failed
   check is reported like any other failure; it stops neither the backup nor the reset.
+- After a successful backup it runs retention (section "Retention" below), which deletes nothing until a period is
+  set, except sign-on sessions that have expired. Without a new backup it does not run.
 - It stops `api`, `mcp` and `erp` for the reset (the site answers errors for about a minute) and starts them again, also
   when the reset fails. The ERP stand-in keeps what was entered in memory only, so this clears it.
 - When the backup fails, a public demo (`PUBLIC_DEMO=true`) is **still reset**, without a new copy; otherwise the data
   is kept.
 - The reset refuses a database that holds company (SSO) users, whatever the settings say.
 - `NIGHTLY_RESET=false` on a public demo keeps the data, as asked, and is reported as a failure every night.
-- A failed backup or reset exits non-zero, is written to `nightly.log` and posted to `ALERT_WEBHOOK_URL`. Set that
+- A failed backup, retention run or reset exits non-zero, is written to `nightly.log` and posted to `ALERT_WEBHOOK_URL`. Set that
   variable: without it a failure is only in the log. No alert can tell you that cron never ran, so look at
   `nightly.log` after the first night.
 - The reset deletes the run history that the monthly department budgets are counted from, so with a nightly reset
@@ -218,39 +226,164 @@ The files archive is unpacked over the current files.
 Uptime: set the repository variable `DEMO_URL` (`gh variable set DEMO_URL --body https://agent.example.com`);
 `.github/workflows/uptime.yml` then checks `/api/healthz` every 15 minutes and GitHub emails you when it fails.
 
-## 7. Rotating the JWT secret
+## 7. Secrets and key rotation
 
-User tokens (8 h, demo sign-on), the 60 s service tokens between api and mcp and the 10-minute SSO sign-in cookie are
-signed with `JWT_SECRET`. To rotate:
+### 7.1 Secrets from files (optional)
 
-1. Put a new value in `.env` (`openssl rand -hex 32`).
-2. `dcp up -d api mcp` — both processes must get the same secret, so restart them together.
-3. Every existing session is invalid: users simply log in again. Runs waiting for approval stay resumable (approvals
-   are tied to the run, not to the old token).
+`docker-compose.secrets.yml` gives each secret to the containers that use it as a file from `./secrets`, instead of
+an environment variable from `.env`. The files are **plaintext on this server**: whoever can read the repository as
+the deploy user, or run code in a container that mounts a file, can read it. It is not a secrets manager. The
+directory is mode 0700, is not committed and is **not in the backups**: keep a copy of what cannot be re-issued in
+your password manager.
 
-Rotate immediately if the secret may have leaked, and whenever someone with server access leaves.
+```bash
+deploy/secrets.sh init      # creates ./secrets with every file the overlay mounts; never overwrites one
+```
 
-**With company sign-on, rotating does not sign anyone out**: web sessions are rows in the database, not signed tokens.
-After a suspected leak also end them all, which also makes Teams wait for a new web sign-in:
+`init` generates the JWT key, the browser service key and the database, admin and ERP passwords, leaves the other
+files empty, and names the secret lines still set in `.env`. To put your own value into a file without it reaching the
+shell history:
+
+```bash
+put() {
+  local value
+  read -rsp "$1: " value && echo
+  rm -f "secrets/.$1.new"
+  printf '%s' "$value" >"secrets/.$1.new" && chmod 444 "secrets/.$1.new" && mv -f "secrets/.$1.new" "secrets/$1"
+}
+put anthropic_api_key       # likewise oidc_client_secret, teams_app_password, alert_webhook_url, …
+```
+
+**On a server that already runs**, put the current database password in first (`put postgres_password`): the database
+volume keeps the password it was created with, whatever the file says. Copy `jwt_secret` too if nobody should be
+signed out by the move.
+
+Then **delete the secret lines from `.env`** (a value given both ways stops the process that reads it, and
+`.env.example` sets `JWT_SECRET` and `POSTGRES_PASSWORD`):
+
+```bash
+sed -i -E '/^(JWT_SECRET|ANTHROPIC_API_KEY|ADMIN_PASSWORD|ALERT_WEBHOOK_URL|LANGFUSE_SECRET_KEY|TEAMS_APP_PASSWORD|OIDC_CLIENT_SECRET|POSTGRES_PASSWORD|ERP_PASSWORD|BROWSER_SERVICE_KEY)=/d' .env
+```
+
+Add the overlay **last** everywhere the compose files are listed, and start the stack:
+
+```bash
+alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.secrets.yml'
+# company sign-on: -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sso.yml -f docker-compose.secrets.yml
+dcp up -d --build
+```
+
+and in `deploy/backup.env`, so the nightly job, the restore and the rotation use the same files:
+
+```bash
+COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.secrets.yml"
+```
+
+The public demo's admin password is then `cat secrets/admin_password`.
+
+### 7.2 Rotating the JWT key
+
+`JWT_SECRET` signs the user tokens (8 h, demo sign-on), the 60 s service tokens between api and mcp and the
+10-minute SSO sign-in cookie. Rotate it at the interval your policy sets, at once when it may have leaked, and when
+someone with server access leaves.
+
+With secret files:
+
+```bash
+deploy/secrets.sh rotate-jwt               # routine: the old key still verifies for one token lifetime, nobody is signed out
+deploy/secrets.sh rotate-jwt --emergency   # leak: the old key is refused and every session is ended
+```
+
+Both recreate mcp, then api (the order matters: mcp must accept the new key before api signs with it), which
+interrupts requests for a few seconds. A second routine rotation is refused while the previous key is still accepted.
+
+With secrets in `.env`, the routine rotation is by hand:
+
+1. Set `JWT_SECRET_PREVIOUS` to the current `JWT_SECRET`, `JWT_SECRET_PREVIOUS_EXPIRES_AT` to the end of one token
+   lifetime from now (`date -d '+480 minutes' +%s`; at most `JWT_TTL_MINUTES` + 60 minutes ahead), and `JWT_SECRET`
+   to a new value (`openssl rand -hex 32`).
+2. `dcp up -d --no-deps mcp`, then `dcp up -d --no-deps api`.
+
+In an emergency set only the new `JWT_SECRET`, delete both `PREVIOUS` lines and `dcp up -d mcp api`. Everybody signs
+in again; runs waiting for approval stay resumable (approvals are tied to the run, not to the token).
+
+**With company sign-on, a new key does not sign anyone out**: web sessions are rows in the database, not signed
+tokens. After a suspected leak end them all, which also makes Teams wait for a new web sign-in (`--emergency` does
+this itself):
 
 ```bash
 dcp exec api python -m scripts.manage_users revoke --all
 ```
 
-The Entra client secret is rotated on its own: add a new secret in the app registration, put it in
-`OIDC_CLIENT_SECRET`, `dcp up -d api`, then delete the old one.
+### 7.3 Other secrets
+
+Nothing rotates these for you. Write the new value (`put <name>` above, or `.env`), then recreate what reads it
+(`dcp up -d --no-deps --force-recreate <services>`), then revoke the old value where it was issued.
+
+| Secret | Recreate | Note |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | `mcp api` | make the new key in the console first, delete the old one after |
+| `OIDC_CLIENT_SECRET` | `api` | add a second secret in the app registration; delete the old one after |
+| `TEAMS_APP_PASSWORD`, `LANGFUSE_SECRET_KEY` | `api` | |
+| `ALERT_WEBHOOK_URL` | `mcp api` | |
+| `BROWSER_SERVICE_KEY` | `browser mcp` | both must change together |
+| `ERP_PASSWORD` | `erp browser` | |
+| `ADMIN_PASSWORD` | `api` | public demo only |
+| Database password | `mcp api` | first `dcp exec postgres psql -U mhc -d mhc`, then `\password` at its prompt, then the file or `.env`; new connections fail in between |
+| Backup key (age) | none | new pair, new `BACKUP_AGE_RECIPIENT`; **keep the old private key** while a backup made with it exists |
+| Backup remote credentials | none | `rclone config` |
 
 ## 8. Operations
 
 - Uploaded files are parsed one at a time in a child process with a memory limit of 1.5 GB and a time limit
   (`app/ingestion/sandbox.py`); a file over either ends as a `failed` document. The `api` container as a whole is
   capped at 4 GB (`mem_limit`).
-- Logs: `dcp logs -f api mcp caddy` (JSON). Audit trail and costs: the **Quản trị** pages (`minh.le`).
+- Logs: `dcp logs -f api mcp caddy` (JSON). Audit trail and costs: the **Quản trị** pages (`minh.le`). The production
+  file caps each container's log at 5 files of 10 MB. That is a size cap, not a retention period: how far back the
+  logs go depends on how busy the server is. Caddy's access log holds client addresses.
+- Dead database connections are replaced on next use. There is one Postgres and one copy of each service: no high
+  availability (`docs/operations/postgres-ha.md` is a draft of what it would need).
 - Monthly token budgets per department are in `departments.monthly_token_budget` (seeded); runs over budget end with
   `run.failed` instead of calling the model. The nightly reset starts them from zero again (section 6).
 - Reset the demo data: `make reset-demo` (deletes all runs, learning, audit and uploads, then re-seeds).
 - Not covered here: rotating old backups on the remote. The public demo has no user accounts of its own (the login
   is a picker): never put real data on it.
+
+### Retention
+
+Every period is off (0) unless set in `.env`, so nothing but expired sign-on sessions is deleted by age. The proposed
+periods are in `docs/governance/pii-retention-policy.md`, a draft: get them approved before setting them.
+
+| Setting (days) | What is deleted |
+|---|---|
+| `RETENTION_CHAT_DAYS` | idle conversations: messages, run steps, run events, feedback, checkpoints |
+| `RETENTION_CHECKPOINT_DAYS` | agent checkpoints of older runs |
+| `RETENTION_MEETING_DAYS` | meetings with their recordings and transcripts |
+| `RETENTION_ERP_SCREENSHOT_DAYS` | screenshots of ERP entries |
+| `RETENTION_AUDIT_DAYS` | audit rows and ERP entry records (0 or at least 90) |
+
+`dcp exec api python -m scripts.retention` (`make retention` on a local stack) is a dry run that prints the counts;
+`--yes` deletes. `nightly.sh` runs it after each successful backup; a deployment without that cron job needs its own
+line. Run rows (who, when, cost) stay. Deleted data is still in earlier backups until those are removed, and a
+restore brings it back.
+
+### Quarterly review
+
+In the first weeks of a quarter, for the quarter before:
+
+```bash
+make review QUARTER=2027-Q1 COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+```
+
+It writes `reviews/2027-Q1.md` (not committed: it holds names) from the database: accounts and their flags, what each
+role may do, checks that no write ran without its approval, audit counts and a sample, learned skills, settings in
+force. Read it, decide on every flag, sign it and keep it in the company's records. `make` reports an error when a
+check failed (the file is still written). A report marked `INCOMPLETE` does not cover the whole quarter and is not a
+completed review; that is what a public demo gives, since it is reset every night.
+
+`.github/workflows/quarterly-security.yml` opens a reminder issue each quarter once it is on the default branch. It
+checks nothing. GitHub turns scheduled workflows off in a repository with no recent activity, so keep a calendar
+reminder too.
 
 ### Trace report
 
@@ -342,6 +475,9 @@ OIDC_CLIENT_SECRET=<the secret's value>
 # SSO_SESSION_MINUTES=60
 # TEAMS_DIRECTORY_MAX_AGE_HOURS=24
 ```
+
+With secret files (section 7.1), leave `OIDC_CLIENT_SECRET` out of `.env` and put it in
+`secrets/oidc_client_secret`; `docker-compose.secrets.yml` then comes after the SSO file in `dcp` and `COMPOSE`.
 
 Which group gives what (`deploy/directory-map.yml` is not committed):
 
