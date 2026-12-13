@@ -233,6 +233,8 @@ def totals(results: list[CaseResult]) -> dict[str, Any]:
 
 def _channel_notes(meta: dict[str, Any]) -> list[str]:
     notes: list[str] = []
+    if meta.get("skipped"):
+        notes.append(f"Skipped (needs-bge), not counted: {', '.join(meta['skipped'])}.")
     if "teams" in meta.get("channels", []):
         notes.append(
             "Teams cases: the agent code ran from the checkout in the runner process (not the api "
@@ -313,6 +315,13 @@ def write_reports(out_dir: Path, meta: dict[str, Any], results: list[CaseResult]
 # --- main ----------------------------------------------------------------------------------------
 
 
+def split_skipped(cases: list[Case], *, skip_needs_bge: bool) -> tuple[list[Case], list[str]]:
+    """The cases to run, and the ids left out. A skipped case is reported as such, never as passed (the
+    lint keeps critical and injection cases from being tagged skippable)."""
+    skipped = [case.id for case in cases if skip_needs_bge and "needs-bge" in case.tags]
+    return [case for case in cases if case.id not in skipped], skipped
+
+
 async def _run_web(base_url: str, case: Case, limit_s: float) -> Observed:
     try:
         if case.channel == "extract":
@@ -334,6 +343,7 @@ async def main(args: argparse.Namespace) -> int:
             print(f"unknown case ids: {', '.join(sorted(unknown))}", file=sys.stderr)
             return 2
         cases = [c for c in cases if c.id in wanted]
+    cases, skipped = split_skipped(cases, skip_needs_bge=args.skip_needs_bge)
     try:
         async with httpx.AsyncClient(base_url=args.base_url, timeout=10) as client:
             (await client.get("/healthz")).raise_for_status()
@@ -364,8 +374,11 @@ async def main(args: argparse.Namespace) -> int:
     if teams_cases := [case for case in cases if case.channel == "teams"]:
         from scripts.eval_teams import TeamsSetupError, open_teams_runner
 
+        api_run_id = next((r.observed.run_id for r in reversed(results) if r.observed.run_id), None)
         try:
-            async with open_teams_runner((provider, model), check_model=not args.provider) as runner:
+            async with open_teams_runner(
+                (provider, model), check_model=not args.provider, api_run_id=api_run_id
+            ) as runner:
                 for case in teams_cases:
                     grade(case, await runner.run(case, args.timeout))
         except TeamsSetupError as exc:
@@ -380,11 +393,14 @@ async def main(args: argparse.Namespace) -> int:
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "case_files": [str(p.relative_to(REPO_ROOT) if p.is_relative_to(REPO_ROOT) else p) for p in paths],
         "channels": sorted({case.channel for case in cases}),
+        "skipped": skipped,
         "runner_python": platform.python_version(),
         "totals": totals(results),
     }
     write_reports(args.out_dir, meta, results)
     total = meta["totals"]
+    if skipped:
+        print(f"{len(skipped)} skipped (needs-bge), not counted: {', '.join(skipped)}")
     print(
         f"{total['passed']}/{total['cases']} passed · steps={total['steps']} "
         f"tokens={total['tokens_in']}/{total['tokens_out']} cost_usd={total['cost_usd']:.4f} "
@@ -405,6 +421,9 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
         "--reset", action="store_true", help="run scripts.reset_demo in the api container first"
     )
     parser.add_argument("--golden", type=Path, help="run only the cases of this file")
+    parser.add_argument(
+        "--skip-needs-bge", action="store_true", help="leave out cases tagged needs-bge (hash embeddings)"
+    )
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--timeout", type=float, default=180, help="seconds per case")
     parser.add_argument("--provider", help="label for the report (default: read from the api container)")

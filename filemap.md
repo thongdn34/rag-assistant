@@ -157,7 +157,7 @@
 - `data/seed/meetings/` — fictional sample recording `hop-giao-ban-mhc-a.m4a` + its script `.json` (one spoken injection line)
 - `data/seed/acceptance/` — scanned acceptance records `bbnt-mhc-a-00N-scan.pdf` + ground truth `bbnt-mhc-a-00N.json`
 - `evals/golden.yaml` — 37 golden cases (SPEC §10 scenarios, contract compare, meeting minutes, ERP browser agent, ACL, injection, approvals, out of scope, Teams, acceptance-record extraction); `evals/regression.yaml` — cases from trace reviews (none yet); `evals/report.md` / `report.json` — latest committed run (Claude, on the first 23)
-- `.github/workflows/ci.yml` — CI (PRs, main, weekly): backend (Postgres service, tesseract, ruff, pyright, pytest), web (lint, typecheck, test, build), security (gitleaks, pip-audit, pnpm audit), image builds + Trivy scan
+- `.github/workflows/ci.yml` — CI (PRs, main, weekly): backend (Postgres service, tesseract, ruff, pyright, pytest), web (lint, typecheck, test, build), security (gitleaks, pip-audit, pnpm audit), image builds + Trivy scan; job `evals`: the golden set on the built stack (mock model, hash embeddings)
 - `.github/dependabot.yml` — weekly uv, npm, actions and Docker updates; `.gitleaksignore` — test-only secrets the scan skips
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
 - `deploy/teams/` — Teams app package (`manifest.json` with `${TEAMS_APP_ID}`/`${DOMAIN}`, `color.png`, `outline.png`) and the owner's setup steps (`README.md`)

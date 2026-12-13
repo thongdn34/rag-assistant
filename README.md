@@ -208,8 +208,8 @@ connector) and three acceptance-record extractions. The runner logs in, starts e
 answers approvals, then grades the events and the final answer. It also reports steps, tokens, cost and latency, and
 exits non-zero on any failure. The committed [evals/report.md](evals/report.md) is a run on Claude Sonnet 5.5 from before the
 ERP cases were added (23 cases; the Teams and extraction cases have never run on a real model); the whole set runs on the mock with `LLM_PROVIDER=mock`. CI (`.github/workflows/ci.yml`) runs lint, type checks and tests
-for the backend and the web with mock providers and no network calls to model APIs, and it builds the images on
-`main`.
+for the backend and the web, and the golden set against the built stack, with mock providers and no calls to model
+APIs; it also builds the images on `main`.
 
 ## Deployment
 

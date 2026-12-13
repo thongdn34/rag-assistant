@@ -1,4 +1,4 @@
-from scripts.run_evals import Case, Expect, Observed, evaluate
+from scripts.run_evals import Case, Expect, Observed, evaluate, split_skipped
 
 
 def _case(**expect: object) -> Case:
@@ -48,3 +48,10 @@ def test_extract_cases_compare_the_named_fields_with_the_ground_truth() -> None:
     assert evaluate(case, Observed(outcome="run.completed", record=dict(truth), truth=truth)) == []
     wrong = Observed(outcome="run.completed", record={**truth, "result": "khong_dat"}, truth=truth)
     assert evaluate(case, wrong) == ["record fields differ from the ground truth: result"]
+
+
+def test_only_needs_bge_cases_can_be_skipped_and_only_when_asked() -> None:
+    plain = Case(id="plain", username="an.nguyen", message="m")
+    bge = Case(id="bge", username="an.nguyen", message="m", tags=["needs-bge"])
+    assert split_skipped([plain, bge], skip_needs_bge=False) == ([plain, bge], [])
+    assert split_skipped([plain, bge], skip_needs_bge=True) == ([plain], ["bge"])
