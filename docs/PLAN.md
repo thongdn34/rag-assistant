@@ -115,7 +115,7 @@ gate, and a phase is done only when its gate passes. Dates are targets.
 
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
-| 11 | Repo: enable Dependabot alerts and version updates (uv, pnpm, actions, Docker), protect `main` (CI required), pin actions to SHAs | light | — | todo |
+| 11 | Repo: enable Dependabot alerts and version updates (uv, pnpm, actions, Docker), protect `main` (CI required), pin actions to SHAs | light | — | done |
 | 12 | CI: add `pip-audit`, `pnpm audit`, a secret scan (gitleaks) and an image scan (Trivy) as jobs | medium | 11 | done |
 | 13 | Settings: refuse to start with the default or a short `JWT_SECRET` unless `ENV=dev` | light | — | done |
 | 14 | Rate limits per IP and per user on demo login, chat runs and uploads; 429 with a Vietnamese message | careful | — | done |
@@ -136,11 +136,15 @@ on mock and on Claude, including the injection cases.
 |---|---|---|---|---|
 | 18 | Demo video in the README (uploaded under 10 MB, see `video/README.md`) | light | — | done |
 | 19 | Decide how to present the learning loop on Claude (3 vs 3 steps): reword the admin heading or show another metric such as tokens or latency with and without a skill | medium | — | done |
-| 20 | Retake `docs/screenshots/` on Claude; rehearse walkthrough steps 4–6 and a 👎 experience draft in the browser; see the extraction warnings callout | medium | 19 | todo |
-| 21 | Run the tests inside the api image and the web production build again | light | — | todo |
+| 20 | Retake `docs/screenshots/` on Claude; rehearse walkthrough steps 4–6 and a 👎 experience draft in the browser; see the extraction warnings callout | medium | 19 | done |
+| 21 | Run the tests inside the api image and the web production build again | light | — | done |
 
 **Gate B:** screenshots and README contain no real names, keys or employer details; the walkthrough runs end to end
 on Claude.
+
+Rehearsal, 2026-12-13 (task 20): walkthrough steps 1–6 and a 👎 experience draft ran on Claude; the new screenshots
+show only the fictional seed data. With a skill, the RFI run took the same 3 steps as without (cost +9%). Task 21:
+305 passed, 0 skipped inside the api image.
 
 ### Phase C: hosted demo (2027-01, 2–3 weeks)
 
