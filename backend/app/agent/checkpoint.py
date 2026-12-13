@@ -29,7 +29,7 @@ async def open_checkpointer(
         open=False,
         # Every connection is checked before it is handed out: after a database restart or a failover the
         # pool replaces the dead ones instead of failing the next approval with them.
-        check=AsyncConnectionPool.check_connection,
+        check=AsyncConnectionPool[AsyncConnection[DictRow]].check_connection,
         connection_class=AsyncConnection[DictRow],
         kwargs={
             "autocommit": True,

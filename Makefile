@@ -57,6 +57,19 @@ eval-skill:
 trace-eval:
 	$(COMPOSE) exec api python -m scripts.trace_eval report $(TRACE_ARGS)
 
+# What the RETENTION_* periods would delete (a dry run; `deploy/nightly.sh` deletes on a server).
+.PHONY: retention review
+retention:
+	$(COMPOSE) exec api python -m scripts.retention
+
+# The quarterly access review and audit check → reviews/<quarter>.md (not in git: it holds names). On a server set
+# COMPOSE to the deployment's -f files: make review QUARTER=2027-Q1 COMPOSE="docker compose -f … -f …"
+review:
+	@test -n "$(QUARTER)" || { echo "usage: make review QUARTER=YYYY-Qn"; exit 2; }
+	mkdir -p reviews
+	umask 077 && $(COMPOSE) exec -T api python -m scripts.quarterly_review --quarter "$(QUARTER)" $(REVIEW_ARGS) \
+		>"reviews/$(QUARTER).md"
+
 # Regenerate the synthetic seed documents in data/seed (scripts and app are mounted, so no image rebuild needed).
 .PHONY: gen-docs
 gen-docs:

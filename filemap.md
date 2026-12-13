@@ -190,6 +190,8 @@
 - `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in; and restore check), nightly trace report + backup + retention + demo reset + failure alert
 - `backend/app/operations/retention.py`, `backend/scripts/retention.py` — retention periods per table (`TABLE_RETENTION` names every table), dry run unless `--yes`; run by `nightly.sh` after the backup
 - `backend/tests/db/test_retention_db.py` — what each period deletes and keeps, the row locks, the dry run
+- `backend/app/operations/review.py`, `backend/scripts/quarterly_review.py` — the access review and audit check as Markdown (`make review QUARTER=…`, output in git-ignored `reviews/`); reuses the checks of `app/evals/checks.py`
+- `backend/tests/db/test_quarterly_review_db.py` — flags, violations, no secret, no forged lines
 - `backend/scripts/send_alert.py` — `python -m scripts.send_alert "…"`: post an operations alert to `ALERT_WEBHOOK_URL` (used by `nightly.sh`)
 - `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), the secrets overlay (no value in any environment, mounts per service), `nightly.sh`/`restore.sh`/`secrets.sh` against stand-ins, the alert script
 - `backend/tests/test_secret_files.py`, `backend/tests/db/test_rotation_db.py`, `browser/tests/test_secrets.py` — `<NAME>_FILE` and the previous JWT key
