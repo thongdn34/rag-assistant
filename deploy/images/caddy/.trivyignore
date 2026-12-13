@@ -1,0 +1,5 @@
+# Known in the caddy binary of the pinned image: only a new Caddy release fixes them. Caddy compresses
+# responses (it decompresses no request) and parses no HTML, so neither path is one a request reaches.
+# The dates make CI fail again, so that somebody looks.
+CVE-2026-116591 exp:2027-02-01
+CVE-2026-78661 exp:2027-02-01

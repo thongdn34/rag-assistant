@@ -3,6 +3,20 @@
 #   https://$DOMAIN/*      → web:3000 (Next.js standalone)
 # Same origin for web and api, so the browser needs no CORS preflight; CORS_ORIGINS still lists the domain.
 
+# The default logger gets the error entries (`http.log.error`), which carry the request's address too: a sign-in
+# callback that fails while the api is down must not write its code and state there.
+{
+	log default {
+		format filter {
+			request>uri query {
+				delete code
+				delete state
+			}
+			wrap json
+		}
+	}
+}
+
 {$DOMAIN} {
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -30,7 +44,8 @@
 		reverse_proxy web:3000
 	}
 
-	# The sign-in callback carries a one-time authorization code in its address: keep it out of the access log.
+	# The sign-in callback carries a one-time authorization code in its address, and the redirect to the identity
+	# provider the state and nonce in its `Location`: keep them out of the access log.
 	log {
 		output stdout
 		format filter {
@@ -38,6 +53,7 @@
 				delete code
 				delete state
 			}
+			resp_headers>Location delete
 			wrap json
 		}
 	}

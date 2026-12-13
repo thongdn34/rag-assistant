@@ -226,7 +226,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # caddy and postgres are the upgrade layers over third-party images that production runs.
         image: [backend, embedder, transcriber, web, browser, erp]
+        include:
+          - { image: caddy, context: deploy/images/caddy }
+          - { image: postgres, context: deploy/images/postgres }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -235,7 +239,7 @@ jobs:
       - name: Build ${{ matrix.image }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: ${{ matrix.image }}
+          context: ${{ matrix.context || matrix.image }}
           push: false
           load: true
           # The weekly run rebuilds from scratch, so the apt upgrade layer picks up new fixes.
@@ -262,9 +266,16 @@ jobs:
           docker build --target test -t transcriber-test transcriber
           docker run --rm --network none -e SEED_DIR=/seed -v "$PWD/data/seed:/seed:ro" transcriber-test
 
+      # Exceptions, each with its reason: caddy's .trivyignore (dated, so they come back), and the Postgres image's
+      # gosu, a helper with an old Go standard library that only changes user at start and opens no connection.
       - name: Scan ${{ matrix.image }} for fixable high or critical vulnerabilities (Trivy)
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+          skip=()
+          if [ "${{ matrix.image }}" = postgres ]; then skip=(--skip-files usr/local/bin/gosu); fi
+          if [ -f deploy/images/${{ matrix.image }}/.trivyignore ]; then
+            skip+=(--ignorefile "/repo/deploy/images/${{ matrix.image }}/.trivyignore")
+          fi
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/repo:ro" \
             aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             image --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln --exit-code 1 --no-progress \
-            construction-agent-demo-${{ matrix.image }}:ci
+            "${skip[@]}" construction-agent-demo-${{ matrix.image }}:ci

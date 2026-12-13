@@ -8,8 +8,10 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from app.core.settings import Settings
 from app.llm.chat import create_chat_model
@@ -129,6 +131,52 @@ _PROD_FILES = ("docker-compose.yml", "docker-compose.prod.yml")
 _SSO_FILES = (*_PROD_FILES, "docker-compose.sso.yml")
 
 
+def test_production_services_drop_privileges_and_the_front_reaches_no_data(tmp_path: Path) -> None:
+    files = ("docker-compose.yml", "docker-compose.prod.yml", "docker-compose.ha.yml")
+    services = _services(_render(tmp_path, *files, profiles="transcription"))
+    for name, service in services.items():
+        assert service.get("security_opt") == ["no-new-privileges:true"], name
+    # postgres and its replica start as root and switch user themselves.
+    for name in set(services) - {"postgres", "postgres-replica"}:
+        assert service_capabilities(services[name]) == (
+            ["ALL"],
+            ["NET_BIND_SERVICE"] if name == "caddy" else [],
+        )
+    # Caddy and web share a network with the api only: not with the database, the tool server or the embedder.
+    networks = {name: set(service["networks"]) for name, service in services.items()}
+    assert networks["caddy"] == networks["web"] == {"front"}
+    assert networks["api"] == {"default", "front"}
+    assert [name for name, joined in networks.items() if "front" in joined] == ["api", "caddy", "web"]
+    for name in ("postgres", "postgres-replica"):
+        assert services[name]["image"] == "construction-agent-demo-postgres", name
+
+
+def service_capabilities(service: dict[str, Any]) -> tuple[list[str], list[str]]:
+    return service.get("cap_drop", []), service.get("cap_add", [])
+
+
+def test_the_third_party_images_of_production_are_pinned_patched_and_scanned() -> None:
+    workflow = yaml.safe_load((_REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    included = workflow["jobs"]["docker"]["strategy"]["matrix"]["include"]
+    dependabot = yaml.safe_load((_REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    watched = next(u for u in dependabot["updates"] if u["package-ecosystem"] == "docker")["directories"]
+    for name in ("caddy", "postgres"):
+        dockerfile = (_REPO / "deploy" / "images" / name / "Dockerfile").read_text(encoding="utf-8")
+        assert re.search(r"(?m)^FROM \S+:\S+@sha256:[0-9a-f]{64}$", dockerfile), name
+        assert re.search(r"(?m)^RUN (apk|apt-get update && apt-get) upgrade", dockerfile), name
+        assert {"image": name, "context": f"deploy/images/{name}"} in included
+        assert f"/deploy/images/{name}" in watched
+
+
+def test_the_proxy_keeps_sign_in_values_out_of_both_of_its_logs() -> None:
+    caddyfile = (_REPO / "deploy" / "Caddyfile").read_text(encoding="utf-8")
+    default_log, site = caddyfile.split("{$DOMAIN} {")
+    # Error entries go to the default logger, access entries to the site's.
+    for block in (default_log, site):
+        assert "request>uri query {\n\t\t\t\tdelete code\n\t\t\t\tdelete state" in block
+    assert "resp_headers>Location delete" in site
+
+
 def test_local_config_signs_in_with_the_demo_accounts(tmp_path: Path) -> None:
     services = _services(_render(tmp_path, "docker-compose.yml"))
     assert services["api"]["build"]["args"]["INCLUDE_DEMO_LOGIN"] == "true"
@@ -185,6 +233,9 @@ case "$*" in
   *scripts.retention*) exit "${STUB_RETENTION_EXIT:-0}" ;;
   *scripts.trace_eval*) exit "${STUB_TRACE_EXIT:-0}" ;;
   *pg_restore*) cat >/dev/null; exit "${STUB_RESTORE_EXIT:-0}" ;;
+  *"-d mhc_restore -q"*) sed 's/^/  sql: /' >>"$STUB_LOG" ;;
+  *'$POSTGRES_DB'*) sed 's/^/  sql: /' >>"$STUB_LOG" ;;
+  "ps --services --status running") printf '%s\\n' ${STUB_RUNNING-} ;;
   *manage_users*) exit "${STUB_REVOKE_EXIT:-0}" ;;
   *disabled_at*) echo "${STUB_DISABLED:-}" ;;
   *quarterly_review*) printf '%s' "${STUB_REPORT-}"; exit "${STUB_REVIEW_EXIT:-0}" ;;
