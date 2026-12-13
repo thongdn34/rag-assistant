@@ -1,12 +1,46 @@
 #!/usr/bin/env bash
-# Run once a night (cron): back up, then put the public demo back to its seed data.
-# NIGHTLY_RESET=false keeps the data. A failed backup stops the script, so nothing is deleted without a copy.
+# Run once a night (cron): back up, then put the demo back to its seed data.
+# NIGHTLY_RESET=false (deploy/backup.env or the environment) keeps the data.
+# When the backup fails, a public demo (PUBLIC_DEMO=true) is still reset, because its visitors are told the data
+# is deleted every night; any other deployment keeps its data. A failure is posted to ALERT_WEBHOOK_URL and the
+# script exits non-zero. api and mcp are stopped during the reset.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ -f deploy/backup.env ]; then set -a && . deploy/backup.env && set +a; fi
 COMPOSE=${COMPOSE:-docker compose -f docker-compose.yml -f docker-compose.prod.yml}
 export COMPOSE
 
-deploy/backup.sh
+# A one-off api container: works while the api is stopped or unhealthy.
+in_api() { $COMPOSE run --rm --no-deps -T api "$@" </dev/null; }
+public_demo() {
+  [ "$(in_api python -c 'from app.core.settings import get_settings as s; print(s().public_demo)')" = True ]
+}
+
+problems=""
+backup_ok=true
+if ! deploy/backup.sh; then
+  backup_ok=false
+  problems="the backup failed."
+fi
+
 if [ "${NIGHTLY_RESET:-true}" = true ]; then
-  $COMPOSE exec -T api python -m scripts.reset_demo --yes
+  if [ "$backup_ok" = true ] || public_demo; then
+    trap '$COMPOSE start api mcp' EXIT
+    if $COMPOSE stop api mcp && in_api python -m scripts.reset_demo --yes; then
+      [ "$backup_ok" = true ] || problems="$problems The public demo was reset without a new backup."
+    else
+      problems="$problems The demo reset failed."
+    fi
+    $COMPOSE start api mcp || problems="$problems api and mcp did not start again."
+    trap - EXIT
+  else
+    problems="$problems No reset: the data is kept."
+  fi
+fi
+
+if [ -n "$problems" ]; then
+  problems=${problems# }
+  echo "nightly: $problems" >&2
+  in_api python -m scripts.send_alert "MHC demo nightly job: $problems" || echo "nightly: alert not sent" >&2
+  exit 1
 fi
