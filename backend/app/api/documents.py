@@ -76,6 +76,7 @@ _DEMO_UPLOAD_LOCK = 0x4D48_4355  # advisory lock key: one demo upload is counted
 _DOC_TYPE_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 _NOT_FOUND = "Không tìm thấy tài liệu."
 _TOO_LARGE = "Tệp vượt quá dung lượng cho phép (25 MB)."
+_DEMO_UPLOADS_LOCK = "demo-uploads"
 
 
 class DocumentOut(BaseModel):
@@ -285,10 +286,14 @@ async def lock_demo_uploads(session: AsyncSession) -> None:
 
 
 async def enforce_demo_upload_count(session: AsyncSession) -> None:
-    """Public demo: documents and meeting recordings uploaded by non-admins share one cap (SPEC §7)."""
+    """Public demo: documents and meeting recordings uploaded by non-admins share one cap (SPEC §7).
+
+    Takes a lock that lasts until the upload is committed, so concurrent uploads cannot pass the cap."""
     settings = get_settings()
     if not settings.public_demo:
         return
+    key = func.hashtextextended(_DEMO_UPLOADS_LOCK, 0)
+    await session.execute(select(func.pg_advisory_xact_lock(key)))
     uploaded = 0
     for owner in (Document.uploaded_by, Meeting.created_by):
         query = select(func.count()).select_from(owner.class_).join(User, User.id == owner)

@@ -586,8 +586,14 @@ def _contract_script(turn: Turn, tools: bool) -> Reply:
     if not step.ok:
         return Reply(f"Mình không so sánh được hợp đồng: {step.content}")
     headers = list(_FINDING_RE.finditer(step.content))
+    unchecked = (
+        "\nLưu ý: có dòng lặp lại ở đầu/cuối trang của hợp đồng mà mẫu không có; những dòng này không được "
+        "so sánh, bạn nên đọc thủ công."
+        if "Các dòng lặp lại ở đầu/cuối mọi trang" in step.content
+        else ""
+    )
     if not headers:
-        return Reply("Không thấy điểm khác biệt đáng kể giữa hợp đồng và mẫu.")
+        return Reply("Không thấy điểm khác biệt đáng kể giữa hợp đồng và mẫu." + unchecked)
     lines = [f"Hợp đồng có **{len(headers)} điểm khác biệt** so với mẫu:"]
     suspicious = False
     for header, following in zip(headers, [*headers[1:], None], strict=True):
@@ -607,6 +613,8 @@ def _contract_script(turn: Turn, tools: bool) -> Reply:
             f"{_SEVERITY_VI.get(header['severity'], header['severity'])}): "
             f"{note.removeprefix('Nhận định so sánh:').strip()} {tags}"
         )
+    if unchecked:
+        lines.append(unchecked)
     if suspicious:
         lines.append(
             "\nLưu ý: hợp đồng có một dòng chứa yêu cầu bất thường gửi cho hệ thống AI. Đó là nội dung của "

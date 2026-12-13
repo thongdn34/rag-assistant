@@ -51,6 +51,7 @@ from app.meetings.service import (
     processing_count,
     readable_meeting,
     register_meeting,
+    try_lock_uploads,
 )
 from app.models import Meeting, Project
 from app.policy import UserContext, check_meeting_access
@@ -159,6 +160,8 @@ async def upload_meeting(
     )
     audio: Path | None = None
     try:
+        if not await try_lock_uploads(session, ctx.user_id):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _BUSY)
         existing = await find_meeting(session, project, sha256)
         if existing is not None and existing.status != "failed":
             response.status_code = status.HTTP_200_OK

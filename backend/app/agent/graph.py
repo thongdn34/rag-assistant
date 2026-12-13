@@ -55,6 +55,7 @@ from app.audit.cost import BUDGET_TZ
 from app.core.fencing import UNTRUSTED_NOTICE
 from app.core.logging import get_logger
 from app.core.security import args_sha256, create_service_token
+from app.erp.service import UNCONFIRMED
 from app.llm.chat import ChatModel, stream_turn
 from app.models import Department, Message, Run
 from app.policy import TOOLS, UserContext, check_tool, requires_approval
@@ -62,6 +63,7 @@ from app.policy import TOOLS, UserContext, check_tool, requires_approval
 log = get_logger(__name__)
 
 MAX_TOOL_STEPS = 10
+ERP_SUBMIT_PREFIX = "erp.submit_"
 HISTORY_MESSAGES = 10
 
 BUDGET_BLOCKED = (
@@ -585,6 +587,10 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             except McpUnavailable as exc:
                 log.warning("mcp_unavailable", tool=canonical, run_id=str(run_id), error=str(exc))
                 result = McpResult(ok=False, text=TOOL_UNAVAILABLE_MESSAGE, data={}, error_code="internal")
+            if canonical.startswith(ERP_SUBMIT_PREFIX) and result.error_code == "internal":
+                # The request may have reached the ERP (lost connection, unexpected error): a generic
+                # "try again" here could create the entry twice.
+                result = McpResult(ok=False, text=UNCONFIRMED, data={}, error_code="internal")
             summary = tool_summary(canonical, result)
             if result.ok and requires_approval(canonical):
                 writes.append(summary)

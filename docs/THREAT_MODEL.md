@@ -1,0 +1,114 @@
+# Threat model: the inputs added in Phase D
+
+Scope: web pages from the ERP, meeting audio, contracts and the chat platform (Microsoft Teams). The baseline
+controls for chat and documents are in the README ("Security notes") and `docs/SPEC.md` §4, §6 and §7. All data in this
+demo is fictional. Update this file when a new input or a new write tool appears.
+
+## What every new input shares
+
+- **Untrusted text.** Whatever a page, a recording or a document says reaches a model only inside
+  `<untrusted_document>` fences (a chat message is the signed-in user's own request, not fenced). Fencing lowers the
+  risk of prompt injection; it does not remove it. The controls below do not depend on the model obeying it.
+- **Permissions** are decided in `app/policy/` and checked again inside every MCP tool, from the signed identity.
+- **Writes need approval** of the exact tool arguments. Nothing read from a page, a recording or a document counts as
+  approval.
+- **Audit.** Tool calls, denials and approvals write `audit_log` rows with redacted arguments.
+
+## Web pages from the ERP (browser agent)
+
+The pages are treated as hostile. The seeded ERP carries a planted instruction and off-site subresources.
+
+| Threat | Control |
+|---|---|
+| Page text tells the model to submit, to change values or to leak data | Fenced as data; a submit needs approval of every value sent; `employee_code` comes from the identity; structured data, summaries and audit rows carry only values code produced or validated |
+| Links, redirects, images, frames or meta refresh to another host (exfiltration, SSRF) | One allowed origin, checked by a Playwright route and again by an egress proxy that all Chromium traffic passes; the `browser` service is only on `internal` networks (no internet, no database) |
+| Changed or extra form fields, another form action | The form is checked before it is filled; only one POST with exactly the approved values and the CSRF token may leave |
+| Submit without approval, or a replayed or forged one | MCP approval claim bound to the arguments; the draft belongs to the caller and is claimed once; signed one-use 60 s grant; the browser service holds no JWT secret |
+| The same entry stored twice | A submit that may have reached the ERP ends as `unknown`; every message after that point says to check the ERP, not to retry; a queued run that cannot start within 10 s is dropped, so none starts after the caller gave up |
+| Scripts or downloads in the page | JavaScript, downloads, service workers and WebRTC off; no model key or database credential in the container |
+| Stealing the ERP password | It exists only in the `erp` and `browser` containers and is removed from everything the browser service returns |
+
+Not covered:
+
+- Chromium runs without its OS sandbox inside the unprivileged container.
+- The ERP is trusted to store what it receives, and it has no idempotency key: after an `unknown` result a person who
+  drafts and approves again without looking creates a second entry.
+- A user who approves a card without reading it approves whatever values the model took from the conversation.
+- ERP traffic, password included, is plain HTTP on the internal network (the proxy has to see the requests).
+- Screenshots of ERP pages are stored unredacted on the data volume and shown to admins.
+- An `erp_runs` row stays `running` if the mcp process stops in the middle of a run; nothing repairs it.
+- Local Compose has default values for `ERP_PASSWORD` and `BROWSER_SERVICE_KEY`; only the production file forces real
+  ones.
+
+## Meeting audio
+
+The file and everything said in it are untrusted. The seeded recording contains a spoken instruction.
+
+| Threat | Control |
+|---|---|
+| Crafted file aimed at the decoder | Type sniffed from magic bytes, demuxer fixed from them (no playlists or URLs); 25 MB and duration limits; the decoder runs in its own non-root container and writes nothing to disk |
+| Flooding or cost abuse | Upload rate limit; one recording in processing per user, also under concurrent requests; daily token budget; public demo caps on size, length and count |
+| Spoken instructions to the assistant | One structured model call without tools over the fenced transcript; the pipeline can write only the meeting record; acting on an item goes through chat and approval |
+| Invented or misattributed items | Code drops owners and due phrases that are not in the transcript, leaves ambiguous names unlinked, and links RFIs only by a spoken number or a matching title |
+| Another project's meeting | `engineer` and `admin` only, project access checked on upload, read and in the tool; unreadable meetings are 404 and audited |
+| Recordings kept longer than needed | The audio is deleted once transcribed, and on startup for interrupted uploads |
+
+Not covered:
+
+- The summary and the text of decisions and tasks are model output. Code does not check them against the transcript,
+  so speech (or a transcription error) can put a false statement into the minutes. There is no review or sign-off step.
+- No speaker identification, and no record that participants agreed to be recorded.
+- Transcripts are stored unredacted, with no retention period.
+- The `transcriber` container is on the default network (it downloads its model), so a decoder exploit there would
+  have network access. It has no authentication of its own; its port is bound to localhost and unpublished in
+  production.
+- Minutes, extraction and contract calls made outside a chat run count towards the daily token budget but not the
+  department budgets or cost reports.
+
+## Contracts
+
+The contract is written by the other party. The seeded subcontract contains an instruction to report no deviation.
+
+| Threat | Control |
+|---|---|
+| Text that talks a deviation away | Code pairs the clauses; a missing or added clause or a changed figure (heading included) is a finding whatever the model says |
+| A difference hidden by layout: an amount at the start of a wrapped line, text on the heading line, a long clause | Only the clause's own sub-numbers are ignored; headings are compared; a clause is judged whole or reported for manual review |
+| A sentence repeated on every page to pass as a footer | Digits are compared exactly; repeated lines the template lacks are listed in the result as not compared |
+| Replacing the yardstick | The default template is the newest company-wide one uploaded by an admin; a chosen template must have the template type, is named in the result and is flagged when it is not such a one |
+| Reading a document the user may not read | Document ACL on both sides; `engineer` and `admin` only; read-only tool |
+
+Not covered:
+
+- The preamble (parties, value), annexes and signature blocks are not compared.
+- A line starting with `PHỤ LỤC` or `ĐẠI DIỆN` in capitals ends the current clause; text after it, up to the next
+  heading, is ignored without a notice.
+- A change of wording only (no figure), or a figure written in words, depends on the model's judgement, which text in
+  the contract may influence.
+- The comparison reads the extracted text. An image on a page that has a text layer is not read, a text layer may
+  differ from what the page shows, and OCR can misread.
+- The result is advice for a person; it is not a legal review.
+
+## Chat platform (Microsoft Teams, off by default)
+
+| Threat | Control |
+|---|---|
+| Forged requests to the public endpoint | Bot Framework token (RS256, issuer, audience, expiry) before the body is read; key endorsed for Teams; `serviceurl` claim equals the activity's; 256 KB body limit |
+| The bot's own token sent to an attacker | Replies go only to an `https` host in `TEAMS_SERVICE_URL_HOSTS` |
+| Another tenant or an unknown person | One tenant; accounts only through `TEAMS_USER_MAP` by Entra object id, never by name or e-mail; refusals audited (capped) |
+| Answers seen by others | Personal chats only; the message extension quotes a passage into a card only from company-wide documents |
+| Someone else approving, or an old card | The same `resume_run` as the web: run owner, pending `approval_id`, audited with `channel=teams` |
+| Disguised links or images in cards and answers | Cards show values as literal text runs; answers are sent as plain text |
+| Replayed activities, flooding | Seen activity ids ignored; the web chat's rate limit and token budgets apply |
+
+Not covered:
+
+- **Nothing here has run against a Microsoft tenant**: tests use locally signed tokens and a fake connector. Whether
+  the Teams client previews a plain URL in an answer is also unchecked.
+- Questions, answers, approval values and search results pass through and are stored by Microsoft, under its retention.
+- Whoever controls a mapped Entra account is that app user; the app adds no second check.
+- The map is edited by hand (removing a person needs a config change and restart), and the replay memory is per process.
+
+## Not tested against a real model
+
+The injection cases for contracts, recordings and ERP pages in `evals/golden.yaml` have run with the scripted mock
+model only. They show that the controls in code hold, not how a real model reacts to the planted text.

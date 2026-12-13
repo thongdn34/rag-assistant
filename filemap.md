@@ -3,6 +3,7 @@
 - `CLAUDE.md` — agent instructions (short)
 - `docs/SPEC.md` — specification: goals, architecture, data model, policy, API/SSE contract, UI, demo scenarios
 - `docs/PLAN.md` — task list with status
+- `docs/THREAT_MODEL.md` — inputs added in Phase D (ERP pages, meeting audio, contracts, Teams): controls and what is not covered
 - `Makefile` — up/down/logs/migrate/seed/eval/reset-demo (Docker), test/lint/typecheck/fmt/dev-* (local uv + pnpm) and test-browser (Chromium in a container)
 - `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web, the fake `erp`, the `browser` agent and the optional `transcriber` (profile `transcription`); internal networks `erp_net`, `browser_net`; volumes `pg_data`, `hf_cache`, `app_data`, `whisper_cache`; `data/seed` mounted read-only at `/seed` (`SEED_DIR`) in api/mcp
 - `.env.example` — every env var with safe defaults (copy to `.env`; compose overrides in-network URLs)

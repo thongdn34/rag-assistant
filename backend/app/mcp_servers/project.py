@@ -245,7 +245,11 @@ def build_project_server(runner: ToolRunner) -> FastMCP:
                     for m in ready[:20]
                 ],
             }
-            others = "; ".join(f"{m['meeting_date']} (meeting_id={m['id']})" for m in data["meetings"][1:])
+            others = "; ".join(
+                f"{m['meeting_date']} (meeting_id={m['id']})"
+                for m in data["meetings"]
+                if m["id"] != str(meeting.id)
+            )
             text = render_minutes(meeting, minutes)
             if others:
                 text += f"\n\nCác biên bản khác của dự án: {others}."

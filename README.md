@@ -185,6 +185,9 @@ then re-seeds. Log in by clicking a user card. The demo users are **an.nguyen** 
 - **Demo login.** Login is a demo user picker. Put the site behind SSO or a VPN before loading real data (see the
   roadmap).
 
+The inputs added in Phase D (ERP web pages, meeting audio, contracts, Teams) have their own
+[threat model](docs/THREAT_MODEL.md), with what each control does not cover.
+
 ## Testing and evals
 
 ```bash
@@ -224,7 +227,7 @@ erp/       fictional ERP web app the browser agent works on
 data/seed/ synthetic fictional documents + manifest
 evals/     golden set + latest report
 deploy/    Caddyfile + VPS runbook
-docs/      SPEC, PLAN, ROADMAP, screenshots
+docs/      SPEC, PLAN, ROADMAP, THREAT_MODEL, screenshots
 ```
 
 See [filemap.md](filemap.md) for a file-by-file map.

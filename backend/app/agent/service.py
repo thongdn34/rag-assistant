@@ -38,7 +38,7 @@ from app.agent.graph import AgentDeps, AgentState, build_graph
 from app.audit import cost_usd, record
 from app.core.errors import Conflict, NotFound
 from app.core.logging import get_logger
-from app.models import Conversation, Message, Run
+from app.models import Conversation, ErpRun, Message, Run
 from app.policy import UserContext
 
 log = get_logger(__name__)
@@ -46,6 +46,10 @@ log = get_logger(__name__)
 TITLE_CHARS = 60
 RUN_FAILED = "Đã xảy ra lỗi khi xử lý yêu cầu. Vui lòng thử lại sau."
 RUN_INTERRUPTED = "Lượt chạy bị gián đoạn do máy chủ khởi động lại. Vui lòng gửi lại yêu cầu."
+RUN_STOPPED_AFTER_SUBMIT = (
+    "Lượt chạy bị gián đoạn sau khi đã bắt đầu gửi phiếu lên ERP. Vui lòng kiểm tra trong ERP trước khi "
+    "gửi lại."
+)
 NOT_AWAITING = "Lượt chạy này không ở trạng thái chờ phê duyệt."
 CONVERSATION_BUSY = "Cuộc trò chuyện đang có một yêu cầu chưa hoàn tất."
 ACTIVE_STATUSES = ("running", "awaiting_approval")
@@ -210,11 +214,23 @@ class AgentService:
             )
             orphans = list(result.scalars())
             await session.commit()
+        submitted = await self._may_have_submitted(orphans)
         for run_id in orphans:
-            await self.events.emit(run_id, "run.failed", {"error": RUN_INTERRUPTED})
+            error = RUN_STOPPED_AFTER_SUBMIT if run_id in submitted else RUN_INTERRUPTED
+            await self.events.emit(run_id, "run.failed", {"error": error})
         if orphans:
             log.warning("orphan_runs_failed", count=len(orphans))
         return len(orphans)
+
+    async def _may_have_submitted(self, run_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+        """The runs with an ERP submit that was not refused or blocked: asking again could repeat it."""
+        async with self.session_factory() as session:
+            found = await session.scalars(
+                select(ErpRun.run_id).where(
+                    ErpRun.run_id.in_(run_ids), ErpRun.action == "submit", ErpRun.status != "failed"
+                )
+            )
+            return {run_id for run_id in found if run_id is not None}
 
     async def wait(self, run_id: uuid.UUID) -> None:
         """Wait until the run's current task (start or resume) has finished (tests, scripts)."""
@@ -291,7 +307,13 @@ class AgentService:
                 values = dict(snapshot.values)
             except Exception:
                 log.exception("run_state_unavailable", run_id=str(run_id))
-            await self._finish_failed(run_id, RUN_FAILED, "failed", elapsed, values)
+            error = RUN_FAILED
+            try:
+                if await self._may_have_submitted([run_id]):
+                    error = RUN_STOPPED_AFTER_SUBMIT
+            except Exception:
+                log.exception("run_submits_unknown", run_id=str(run_id))
+            await self._finish_failed(run_id, error, "failed", elapsed, values)
 
     async def _update_run(
         self, run_id: uuid.UUID, status: str, elapsed_ms: int, values: dict[str, Any]

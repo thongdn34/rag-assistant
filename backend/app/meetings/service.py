@@ -126,6 +126,13 @@ def audio_path(meeting_id: uuid.UUID) -> Path:
     return get_settings().data_dir.resolve() / AUDIO_DIR / str(meeting_id)
 
 
+async def try_lock_uploads(session: AsyncSession, user_id: uuid.UUID) -> bool:
+    """One upload at a time per user, so two cannot both pass `processing_count`. Held until the
+    transaction ends (`register_meeting` commits); False when another upload of the user holds it."""
+    key = func.hashtextextended(f"meeting-upload:{user_id}", 0)
+    return bool(await session.scalar(select(func.pg_try_advisory_xact_lock(key))))
+
+
 async def processing_count(session: AsyncSession, user_id: uuid.UUID) -> int:
     query = (
         select(func.count())
