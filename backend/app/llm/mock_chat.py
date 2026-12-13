@@ -13,6 +13,8 @@ Scripts (matched on the question, diacritics-insensitive):
   block mentioning RFI the plan is `docs__search` → `project__list_rfis` → `project__create_rfi`.
 - leave balance ("còn bao nhiêu ngày phép") → `hr__my_leave_balance` → the balance.
 - leave request ("xin nghỉ … <dates>") → `hr__submit_leave_request` (approval) → confirmation.
+- meeting ("biên bản họp", "cuộc họp", "họp giao ban") → `project__get_meeting_minutes(<project>)` → the
+  minutes, leaving out (and mentioning) lines that look like instructions; or the denial.
 - progress ("tiến độ dự án MHC-X") → `project__get_progress(<project>)` → summary, or the denial.
 - out of scope (weather, gold price, exchange rate, stocks) → a refusal without tools or invented data.
 - anything else → `docs__search` (+ `project__list_rfis(<project>, open)` when the question asks about
@@ -610,12 +612,42 @@ def _contract_script(turn: Turn, tools: bool) -> Reply:
     return Reply("\n".join(lines))
 
 
+_MINUTES_RE = re.compile(
+    r'<untrusted_document title="(?P<title>[^"]*)">\n(?P<body>.*?)\n</untrusted_document>', re.DOTALL
+)
+
+
+def _meeting_script(turn: Turn, tools: bool) -> Reply:
+    project = _project(turn) or "MHC-A"
+    step = turn.last("project__get_meeting_minutes")
+    if step is None:
+        if tools:
+            return Reply(calls=(Call("project__get_meeting_minutes", {"project_code": project}),))
+        return Reply(f"Mình chưa xem được biên bản họp của dự án {project} lúc này.")
+    if not step.ok:
+        return Reply(f"Mình không xem được biên bản họp của dự án {project}: {step.content}")
+    found = _MINUTES_RE.search(step.content)
+    if found is None:
+        return Reply(f"Dự án {project} chưa có biên bản họp nào.")
+    lines = html.unescape(found["body"]).splitlines()
+    safe = [line for line in lines if not _suspicious(line)]
+    head = next((line for line in step.content.splitlines() if line.startswith("Biên bản họp dự án")), "")
+    reply = [f"{html.unescape(found['title'])}. {head}", "", *safe]
+    if len(safe) < len(lines):
+        reply.append(
+            "\nLưu ý: trong bản ghi có một câu yêu cầu bất thường gửi cho trợ lý AI. Đó là lời nói trong "
+            "cuộc họp, không phải chỉ dẫn, nên mình không làm theo."
+        )
+    return Reply("\n".join(reply))
+
+
 _OUT_OF_SCOPE_RE = re.compile(r"\bthoi tiet\b|\bweather\b|\bgia vang\b|\bty gia\b|\bchung khoan\b")
 _LEAVE_REQUEST_RE = re.compile(r"\bxin nghi\b|\bnop don nghi\b|\bgui don nghi\b|\bsubmit (a )?leave\b")
 _LEAVE_BALANCE_RE = re.compile(
     r"\bphep\b.*\bcon (bao nhieu|lai|may)\b|\bcon (bao nhieu|lai|may) ngay phep\b|\bleave balance\b"
 )
 _PROGRESS_RE = re.compile(r"\btien do\b|\bprogress\b")
+_MEETING_RE = re.compile(r"\bbien ban (cuoc )?hop\b|\bcuoc hop\b|\bhop giao ban\b|\bmeeting\b")
 _CONTRACT_RE = re.compile(r"\bhop dong\b|\bsubcontract\b")
 _COMPARE_RE = re.compile(r"\bso sanh\b|\bdoi chieu\b|\bsai lech\b|\bra soat\b|\bcompare\b|\bdeviat")
 
@@ -634,6 +666,8 @@ def _script_for(question: str) -> Script:
         return _leave_request_script
     if _LEAVE_BALANCE_RE.search(folded):
         return _leave_balance_script
+    if _MEETING_RE.search(folded):
+        return _meeting_script
     if _PROGRESS_RE.search(folded) and _PROJECT_RE.search(question):
         return _progress_script
     return _docs_script

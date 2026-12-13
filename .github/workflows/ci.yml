@@ -61,14 +61,15 @@ jobs:
           cache-dependency-glob: |
             backend/uv.lock
             embedder/uv.lock
+            transcriber/uv.lock
 
       - name: Install dependencies
         run: uv sync --locked
 
       - name: Ruff (lint + format)
         run: |
-          uv run ruff check . ../embedder
-          uv run ruff format --check . ../embedder
+          uv run ruff check . ../embedder ../transcriber
+          uv run ruff format --check . ../embedder ../transcriber
 
       - name: Pyright
         run: uv run pyright
@@ -134,7 +135,7 @@ jobs:
 
       - name: Python dependency audit (pip-audit)
         run: |
-          for project in backend embedder; do
+          for project in backend embedder transcriber; do
             (cd "$project" && uv export --locked --no-hashes --no-emit-project --format requirements-txt) \
               > "$RUNNER_TEMP/$project.txt"
             uvx pip-audit@2.10.1 -r "$RUNNER_TEMP/$project.txt" --no-deps --disable-pip
@@ -156,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [backend, embedder, web]
+        image: [backend, embedder, transcriber, web]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 

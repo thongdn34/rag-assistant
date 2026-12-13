@@ -13,13 +13,16 @@ const NAV = [
   { href: "/chat", label: "Trợ lý" },
   { href: "/documents", label: "Tài liệu" },
   { href: "/extract", label: "Trích xuất biên bản" },
-  { href: "/admin", label: "Quản trị", adminOnly: true },
+  { href: "/meetings", label: "Biên bản họp", roles: ["engineer", "admin"] },
+  { href: "/admin", label: "Quản trị", roles: ["admin"] },
 ] as const;
 
 export function TopBar() {
   const pathname = usePathname();
   const { user } = useSession();
-  const links = NAV.filter((item) => !("adminOnly" in item) || user.role === "admin");
+  const links = NAV.filter(
+    (item) => !("roles" in item) || (item.roles as readonly string[]).includes(user.role),
+  );
   return (
     <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-4 border-b bg-background px-4">
       <Link href="/chat" className="shrink-0 rounded-sm text-base font-semibold tracking-tight">

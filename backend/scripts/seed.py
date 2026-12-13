@@ -24,12 +24,26 @@ from app.core.db import dispose_engine, get_sessionmaker
 from app.core.settings import get_settings
 from app.embeddings import Embeddings
 from app.ingestion import ingest_document, sniff_mime
+from app.ingestion.pipeline import sha256_file
+from app.llm.structured import MockStructuredLLM, generate_structured
+from app.meetings.schema import MinutesDraft
+from app.meetings.service import (
+    SYSTEM,
+    assemble_minutes,
+    build_prompt,
+    directory,
+    mock_context,
+    project_rfis,
+    register_meeting,
+    transcript_lines,
+)
 from app.models import (
     Base,
     Department,
     Document,
     Employee,
     LeaveBalance,
+    Meeting,
     ProgressItem,
     Project,
     Rfi,
@@ -37,6 +51,7 @@ from app.models import (
     User,
 )
 from app.policy import ACL_GROUPS
+from app.transcription import MockTranscriber, load_samples, sniff_audio
 
 LEAVE_YEAR = 2026
 
@@ -392,6 +407,62 @@ async def seed_documents(
     return documents
 
 
+async def seed_meetings(session: AsyncSession, *, seed_dir: Path | None = None) -> list[Meeting]:
+    """The sample meeting recordings under `SEED_DIR/meetings`, with minutes.
+
+    Always the mock transcriber and mock model, whatever the providers: the script of the recording is in
+    the repo, so seeding stays offline and free. Idempotent on the audio's sha256 per project.
+    """
+    folder = seed_dir or get_settings().seed_dir
+    admin_id = (
+        await session.execute(select(User.id).where(User.role == "admin").order_by(User.username).limit(1))
+    ).scalar_one()
+    meetings: list[Meeting] = []
+    for sample in load_samples(folder):
+        path: Path = sample["audio_path"]
+        with path.open("rb") as fh:
+            mime = sniff_audio(fh.read(12)) or "application/octet-stream"
+        meeting, created = await register_meeting(
+            session,
+            project_code=str(sample["project_code"]),
+            title=str(sample["title"]),
+            meeting_date=date.fromisoformat(str(sample["meeting_date"])),
+            filename=path.name,
+            mime=mime,
+            sha256=sha256_file(path),
+            created_by=admin_id,
+        )
+        meetings.append(meeting)
+        if not created:
+            continue
+        transcript = await MockTranscriber(folder).transcribe(path, max_seconds=3600)
+        lines, truncated = transcript_lines(transcript.segments)
+        result = await generate_structured(
+            model="main",
+            system=SYSTEM,
+            user=build_prompt(meeting.title, meeting.meeting_date, lines),
+            schema=MinutesDraft,
+            context=mock_context(transcript.segments),
+            llm=MockStructuredLLM(),
+        )
+        minutes = assemble_minutes(
+            result.value,
+            transcript.segments,
+            meeting_date=meeting.meeting_date,
+            people=await directory(session),
+            rfis=await project_rfis(session, meeting.project_code),
+            truncated=truncated,
+        )
+        meeting.transcript = [{"start": s.start, "end": s.end, "text": s.text} for s in transcript.segments]
+        meeting.duration_s = transcript.duration_s
+        meeting.transcriber = transcript.provider
+        meeting.minutes = minutes.model_dump(mode="json")
+        meeting.status = "ready"
+        await session.commit()
+        print(f"  meeting {path.name}: {len(minutes.action_items)} action items")
+    return meetings
+
+
 async def table_counts(session: AsyncSession) -> dict[str, int]:
     counts: dict[str, int] = {}
     for model in (Department, Employee, User, LeaveBalance, Salary, Project, ProgressItem, Rfi):
@@ -401,11 +472,12 @@ async def table_counts(session: AsyncSession) -> dict[str, int]:
 
 
 async def seed_all(session: AsyncSession, *, documents: bool = True) -> SeedSummary:
-    """Seed reference data (committed first), then ingest the seed documents unless `documents=False`."""
+    """Seed reference data (committed first), then the seed documents and meeting unless `documents=False`."""
     await seed_reference_data(session)
     await session.commit()
     if documents:
         await seed_documents(session)
+        await seed_meetings(session)
     return SeedSummary(counts=await table_counts(session))
 
 

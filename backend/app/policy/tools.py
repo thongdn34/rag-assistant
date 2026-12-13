@@ -52,6 +52,7 @@ TOOLS: dict[str, ToolSpec] = {
         _spec("project.list_rfis", "Xem danh sách RFI", project_scoped=True),
         _spec("project.create_rfi", "Tạo RFI", write=True, requires_approval=True, project_scoped=True),
         _spec("project.get_progress", "Xem tiến độ dự án", project_scoped=True),
+        _spec("project.get_meeting_minutes", "Xem biên bản họp", project_scoped=True),
         _spec(
             "project.save_acceptance_record",
             "Lưu biên bản nghiệm thu",

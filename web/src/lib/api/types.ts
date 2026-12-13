@@ -284,3 +284,47 @@ export const metricsSchema = z.object({
   task_types: z.array(taskTypeMetricsSchema),
 });
 export type Metrics = z.infer<typeof metricsSchema>;
+
+// --- meetings ----------------------------------------------------------------------------------
+
+export const meetingSchema = z.object({
+  id: z.string(),
+  project_code: z.string(),
+  title: z.string(),
+  meeting_date: z.string(),
+  status: z.enum(["processing", "ready", "failed"]),
+  error: z.string().nullable(),
+  duration_s: z.number().nullable(),
+  transcriber: z.enum(["mock", "whisper"]).nullable(),
+  decision_count: z.number().int(),
+  action_count: z.number().int(),
+  created_at: z.string(),
+});
+export type Meeting = z.infer<typeof meetingSchema>;
+
+export const actionItemSchema = z.object({
+  task: z.string(),
+  owner: z.string(),
+  employee: z.object({ code: z.string(), full_name: z.string(), title: z.string() }).nullable(),
+  due_text: z.string(),
+  due_date: z.string().nullable(),
+  rfis: z.array(
+    z.object({ number: z.number().int(), title: z.string(), status: z.string(), match: z.enum(["number", "title"]) }),
+  ),
+  at: z.number().nullable(),
+  notes: z.array(z.string()),
+});
+export type ActionItem = z.infer<typeof actionItemSchema>;
+
+export const meetingDetailSchema = meetingSchema.extend({
+  transcript: z.array(z.object({ start: z.number(), end: z.number(), text: z.string() })),
+  minutes: z
+    .object({
+      summary: z.string(),
+      decisions: z.array(z.object({ text: z.string(), at: z.number().nullable() })),
+      action_items: z.array(actionItemSchema),
+      warnings: z.array(z.string()),
+    })
+    .nullable(),
+});
+export type MeetingDetail = z.infer<typeof meetingDetailSchema>;

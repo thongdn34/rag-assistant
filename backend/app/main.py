@@ -22,12 +22,14 @@ from app.api.chat import router as chat_router
 from app.api.documents import router as documents_router
 from app.api.extract import router as extract_router
 from app.api.health import router as health_router
+from app.api.meetings import router as meetings_router
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.logging import configure_logging
 from app.core.settings import get_settings
 from app.ingestion import fail_interrupted_documents
 from app.llm.chat import create_chat_model
 from app.llm.tracing import shutdown_tracing, tracing_callbacks
+from app.meetings.service import fail_interrupted_meetings
 
 
 @asynccontextmanager
@@ -46,6 +48,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await service.recover_orphans()
         async with session_factory() as session:
             await fail_interrupted_documents(session)
+            await fail_interrupted_meetings(session)
         app.state.agent = service
         try:
             yield
@@ -79,6 +82,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(documents_router)
     app.include_router(extract_router)
+    app.include_router(meetings_router)
     app.include_router(chat_router)
     app.include_router(admin_router)
     return app

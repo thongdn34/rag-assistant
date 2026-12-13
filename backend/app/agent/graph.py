@@ -180,6 +180,11 @@ def tool_summary(tool: str, result: McpResult) -> str:
         return f"{len(data.get('rfis') or [])} RFI"
     if tool == "project.get_progress":
         return f"Thực tế {data.get('actual_avg_pct')}% / kế hoạch {data.get('planned_avg_pct')}%"
+    if tool == "project.get_meeting_minutes":
+        return (
+            f"Biên bản ngày {data.get('meeting_date')}: {data.get('decision_count')} quyết định, "
+            f"{data.get('action_count')} việc cần làm"
+        )
     if tool == "project.create_rfi":
         return f"Đã tạo RFI số {data.get('number')} ({data.get('project_code')})"
     if tool == "project.save_acceptance_record":

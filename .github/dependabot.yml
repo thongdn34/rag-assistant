@@ -2,7 +2,7 @@
 version: 2
 updates:
   - package-ecosystem: uv
-    directories: ["/backend", "/embedder"]
+    directories: ["/backend", "/embedder", "/transcriber"]
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
     groups:
@@ -18,7 +18,7 @@ updates:
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
   - package-ecosystem: docker
-    directories: ["/backend", "/embedder", "/web"]
+    directories: ["/backend", "/embedder", "/transcriber", "/web"]
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
     # The runtime versions are chosen by the project (Python 3.12, Node 24 LTS), so only patch bumps come in.

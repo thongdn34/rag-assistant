@@ -13,6 +13,7 @@ _ENGINEER_TOOLS: frozenset[str] = frozenset(
         "project.get_project",
         "project.list_rfis",
         "project.get_progress",
+        "project.get_meeting_minutes",
         "project.create_rfi",
         "project.save_acceptance_record",
         "hr.directory",
@@ -104,6 +105,17 @@ def can_read_document(ctx: UserContext, *, acl_group: str, project_code: str | N
     """A document is readable when its ACL group is readable and it is company-wide (no project) or
     belongs to a project the user may access. `app/search` mirrors this rule in SQL."""
     return can_read_acl(ctx, acl_group) and (project_code is None or can_access_project(ctx, project_code))
+
+
+MEETING_TOOL = "project.get_meeting_minutes"
+
+
+def check_meeting_access(ctx: UserContext, project_code: str | None = None) -> Decision:
+    """May `ctx` upload and read meeting recordings (of `project_code`)? The same rule as the tool."""
+    decision = check_tool(ctx, MEETING_TOOL)
+    if decision.allowed and project_code is not None and not can_access_project(ctx, project_code):
+        return Decision(False, project_denied_reason(project_code))
+    return decision
 
 
 def project_denied_reason(project_code: str) -> str:

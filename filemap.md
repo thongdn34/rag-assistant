@@ -4,12 +4,12 @@
 - `docs/SPEC.md` — specification: goals, architecture, data model, policy, API/SSE contract, UI, demo scenarios
 - `docs/PLAN.md` — task list with status
 - `Makefile` — up/down/logs/migrate/seed/eval/reset-demo (Docker) and test/lint/typecheck/fmt/dev-* (local uv + pnpm)
-- `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web; volumes `pg_data`, `hf_cache`, `app_data`; `data/seed` mounted read-only at `/seed` (`SEED_DIR`) in api/mcp
+- `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web and the optional `transcriber` (profile `transcription`); volumes `pg_data`, `hf_cache`, `app_data`, `whisper_cache`; `data/seed` mounted read-only at `/seed` (`SEED_DIR`) in api/mcp
 - `.env.example` — every env var with safe defaults (copy to `.env`; compose overrides in-network URLs)
 - `backend/` — uv project (Python 3.12), one image for the api and mcp processes
 - `backend/pyproject.toml` / `backend/uv.lock` — pinned deps; ruff, pyright (strict on `app/`), pytest config
 - `backend/Dockerfile` — python:3.12-slim + tesseract (vie, eng) + DejaVu fonts, uv install, non-root
-- `backend/app/main.py` — api FastAPI app factory: CORS, routers (health, auth, documents, extract, chat, admin); lifespan opens the LangGraph checkpointer, builds `AgentService` (`app.state.agent`) and fails orphaned `running` runs
+- `backend/app/main.py` — api FastAPI app factory: CORS, routers (health, auth, documents, extract, meetings, chat, admin); lifespan opens the LangGraph checkpointer, builds `AgentService` (`app.state.agent`) and fails orphaned `running` runs and interrupted meetings
 - `backend/app/mcp_main.py` — mcp Starlette app: `/healthz` + FastMCP servers mounted at `/docs`, `/hr`, `/project`, `/extract` (endpoint `/<server>/mcp`); lifespan runs every session manager; `create_app(session_factory=None)`
 - `backend/app/core/settings.py` — pydantic-settings `Settings`, cached `get_settings()`
 - `backend/app/core/logging.py` — structlog JSON config
@@ -21,12 +21,12 @@
 - `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`, optional approval claim `approved_tool` + `approval_id` + `approved_args_sha256`); `args_sha256` (canonical JSON digest)
 - `backend/app/core/ratelimit.py` — in-memory sliding-window `limiter`; `backend/app/api/limits.py` — `limit_login` (per IP), `limit_chat`, `limit_upload` (per user) dependencies → 429
 - `backend/app/core/errors.py` — domain errors (`AccessDenied`, `NotFound`, `InvalidInput`, `Conflict`) mapped to REST statuses / MCP error codes
-- `backend/app/core/fencing.py` — `<untrusted_document cite=… title=…>` fencing (`fence_document`, `UNTRUSTED_NOTICE`, `cite_ref`)
+- `backend/app/core/fencing.py` — `<untrusted_document cite=… title=…>` fencing (`fence_document`, `UNTRUSTED_NOTICE`, `cite_ref`; `fence_untrusted` + `MEETING_NOTICE` for transcripts)
 - `backend/app/models/base.py` — SQLAlchemy `Base` (naming convention)
 - `backend/app/models/__init__.py` — imports every model (registers all tables on `Base.metadata`)
 - `backend/app/models/_types.py` — shared column helpers (UUID PK, `created_at`, text arrays, `Vector(1024)`, CHECK builder)
 - `backend/app/models/org.py` — departments, users, employees, leave_balances, leave_requests, salaries
-- `backend/app/models/projects.py` — projects, progress_items, rfis, acceptance_records
+- `backend/app/models/projects.py` — projects, progress_items, rfis, acceptance_records, meetings
 - `backend/app/models/documents.py` — documents, document_pages, chunks (HNSW embedding, generated `tsv` + GIN)
 - `backend/app/models/chat.py` — conversations, messages, runs, run_steps, run_events (persisted SSE events)
 - `backend/app/models/audit.py` — audit_log (no FKs, append-only)
@@ -49,7 +49,7 @@
 - `backend/app/api/extract.py` — `POST /extract/acceptance-record` (sync ingest + extraction) and `…/{document_id}/save` (SPEC §7), audited with `source="api"`
 - `backend/app/llm/structured.py` — `generate_structured(model=main|light, system, user, schema)` → `StructuredResult` (value, tokens, model); Anthropic structured outputs (`messages.parse`) or mock responders registered per schema
 - `backend/app/mcp_servers/common.py` — `ToolServer` (FastMCP capturing raw call arguments), `ToolRunner` (bearer auth from the request → `check_tool` → approval claim bound to the tool and the exact arguments → handler → audit), result/error shapes, name mapping, transport security
-- `backend/app/mcp_servers/{docs,hr,project,extract}.py` — the four FastMCP servers and their LLM-facing tool descriptions (`docs` also serves `compare_contract`)
+- `backend/app/mcp_servers/{docs,hr,project,extract}.py` — the four FastMCP servers and their LLM-facing tool descriptions (`docs` also serves `compare_contract`, `project` also serves `get_meeting_minutes`)
 - `backend/app/agent/graph.py` — LangGraph `StateGraph` (SPEC §8): `guard` (user, budget) → `load_context` (history, profile, learning hook) → `agent` (streamed LLM turn) ⇄ `approval_gate` (`interrupt()` per write call) → `tools` (policy, MCP call, events, steps, hits) → `verify` (one citation repair) → `respond`; `AgentState`, `AgentDeps`
 - `backend/app/agent/service.py` — `AgentService`: start/resume runs as background tasks (registry), run row accounting (steps, tokens, cost, latency), `approval.required`/`approval.resolved`, orphan recovery, inline reflection (`after_run`, 20 s timeout) → `learning.proposed` before `run.completed`
 - `backend/app/agent/tools.py` — LLM tool names (`docs__search` ↔ `docs.search`), cached MCP catalog, `McpToolClient` (one streamable-HTTP session + bearer token per call; injectable transport)
@@ -67,14 +67,16 @@
 - `backend/app/api/admin.py` — admin API (SPEC §7): runs (+ steps/events), audit, skills (parent + diff), experiences, costs by department/day, metrics (KPIs, steps with vs without skill per task type)
 - `backend/app/api/chat.py` — chat API (SPEC §7): `POST /chat/runs`, `GET /chat/runs/{id}/events` (SSE replay + live), `POST /chat/runs/{id}/approval`, `POST /runs/{id}/feedback` (awaits `on_feedback` → `experience_id`), `GET /conversations[/{id}]`
 - `backend/app/llm/chat.py` — `create_chat_model` (`ChatAnthropic` streaming, retries ×2; or the mock), `stream_turn` (text deltas, merged message, usage, `tool_choice: none` final turn)
-- `backend/app/llm/mock_chat.py` — `MockChatModel`: deterministic keyword-scripted chat model (tool calls, streaming, usage) for every demo scenario and eval case (docs, RFI, salary, leave balance/request, progress, out of scope); test variants (citation repair, tool loop)
+- `backend/app/llm/mock_chat.py` — `MockChatModel`: deterministic keyword-scripted chat model (tool calls, streaming, usage) for every demo scenario and eval case (docs, RFI, salary, leave balance/request, progress, meeting minutes, out of scope); test variants (citation repair, tool loop)
 - `backend/alembic/` + `backend/alembic.ini` — async env.py using settings and `app.models` metadata
 - `backend/alembic/versions/0001_initial_schema.py` — extensions (vector, unaccent, pgcrypto), `immutable_unaccent`, all tables + indexes
 - `backend/alembic/versions/0002_documents_sha256.py` — `documents.sha256` (unique)
 - `backend/alembic/versions/0003_run_events.py` — `run_events` (PK `run_id, seq`)
 - `backend/alembic/versions/0004_documents_sha256_per_scope.py` — `sha256` unique per `acl_group` + `project_code`
-- `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin; `python -m scripts.seed`
-- `backend/scripts/reset_demo.py` — `python -m scripts.reset_demo --yes` (`make reset-demo`): deletes runs/conversations/checkpoints/audit/skills/experiences/feedback/acceptance records, agent-created RFIs and leave requests, documents that are not the manifest entries as seeded (+ upload/page folders, and folders without a document row), then re-runs the seed and prints counts
+- `backend/alembic/versions/0005_usage_and_access_denied.py` — `llm_usage` and the access-denial audit event
+- `backend/alembic/versions/0006_meetings.py` — `meetings` table
+- `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin + `seed_meetings()` (sample recording, mock providers); `python -m scripts.seed`
+- `backend/scripts/reset_demo.py` — `python -m scripts.reset_demo --yes` (`make reset-demo`): deletes runs/conversations/checkpoints/audit/skills/experiences/feedback/acceptance records/meetings, agent-created RFIs and leave requests, documents that are not the manifest entries as seeded (+ upload/page folders, and folders without a document row) and leftover recordings, then re-runs the seed and prints counts
 - `backend/scripts/search_cli.py` — `python -m scripts.search_cli --user an.nguyen --query "…"` (manual hybrid-search check)
 - `backend/scripts/mcp_probe.py` — `python -m scripts.mcp_probe --user an.nguyen --tool docs.search --args '{…}' [--approve]`: mints a service token and calls one tool on the running mcp service
 - `backend/scripts/chat_cli.py` — `python -m scripts.chat_cli --user an.nguyen --message "…" [--approve|--reject]`: logs in, starts a run on the running api and prints its SSE events (end-to-end check)
@@ -83,6 +85,11 @@
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/contracts/` — contract comparison (`docs.compare_contract`): `segment.py` (clause split + pairing, pure), `service.py` (ACL, admin-uploaded company template, budget, one judgement call, reporting rule, fenced result + citation hits), `schema.py`, `mock.py`
 - `backend/tests/test_contract_segment.py`, `backend/tests/db/test_contract_db.py` — segmentation/pairing on the seed contracts; ACL, budget, injection and the agent path
+- `backend/app/transcription/` — speech to text behind `TRANSCRIBER_PROVIDER`: `base.py` (`Transcriber`, `Transcript`, error messages), `mock.py` (seed sample → its script, else a placeholder line), `whisper.py` (HTTP client of the `transcriber` service), `audio.py` (magic-byte sniffing, WAV duration)
+- `backend/app/meetings/` — meeting minutes: `service.py` (access, register, background processing: transcribe → delete audio → budget → one structured call → code checks; minutes text for the tool), `linking.py` (pure: owner → employee, task → RFI, due date), `schema.py`, `mock.py` (mock minutes responder)
+- `backend/app/api/meetings.py` — `POST/GET /meetings`, `GET /meetings/{id}` (SPEC §7): upload limits, public demo limits, daily budget, access-denial audit
+- `backend/scripts/make_meeting_audio.py` — regenerates the sample recording from its script (macOS `say`, run on a Mac)
+- `backend/tests/test_meeting_linking.py` / `test_transcription.py` / `backend/tests/db/test_meetings_db.py` — linking and due dates; providers and sniffing; upload, roles, limits, budget, failures, the agent ignoring a spoken instruction
 - `backend/app/extraction/schema.py` — `AcceptanceRecord` / `Participant` (ground truth + saved record), `RecordReading` + `FieldConfidences` + `AcceptanceExtraction` (LLM output schema), `AcceptanceRecordDraft` / `ExtractionResult` (API result)
 - `backend/app/extraction/checks.py` — pure post-checks: diacritic-insensitive OCR-tolerant `fuzzy_contains`, `parse_date`, `date_in_text`, `result_in_text`
 - `backend/app/extraction/mock.py` — mock responder: seed scan (or its text original) sha256 → ground truth, 0.95 confidences (002 `location` 0.65)
@@ -101,16 +108,19 @@
 - `backend/tests/test_chat_models.py` / `test_agent_citations.py` / `test_agent_prompts.py` — mock chat scripts + Anthropic chat path over a fake HTTP transport, citation parsing/rewriting, tool-name mapping and prompt rendering
 - `backend/tests/test_learning.py` — reflection eligibility, transcript fencing, mock reflection/experience responders, tool cleanup, steps diff
 - `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
+- `transcriber/` — `main.py` FastAPI faster-whisper service (`POST /transcribe`, `GET /healthz`; bounded decoding, demuxer by magic bytes), CPU int8 pyproject, Dockerfile
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
 - `web/next.config.ts` — standalone output, `cacheComponents: false` (client-rendered portal), Tailwind turbopack loader
 - `web/src/app/` — `layout.tsx` (Inter + vi subset, `lang="vi"`), `providers.tsx` (next-themes, QueryClient, AuthProvider, Tooltip, sonner Toaster), `globals.css` (design tokens light/dark incl. `--warning`/`--chart-bar`, focus ring, `.markdown`), `page.tsx` (redirect to `/chat`)
 - `web/src/app/login/page.tsx` — demo login: three hardcoded user cards → `POST /auth/demo-login` (admin password form in a public demo)
 - `web/src/components/app-shell/public-demo-notice.tsx`, `web/src/lib/auth/demo-config.ts` — public demo warning banner and `GET /auth/demo-config` hook
-- `web/src/app/(portal)/` — authenticated shell (`layout.tsx`: `RequireAuth` + `TopBar`); `chat/layout.tsx` hosts `ChatWorkspace` (pages `chat/page.tsx`, `chat/[conversationId]/page.tsx` render nothing), `documents/`, `extract/` (`ExtractPage`) and `admin/` (`AdminConsole` in Suspense; redirects non-admins to `/chat`)
+- `web/src/app/(portal)/` — authenticated shell (`layout.tsx`: `RequireAuth` + `TopBar`); `chat/layout.tsx` hosts `ChatWorkspace` (pages `chat/page.tsx`, `chat/[conversationId]/page.tsx` render nothing), `documents/`, `extract/` (`ExtractPage`), `meetings/` (`MeetingsPage`) and `admin/` (`AdminConsole` in Suspense; redirects non-admins to `/chat`)
 - `web/src/components/app-shell/` — `top-bar.tsx` (logo, nav, active underline), `user-menu.tsx`, `theme-toggle.tsx`, `require-auth.tsx` (client guard → `/login`)
 - `web/src/components/chat/` — `chat-workspace.tsx` (3 columns ≥1280 px, Sheets below; send, approvals, selection), `use-run-streams.ts` (SSE run views keyed by run id), `turns.ts` (messages → turns, phases), `assistant-turn.tsx` (bubbles, streamed text, status line, citation chips), `markdown.tsx` (react-markdown + GFM, no raw HTML, `[n]` → superscript buttons), `approval-card.tsx`, `trace-panel.tsx`, `feedback-bar.tsx`, `conversation-list.tsx`, `composer.tsx`, `empty-state.tsx` (role suggestions), `chat-context.tsx`
 - `web/src/components/documents/` — `documents-page.tsx` (table, 3 s polling while processing), `upload-dialog.tsx` (multipart upload form + client file checks)
 - `web/src/components/extract/` — `extract-page.tsx` (project select, drop zone, OCR progress, 55/45 split review, save, read-only saved state), `record-form.tsx` (fields, low-confidence amber outline + "Kiểm tra lại (n%)"), `drop-zone.tsx`
+- `web/src/components/meetings/` — `meetings-page.tsx` (list + selection, 3 s polling while processing; hidden from HR), `meeting-detail.tsx` (warnings, decisions, action table with owner/RFI links, transcript), `upload-meeting-dialog.tsx`
+- `web/src/lib/meetings/format.ts` — audio file checks, `mm:ss`, dates, RFI status labels
 - `web/src/components/admin/` — `admin-console.tsx` (tabs bound to `?tab=`), `overview-tab.tsx` (KPIs, skill impact table), `cost-chart.tsx` (budget bars per department, tooltip, table view), `runs-tab.tsx` + `run-sheet.tsx` (read-only trace replayed via `runReducer`), `audit-tab.tsx`, `skills-tab.tsx` (draft/approved/archive, diff view, edit), `experiences-tab.tsx`, `common.tsx` (status badge, filter select, pagination, query state)
 - `web/src/components/common/` — `page-viewer-sheet.tsx` (page image via authorized blob + text with snippet `<mark>`, prev/next; exports `PageImage`), `role-badge.tsx`
 - `web/src/components/ui/` — shadcn/ui components (Base UI primitives; close labels in Vietnamese)
@@ -128,8 +138,9 @@
 - `data/seed/` — generated synthetic (fictional) documents; do not edit by hand
 - `data/seed/manifest.yaml` — `documents` to ingest (file, title, project_code, doc_type, acl_group) and `acceptance` scans with ground truth
 - `data/seed/originals/` — text-layer sources of the scanned PDFs (not ingested; for comparison)
+- `data/seed/meetings/` — fictional sample recording `hop-giao-ban-mhc-a.m4a` + its script `.json` (one spoken injection line)
 - `data/seed/acceptance/` — scanned acceptance records `bbnt-mhc-a-00N-scan.pdf` + ground truth `bbnt-mhc-a-00N.json`
-- `evals/golden.yaml` — 17 golden cases (SPEC §10 scenarios, ACL, injection, approvals, out of scope); `evals/report.md` / `report.json` — latest committed run (Claude)
+- `evals/golden.yaml` — 23 golden cases (SPEC §10 scenarios, contract compare, meeting minutes, ACL, injection, approvals, out of scope); `evals/report.md` / `report.json` — latest committed run (Claude)
 - `.github/workflows/ci.yml` — CI (PRs, main, weekly): backend (Postgres service, tesseract, ruff, pyright, pytest), web (lint, typecheck, test, build), security (gitleaks, pip-audit, pnpm audit), image builds + Trivy scan
 - `.github/dependabot.yml` — weekly uv, npm, actions and Docker updates; `.gitleaksignore` — test-only secrets the scan skips
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
