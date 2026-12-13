@@ -8,9 +8,10 @@ import contextlib
 import gzip
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import anthropic
@@ -25,13 +26,17 @@ from langchain_core.retrievers import BaseRetriever
 from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langchain_core.tools import ToolException, tool
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.applications import Starlette
 
 from app.core.settings import get_settings
 from app.learning import RetrievedContext
 from app.llm.tracing import shutdown_tracing, tracing_callbacks
+from app.mcp_main import create_app as create_mcp_app
 from app.policy import UserContext
 from tests.db.agent_harness import ServiceFactory, _resume, _run  # pyright: ignore[reportPrivateUsage]
+from tests.db.test_erp_db import FakeBrowser
+from tests.mcp_client import running
 
 QUESTION = "Công ty nghỉ Tết Nguyên đán 2027 từ ngày nào đến ngày nào?"
 RFI_QUESTION = "Lập RFI cho sai khác cao độ đáy móng trục 3 so với bản vẽ kết cấu dự án MHC-A"
@@ -148,6 +153,53 @@ async def test_approval_and_resume_carry_no_tool_arguments(
     assert done.run.status == "completed"
     assert b"GraphInterrupt" in collector.sent()  # the pause stays visible, as its type only
     _assert_absent(collector, "Interrupt(", RFI_QUESTION, args["title"], args["description"][:30], "MHC-A")
+
+
+class TestBrowserAgentTools:
+    """The ERP tools: what the user typed about a person, and what the ERP page showed."""
+
+    @pytest.fixture
+    def browser(self) -> FakeBrowser:
+        return FakeBrowser()
+
+    @pytest.fixture
+    async def mcp_app(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        seeded: None,
+        offline_env: Path,
+        browser: FakeBrowser,
+    ) -> AsyncIterator[Starlette]:
+        async with running(create_mcp_app(session_factory=sessionmaker, browser=browser)) as app:
+            yield app
+
+    async def test_a_timesheet_leaves_no_personal_data_in_the_trace(
+        self,
+        make_service: ServiceFactory,
+        browser: FakeBrowser,
+        users: dict[str, UserContext],
+        collector: Collector,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        service = make_service()
+        service.deps.callbacks = _tracing(monkeypatch, collector, "erp")
+        message = (
+            "Chấm công 8 giờ ngày 2026-12-11 cho dự án MHC-A, "
+            "công việc: họp với chị Lê Thị Kín, điện thoại 0900000123."
+        )
+
+        paused = await _run(service, users["an.nguyen"], message)
+        assert paused.run.status == "awaiting_approval"
+        args = paused.of("approval.required")[0]["args"]
+        done = await _resume(service, users["an.nguyen"], paused.run.id, approve=True)
+        shutdown_tracing(get_settings())
+
+        assert done.run.status == "completed" and len(browser.submits()) == 1
+        assert "0900000123" in args["task"] and args["employee_code"] == "NV001"
+        assert b"erp" in collector.sent()  # the calls stay visible by name
+        _assert_absent(
+            collector, "Lê Thị Kín", "0900000123", "NV001", "Nguyễn Văn An", "GHI CHÚ", "TS-0007", "MHC-A"
+        )
 
 
 async def test_a_failed_node_sends_the_error_type_only(
