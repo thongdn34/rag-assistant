@@ -92,7 +92,7 @@
 - `backend/scripts/chat_cli.py` — `python -m scripts.chat_cli --user an.nguyen --message "…" [--approve|--reject]`: logs in, starts a run on the running api and prints its SSE events (end-to-end check)
 - `backend/scripts/admin_cli.py` — `python -m scripts.admin_cli skills|approve-skill <id>|reject-skill <id>|experiences|approve-experience <id>|metrics|costs|runs`: admin API from the terminal (logs in as `minh.le`)
 - `backend/app/evals/cases.py` — eval case schema (`channel`, `tags`, `origin`), `load_cases`, `case_hash`, `Observed`, `apply_event`, `evaluate`
-- `backend/scripts/run_evals.py` — golden-set runner (`make eval`): web cases log in → run → SSE → auto approve/reject; Teams cases go to `eval_teams.py`; extract cases upload a seeded scan → `evals/report.{md,json}`; `--base-url`, `--only`, `--golden`, `--reset`; exit 1 on failure, 2 on a setup error
+- `backend/scripts/run_evals.py` — golden-set runner (`make eval`): web cases log in → run → SSE → auto approve/reject; Teams cases go to `eval_teams.py`; extract cases upload a seeded scan → `evals/report.{md,json}`; `--base-url`, `--only`, `--golden`, `--tag`, `--reset`; exit 1 on failure, 2 on a setup error
 - `backend/app/evals/checks.py` — invariants on stored runs (`run_checks`: approved writes, role tools, readable citations, salary figures, step limit)
 - `backend/app/evals/sampling.py` — text-free `TraceShape`, three strata, hash-ordered `sample`
 - `backend/app/evals/fingerprint.py` / `baseline.py` — hash of what the model is sent; `evals/baseline.json` model and merge rules
@@ -196,6 +196,7 @@
 - `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), the secrets overlay (no value in any environment, mounts per service), `nightly.sh`/`restore.sh`/`secrets.sh` against stand-ins, the alert script
 - `backend/tests/test_secret_files.py`, `backend/tests/db/test_rotation_db.py`, `browser/tests/test_secrets.py` — `<NAME>_FILE` and the previous JWT key
 - `.github/workflows/uptime.yml` — health check of the hosted demo when the `DEMO_URL` repository variable is set
+- `.github/workflows/quarterly-security.yml` — quarterly reminder only: runs `.github/scripts/quarterly-reminder.sh`, which opens an issue with the unchecked list in `.github/quarterly-security-check.md` and the last scheduled CI result; tests in `backend/tests/test_quarterly_reminder.py` (stub `gh`)
 - `backend/app/audit/usage.py` — global daily token budget (`llm_usage` table, `usage_counter` commits billed tokens on their own) and 50/80/100 % alerts
 - `README.md` — project overview, architecture, JD → feature map, quick start, demo walkthrough, screenshots
 - `docs/operations/postgres-ha.md` — DRAFT decision note on a highly available database (nothing built)
