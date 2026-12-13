@@ -27,6 +27,7 @@ from app.core.logging import configure_logging
 from app.core.settings import get_settings
 from app.ingestion import fail_interrupted_documents
 from app.llm.chat import create_chat_model
+from app.llm.tracing import shutdown_tracing, tracing_callbacks
 
 
 @asynccontextmanager
@@ -39,6 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             chat=create_chat_model(settings),
             mcp=McpToolClient(settings.mcp_base_url),
             events=EventBus(session_factory),
+            callbacks=tracing_callbacks(settings),
         )
         service = AgentService(deps, checkpointer)
         await service.recover_orphans()
@@ -50,6 +52,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         finally:
             await service.aclose()
             app.state.agent = None
+            shutdown_tracing(settings)
     await dispose_engine()
 
 

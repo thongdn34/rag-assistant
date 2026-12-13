@@ -153,14 +153,23 @@ show only the fictional seed data. With a skill, the RFI run took the same 3 ste
 
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
-| 22 | Guest mode for a public demo: users can only take the engineer and HR roles on seeded data, uploads are size- and count-limited, data resets nightly; the admin role stays behind a password or VPN | careful | 14 | todo |
-| 23 | Deploy to a VPS with `docker-compose.prod.yml` and Caddy (real HTTPS), firewall to 80/443 and SSH keys only | medium | 22 | todo |
-| 24 | Spend cap on the Anthropic key, a daily global token budget, alerts at 50/80/100% | medium | 23 | todo |
-| 25 | Nightly encrypted Postgres backup off the server with a tested restore; uptime check; Langfuse tracing | medium | 23 | todo |
+| 22 | Guest mode for a public demo: users can only take the engineer and HR roles on seeded data, uploads are size- and count-limited, data resets nightly; the admin role stays behind a password or VPN | careful | 14 | done |
+| 23 | Deploy to a VPS with `docker-compose.prod.yml` and Caddy (real HTTPS), firewall to 80/443 and SSH keys only | medium | 22 | ready, needs a server and domain |
+| 24 | Spend cap on the Anthropic key, a daily global token budget, alerts at 50/80/100% | medium | 23 | budget and alerts done; console cap is yours |
+| 25 | Nightly encrypted Postgres backup off the server with a tested restore; uptime check; Langfuse tracing | medium | 23 | scripts, uptime check and tracing done; needs the server |
 
 **Gate C:** external scan of the live site (TLS grade, headers, open ports, OWASP ZAP baseline) with no high finding;
 a manual try to reach admin, salaries or another project's documents as a guest fails and shows up in the audit log;
 restore from backup works.
+
+Gate C is **open**: it needs the live site. Built and checked locally (2026-12-13): guest mode, access-denial audit,
+daily token budget with alerts, encrypted backup and restore check, uptime workflow, redacted Langfuse tracing.
+Left for the owner:
+
+1. A VPS (4 vCPU / 8 GB) and a domain, then `deploy/README.md` sections 1–4.
+2. A separate Anthropic workspace and key with a monthly spend limit (console).
+3. An off-server rclone remote and an age key for `deploy/backup.sh`; the `DEMO_URL` repository variable.
+4. The gate check in `deploy/README.md` section 9 (TLS, ports, ZAP baseline, guest attempts, restore).
 
 ### Phase D: more agent features (2027-02 → 03)
 

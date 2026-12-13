@@ -151,6 +151,8 @@ Audit redaction: salary values and phone numbers never stored in `args_redacted`
 
 **Denied access** is audited as `access_denied`: a refused admin login, an admin endpoint called by another role, and a read of a document the caller may not see (still answered 404).
 
+**Tracing** (optional): with `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` set, agent runs are traced to `LANGFUSE_HOST`. Inputs, outputs and metadata are replaced with `[redacted]` before sending unless `LANGFUSE_CAPTURE_CONTENT=true`.
+
 **Daily token budget** (`DAILY_TOKEN_BUDGET`, 0 = off) counts every model call of the day. Once it is reached, new chat runs end with `run.failed` (status `denied`, audited `budget_block`), extraction answers 429 and no learning drafts are made. Crossing 50, 80 and 100 % logs `token_budget_alert` and, with `ALERT_WEBHOOK_URL` set, posts `{"text": …}` to it.
 
 **SSE event types** (`event:` name, JSON `data`): `run.started{run_id}` · `context.loaded{history_messages, skills[{id,name}], experiences[{id,lesson}]}` · `step.started{step, kind[llm|tool|approval|verify]}` · `tool.call{step, tool, args}` · `tool.result{step, tool, ok, summary, ms}` · `tool.denied{step, tool, reason, ms}` · `approval.required{step, approval_id, tool, args, summary}` · `approval.resolved{step, approval_id, tool, approve, comment}` · `message.delta{step, text}` · `message.final{message_id, text, citations[{n, document_id, title, page, snippet}]}` · `learning.proposed{kind: "skill", id, name, version}` · `run.completed{steps, tokens_in, tokens_out, cost_usd, latency_ms}` · `run.failed{error}`.

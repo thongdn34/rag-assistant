@@ -50,6 +50,7 @@ Edit `.env`:
 | `ADMIN_PASSWORD` | at least 12 characters (`openssl rand -base64 18`); unset = the admin account cannot log in |
 | `DAILY_TOKEN_BUDGET` | model tokens a day across all users, default 500000 in production |
 | `ALERT_WEBHOOK_URL` | optional: receives the 50/80/100 % budget alerts (Slack-compatible `{"text": …}`) |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | optional tracing; content is redacted unless `LANGFUSE_CAPTURE_CONTENT=true` |
 
 The production override runs a **public demo** (`PUBLIC_DEMO=true`): engineer and HR accounts are one click, admin
 needs the password, uploads are limited (5 MB, 10 pages, 20 documents) and the interactive API docs are off.

@@ -254,6 +254,9 @@ class AgentService:
     async def _execute(self, run_id: uuid.UUID, graph_input: Any, *, started: bool) -> None:
         clock = time.perf_counter()
         config = _config(run_id)
+        if self.deps.callbacks:
+            config["callbacks"] = list(self.deps.callbacks)
+            config["run_name"] = "agent-run"
         values: dict[str, Any] = {}
         try:
             if started:
