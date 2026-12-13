@@ -1,5 +1,5 @@
 # bge-m3 embedding service, CPU-only torch (linux/arm64 and linux/amd64).
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.14 /uv /uvx /usr/local/bin/
 
