@@ -9,8 +9,10 @@ structured output (`AcceptanceExtraction`) → post-checks that lower confidence
 - a page OCR'd with mean confidence < 0.75 → warning.
 
 `save_acceptance_record`: policy + consistency checks, then upsert into `acceptance_records` (one row per
-project + document; saving again replaces the data). Neither function commits or audits: the caller (REST
-handler or MCP tool wrapper) writes the audit row and commits in the same transaction.
+project + document; saving again replaces the data). Neither function audits: the caller (REST handler or MCP
+tool wrapper) writes the audit row and commits it. `save_acceptance_record` does not commit, so the record and
+its audit row share a transaction. `extract_acceptance_record` writes nothing, but it does commit before the
+model call, to give its pooled connection back.
 """
 
 import re
@@ -156,11 +158,15 @@ async def extract_acceptance_record(
     if document.status != "ready":
         raise Conflict("Tài liệu chưa được xử lý xong; vui lòng thử lại sau.")
     pages = await document_pages(session, document.id)
+    prompt = build_extraction_prompt(document, pages)
+    # End the read transaction: counting the usage needs a connection of its own, and requests that each
+    # held one through the model call would exhaust the pool (their calls would then go uncounted).
+    await session.commit()
 
     result = await generate_structured(
         model="light",
         system=EXTRACTION_SYSTEM,
-        user=build_extraction_prompt(document, pages),
+        user=prompt,
         schema=AcceptanceExtraction,
         context={"document_id": str(document.id), "sha256": document.sha256 or ""},
         llm=llm,

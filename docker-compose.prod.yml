@@ -26,6 +26,8 @@ services:
   api:
     ports: !reset []
     restart: always
+    # Backstop for the per-file limit of app/ingestion/sandbox.py: uploads cannot take the host's memory.
+    mem_limit: 4g
     environment:
       <<: *prod-backend-env
       # Only Caddy can reach the api, so its X-Forwarded-For (the real client IP) is trusted.

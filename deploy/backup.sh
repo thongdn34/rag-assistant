@@ -16,6 +16,14 @@ RCLONE=${RCLONE:-rclone}
 BACKUP_DIR=${BACKUP_DIR:-$PWD/backups}
 KEEP_DAYS=${KEEP_DAYS:-14}
 
+# Before anything is dumped: an age1pq1… key (what newer age-keygen makes by default) is unusable with the age of
+# Ubuntu 24.04 and Debian 12.
+if ! $AGE -r "$BACKUP_AGE_RECIPIENT" </dev/null >/dev/null; then
+  echo "backup: age cannot encrypt to BACKUP_AGE_RECIPIENT. If it starts with age1pq1, make a new key with" \
+    "'age-keygen -pq=false -o mhc-backup.key'." >&2
+  exit 1
+fi
+
 umask 077
 mkdir -p "$BACKUP_DIR"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)

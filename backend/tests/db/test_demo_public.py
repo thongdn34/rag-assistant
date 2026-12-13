@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit import DAILY_BUDGET_BLOCKED, daily_budget_spent, record_usage
 from app.audit.usage import crossed_percents
 from app.core.settings import get_settings
-from app.ingestion import extract
+from app.ingestion import extract, pipeline
 from app.models import AuditLog, Document, LlmUsage, User
 from app.policy import UserContext
 from tests.db.agent_harness import ServiceFactory, _auth, _run  # pyright: ignore[reportPrivateUsage]
@@ -159,7 +159,12 @@ async def test_stored_file_is_returned_at_the_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The blank page must ingest without Tesseract: a `failed` document is re-processed on re-upload.
-    monkeypatch.setattr(extract, "ocr_image", lambda image: ("Biên bản thử nghiệm của bản demo MHC", 0.9))
+    async def parsed_here(path: Path) -> list[extract.PageContent]:
+        return extract.extract_pdf_pages(
+            path, ocr=lambda images: [("Biên bản thử nghiệm của bản demo MHC", 0.9) for _ in images]
+        )
+
+    monkeypatch.setattr(pipeline, "extract_pages", parsed_here)
     engineer = await _auth(client, "an.nguyen")
     _env(monkeypatch, PUBLIC_DEMO="true", DEMO_MAX_UPLOADS="1")
     form = {"doc_type": "note", "acl_group": "project-MHC-A", "project_code": "MHC-A"}
@@ -225,6 +230,29 @@ async def test_oversized_images_and_titles_are_refused(client: AsyncClient, offl
     assert (
         await client.post("/documents", headers=engineer, data=long_title, files=files)
     ).status_code == 422
+
+
+@pytest.mark.parametrize("username", ["an.nguyen", "minh.le"])
+async def test_a_nul_byte_in_the_project_code_is_not_a_server_error(
+    username: str,
+    client: AsyncClient,
+    session: AsyncSession,
+    offline_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = await _auth(client, username)
+    files = {"file": ("a.pdf", _pdf(1), "application/pdf")}
+    project = "MHC\x00B"
+    expected = 403 if username == "an.nguyen" else 422  # the admin may reach any project: bad input
+    form = {"doc_type": "note", "acl_group": "all-staff", "project_code": project}
+    response = await client.post("/documents", headers=headers, data=form, files=files)
+    assert response.status_code == expected, response.text
+    response = await client.post(
+        "/extract/acceptance-record", headers=headers, data={"project_code": project}, files=files
+    )
+    assert response.status_code == expected, response.text
+    if username == "an.nguyen":
+        assert "upload project_code=MHCB" in await _denials(session)
 
 
 def test_alert_thresholds() -> None:

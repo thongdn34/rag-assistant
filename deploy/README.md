@@ -119,13 +119,15 @@ encrypts both with [age](https://age-encryption.org) and copies them off the ser
 every night, and nothing else does that.
 
 1. On the server: `sudo apt install age rclone`, then `rclone config` to add a remote at another provider.
-2. On **your** machine: `age-keygen -o mhc-backup.key`. Keep that file there, not on the server.
+2. On **your** machine: `age-keygen -pq=false -o mhc-backup.key` (an old age has no `-pq` flag: leave it out). Keep that
+   file there, not on the server. The public key must start with `age1` and **not** `age1pq1`: newer versions make
+   post-quantum keys by default, which the server's age (1.1 on Ubuntu 24.04 and Debian 12) cannot encrypt to.
 3. On the server, create `deploy/backup.env`:
 
    ```bash
-   BACKUP_AGE_RECIPIENT=age1...        # the public key age-keygen printed
+   BACKUP_AGE_RECIPIENT=age1...        # the public key age-keygen printed (age1..., not age1pq1...)
    BACKUP_REMOTE=offsite:mhc-backups   # the rclone remote and folder
-   # NIGHTLY_RESET=false               # keep the data (only when PUBLIC_DEMO=false)
+   # NIGHTLY_RESET=false               # keep the data (only when PUBLIC_DEMO=false; a public demo alerts nightly)
    ```
 
 4. Run `deploy/backup.sh` once by hand, then add the cron line (`crontab -e`):
@@ -139,6 +141,7 @@ What `nightly.sh` does:
   the reset fails.
 - When the backup fails, a public demo (`PUBLIC_DEMO=true`) is **still reset**, without a new copy; with
   `PUBLIC_DEMO=false` the data is kept.
+- `NIGHTLY_RESET=false` on a public demo keeps the data, as asked, and is reported as a failure every night.
 - A failed backup or reset exits non-zero, is written to `nightly.log` and posted to `ALERT_WEBHOOK_URL`. Set that
   variable: without it a failure is only in the log. No alert can tell you that cron never ran, so look at
   `nightly.log` after the first night.
@@ -185,6 +188,9 @@ Rotate immediately if the secret may have leaked, and whenever someone with serv
 
 ## 8. Operations
 
+- Uploaded files are parsed one at a time in a child process with a memory limit of 1.5 GB and a time limit
+  (`app/ingestion/sandbox.py`); a file over either ends as a `failed` document. The `api` container as a whole is
+  capped at 4 GB (`mem_limit`).
 - Logs: `dcp logs -f api mcp caddy` (JSON). Audit trail and costs: the **Quản trị** pages (`minh.le`).
 - Monthly token budgets per department are in `departments.monthly_token_budget` (seeded); runs over budget end with
   `run.failed` instead of calling the model. The nightly reset starts them from zero again (section 6).

@@ -42,7 +42,7 @@ from app.ingestion import (
     SUPPORTED_MIMES,
     ImageTooLargeError,
     check_image_size,
-    count_pages,
+    count_pdf_pages,
     process_document,
     register_document,
     resolve_data_path,
@@ -234,12 +234,13 @@ async def spool_upload(upload: UploadFile, directory: Path) -> tuple[Path, str, 
 
 
 async def enforce_demo_limits(path: Path, mime: str) -> None:
-    """Public demo: page count of an upload (SPEC §7). Deletes nothing."""
+    """Public demo: page count of an upload (SPEC §7). Deletes nothing. It can wait its turn, so the caller
+    must not hold a database connection."""
     settings = get_settings()
     if not settings.public_demo:
         return
     try:
-        pages = await asyncio.to_thread(count_pages, path, mime)
+        pages = await count_pdf_pages(path) if mime == PDF_MIME else 1
     except Exception as exc:
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "Không đọc được tệp PDF.") from exc
     if pages > settings.demo_max_pages:
@@ -323,8 +324,10 @@ async def upload_document(
             raise await _refuse_upload(
                 session, ctx, f"project_code={project}", project_denied_reason(project)
             )
-        if await session.get(Project, project) is None:
+        # A NUL byte cannot even be looked up in the database.
+        if not project.isprintable() or await session.get(Project, project) is None:
             raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Dự án {project} không tồn tại.")
+    await session.commit()  # no connection held while the file is copied and measured
 
     filename = safe_filename(file.filename or "upload")
     tmp_path, sha256, mime = await spool_upload(file, get_settings().data_dir / "tmp")

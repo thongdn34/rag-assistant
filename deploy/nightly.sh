@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run once a night (cron): back up, then put the demo back to its seed data.
-# NIGHTLY_RESET=false (deploy/backup.env or the environment) keeps the data.
+# NIGHTLY_RESET=false (deploy/backup.env or the environment) keeps the data; on a public demo that is reported
+# as a failure every night.
 # When the backup fails, a public demo (PUBLIC_DEMO=true) is still reset, because its visitors are told the data
 # is deleted every night; any other deployment keeps its data. A failure is posted to ALERT_WEBHOOK_URL and the
 # script exits non-zero. api and mcp are stopped during the reset.
@@ -36,6 +37,9 @@ if [ "${NIGHTLY_RESET:-true}" = true ]; then
   else
     problems="$problems No reset: the data is kept."
   fi
+elif public_demo; then
+  # The setting is honoured, but the portal tells visitors their data is deleted every night.
+  problems="$problems This is a public demo but NIGHTLY_RESET is off: visitor data is not deleted."
 fi
 
 if [ -n "$problems" ]; then

@@ -3,7 +3,7 @@
 import hashlib
 import json
 import uuid
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,17 @@ def result_hash(result: Any) -> str | None:
     return hashlib.sha256(canonical_json(result).encode("utf-8")).hexdigest()
 
 
+def _without_nul(value: Any) -> Any:
+    """Postgres stores no NUL character in text or jsonb, and these values are what a caller typed."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {_without_nul(k): _without_nul(v) for k, v in cast(dict[Any, Any], value).items()}
+    if isinstance(value, list | tuple):
+        return [_without_nul(item) for item in cast(list[Any], value)]
+    return value
+
+
 async def record(
     session: AsyncSession,
     *,
@@ -48,9 +59,9 @@ async def record(
         run_id=run_id,
         event=event,
         tool=tool,
-        args_redacted=redact(tool, args) if args is not None else None,
+        args_redacted=_without_nul(redact(tool, args)) if args is not None else None,
         result_hash=result_hash(result),
-        detail=redact_text(detail) if detail is not None else None,
+        detail=_without_nul(redact_text(detail)) if detail is not None else None,
     )
     session.add(row)
     await session.flush()
