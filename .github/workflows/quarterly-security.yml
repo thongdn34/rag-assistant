@@ -1,0 +1,29 @@
+# A reminder, not a check: once a quarter this opens an issue with the unchecked list in
+# .github/quarterly-security-check.md and the result of the last scheduled CI run. GitHub turns scheduled workflows
+# off after a long time without repository activity, so keep a calendar reminder as well.
+name: quarterly security reminder
+
+on:
+  schedule:
+    - cron: "0 2 1 1,4,7,10 *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reminder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Open the reminder issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/quarterly-reminder.sh
