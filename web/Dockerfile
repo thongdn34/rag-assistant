@@ -1,5 +1,5 @@
 # Next.js standalone image. NEXT_PUBLIC_API_URL is inlined at build time (build arg).
-FROM node:24-slim AS base
+FROM node:25-slim AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH NEXT_TELEMETRY_DISABLED=1
 RUN corepack enable
 
@@ -16,7 +16,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN pnpm build
 
-FROM node:24-slim AS runner
+FROM node:25-slim AS runner
 # Debian security fixes, and no package managers at runtime (their bundled libraries need patching too).
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
     /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn*
