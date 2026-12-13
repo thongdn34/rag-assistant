@@ -39,6 +39,8 @@ from app.policy import UserContext
 from scripts import retention as retention_script
 from tests.db.agent_harness import ServiceFactory, _resume, _run
 
+pytestmark = pytest.mark.usefixtures("no_leftovers")
+
 Q_SALARY = "Lương của anh Phạm Đức Hùng là bao nhiêu?"
 Q_RFI = (
     "Tạo RFI về sai khác cao độ đáy móng trục 3 của dự án MHC-A so với chỉ dẫn kỹ thuật bê tông móng "

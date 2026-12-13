@@ -27,6 +27,7 @@ from app.main import create_app
 from app.mcp_main import create_app as create_mcp_app
 from app.models import User
 from app.policy import UserContext
+from scripts.reset_demo import reset_demo
 from scripts.seed import seed_all
 from tests.mcp_client import running
 
@@ -182,6 +183,18 @@ async def mcp_app(
 ) -> AsyncIterator[Starlette]:
     async with running(create_mcp_app(session_factory=sessionmaker)) as app:
         yield app
+
+
+@pytest.fixture
+async def no_leftovers(
+    offline_env: Path, sessionmaker: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> AsyncIterator[None]:
+    """For modules that leave runs (some unfinished) or documents behind: the database is shared, and others
+    count them."""
+    yield
+    (tmp_path / "manifest.yaml").write_text("documents: []\n", encoding="utf-8")
+    async with sessionmaker() as session:
+        await reset_demo(session, seed_dir=tmp_path, data_dir=offline_env)
 
 
 async def user_context(session: AsyncSession, username: str) -> UserContext:

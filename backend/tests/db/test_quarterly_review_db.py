@@ -17,6 +17,8 @@ from app.policy import UserContext
 from scripts import quarterly_review
 from tests.db.agent_harness import ServiceFactory, _resume, _run
 
+pytestmark = pytest.mark.usefixtures("no_leftovers")
+
 Q_RFI = (
     "Tạo RFI về sai khác cao độ đáy móng trục 3 của dự án MHC-A so với chỉ dẫn kỹ thuật bê tông móng "
     "(đoạn scan)."
