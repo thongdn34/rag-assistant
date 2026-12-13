@@ -12,7 +12,8 @@ A document is kept only when it is a manifest entry as the seed stores it: same 
 project, uploaded by an admin (or no uploader). Anyone can download a seed file from the repository and
 upload it elsewhere under their own title; that copy is deleted like any other upload.
 
-It refuses a database that holds SSO users (`users.external_id`).
+It refuses a database that holds SSO users (`users.external_id`), and exits 1 when the re-seed leaves a seed
+document unindexed.
 
 Run: `uv run python -m scripts.reset_demo --yes` (host, from backend/) or
 `python -m scripts.reset_demo --yes` (api container); `make reset-demo` wraps the latter.
@@ -53,7 +54,7 @@ from app.models import (
     Skill,
     User,
 )
-from scripts.seed import load_manifest, seed_all
+from scripts.seed import load_manifest, seed_all, unready_message
 
 CHECKPOINT_SCHEMA = "langgraph"
 CHECKPOINT_KEEP = {"checkpoint_migrations"}
@@ -182,6 +183,10 @@ async def _main() -> None:
     finally:
         await dispose_engine()
     print("seed complete:", ", ".join(f"{name}={count}" for name, count in summary.counts.items()))
+    if summary.unready:
+        # The demo is left without documents to search: the nightly job and `make eval --reset` must know.
+        print(unready_message(summary.unready, "the reset"), file=sys.stderr)
+        sys.exit(1)
     print("demo reset done")
 
 
