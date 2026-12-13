@@ -80,3 +80,14 @@ export function stepDelta(
   const sign = value < 0 ? "−" : value > 0 ? "+" : "";
   return { text: `${sign}${fixedOneDecimal.format(Math.abs(value))} bước`, value };
 }
+
+/** Cost with a skill relative to without: `−12%`, `+8%`; null when unknown or the baseline is zero. */
+export function costDelta(
+  withSkill: number | null,
+  withoutSkill: number | null,
+): { text: string; value: number } | null {
+  if (withSkill === null || withoutSkill === null || withoutSkill === 0) return null;
+  const value = Math.round(((withSkill - withoutSkill) / withoutSkill) * 100);
+  const sign = value < 0 ? "−" : value > 0 ? "+" : "";
+  return { text: `${sign}${Math.abs(value)}% chi phí`, value };
+}

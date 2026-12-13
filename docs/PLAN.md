@@ -134,8 +134,8 @@ on mock and on Claude, including the injection cases.
 
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
-| 18 | Demo video in the README (uploaded under 10 MB, see `video/README.md`) | light | — | todo |
-| 19 | Decide how to present the learning loop on Claude (3 vs 3 steps): reword the admin heading or show another metric such as tokens or latency with and without a skill | medium | — | todo |
+| 18 | Demo video in the README (uploaded under 10 MB, see `video/README.md`) | light | — | done |
+| 19 | Decide how to present the learning loop on Claude (3 vs 3 steps): reword the admin heading or show another metric such as tokens or latency with and without a skill | medium | — | done |
 | 20 | Retake `docs/screenshots/` on Claude; rehearse walkthrough steps 4–6 and a 👎 experience draft in the browser; see the extraction warnings callout | medium | 19 | todo |
 | 21 | Run the tests inside the api image and the web production build again | light | — | todo |
 

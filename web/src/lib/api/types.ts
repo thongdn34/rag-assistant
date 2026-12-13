@@ -256,8 +256,10 @@ export const taskTypeMetricsSchema = z.object({
   task_type: z.string(),
   runs_with_skill: z.number().int(),
   avg_steps_with_skill: z.number().nullable(),
+  avg_cost_usd_with_skill: z.number().nullable(),
   runs_without_skill: z.number().int(),
   avg_steps_without_skill: z.number().nullable(),
+  avg_cost_usd_without_skill: z.number().nullable(),
 });
 export type TaskTypeMetrics = z.infer<typeof taskTypeMetricsSchema>;
 

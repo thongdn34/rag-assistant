@@ -229,8 +229,10 @@ class TaskTypeMetrics(BaseModel):
     task_type: str
     runs_with_skill: int
     avg_steps_with_skill: float | None
+    avg_cost_usd_with_skill: float | None
     runs_without_skill: int
     avg_steps_without_skill: float | None
+    avg_cost_usd_without_skill: float | None
 
 
 class MetricsOut(BaseModel):
@@ -620,6 +622,10 @@ def _avg(value: Any) -> float | None:
     return round(float(value), 2) if value is not None else None
 
 
+def _avg_usd(value: Any) -> float | None:
+    return round(float(value), 6) if value is not None else None
+
+
 @router.get("/metrics")
 async def metrics(session: DbSession, month: Month = None) -> MetricsOut:
     """KPIs (all time, or one month) and average tool steps per task type with vs without skills."""
@@ -664,27 +670,31 @@ async def metrics(session: DbSession, month: Month = None) -> MetricsOut:
 
     with_skill = func.cardinality(Run.skills_used) > literal_column("0")
     by_type = await session.execute(
-        select(Run.task_type, with_skill, func.count(Run.id), func.avg(Run.steps))
+        select(Run.task_type, with_skill, func.count(Run.id), func.avg(Run.steps), func.avg(Run.cost_usd))
         .where(completed, Run.task_type.is_not(None))
         .group_by(Run.task_type, with_skill)
         .order_by(Run.task_type)
     )
     grouped: dict[str, TaskTypeMetrics] = {}
-    for task_type, used_skill, count, steps in by_type.all():
+    for task_type, used_skill, count, steps, cost in by_type.all():
         entry = grouped.setdefault(
             str(task_type),
             TaskTypeMetrics(
                 task_type=str(task_type),
                 runs_with_skill=0,
                 avg_steps_with_skill=None,
+                avg_cost_usd_with_skill=None,
                 runs_without_skill=0,
                 avg_steps_without_skill=None,
+                avg_cost_usd_without_skill=None,
             ),
         )
         if used_skill:
             entry.runs_with_skill, entry.avg_steps_with_skill = int(count), _avg(steps)
+            entry.avg_cost_usd_with_skill = _avg_usd(cost)
         else:
             entry.runs_without_skill, entry.avg_steps_without_skill = int(count), _avg(steps)
+            entry.avg_cost_usd_without_skill = _avg_usd(cost)
 
     decided = approved + rejected
     return MetricsOut(
@@ -692,7 +702,7 @@ async def metrics(session: DbSession, month: Month = None) -> MetricsOut:
         runs=total,
         completed_runs=int(done),
         avg_steps=_avg(avg_steps),
-        avg_cost_usd=round(float(avg_cost), 6) if avg_cost is not None else None,
+        avg_cost_usd=_avg_usd(avg_cost),
         avg_latency_ms=_avg(avg_latency),
         approvals_approved=approved,
         approvals_rejected=rejected,
