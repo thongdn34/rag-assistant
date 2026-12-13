@@ -159,8 +159,10 @@ then re-seeds. Log in by clicking a user card. The demo users are **an.nguyen** 
 
 ## Security notes
 
-- **Secrets stay on the server.** `ANTHROPIC_API_KEY` and `JWT_SECRET` live only in the backend environment. The only
-  public web variable is `NEXT_PUBLIC_API_URL`. Keys never appear in responses, logs or audit rows.
+- **Secrets stay on the server.** `ANTHROPIC_API_KEY` and `JWT_SECRET` live only in the backend environment, or in
+  files mounted into the containers that use them (`docker-compose.secrets.yml`; plaintext on the host, not a secrets
+  manager). No public web variable (`NEXT_PUBLIC_*`) holds a secret. Keys never appear in responses, logs or audit
+  rows.
 - **Identity reaches the tools.** The api mints a 60 s service JWT for each MCP call, carrying the user's role, ACL
   groups and run id. Each MCP tool re-checks the policy and filters data by those claims, so a compromised or
   confused agent cannot widen access.
@@ -199,6 +201,7 @@ make test-browser # browser agent tests with real Chromium, in a container with 
 make test-transcriber # the speech-to-text decoder against damaged files, in its container, no network
 make eval        # golden set against the running stack → evals/report.md + report.json
 make eval EVAL_ARGS="--reset --only s4-engineer-salary-denied,s4-hr-salary-allowed"
+make eval EVAL_ARGS="--tag injection"   # the cases with that tag
 make trace-eval  # check the runs stored in the running stack; a report with no text in it
 make check-baseline  # does evals/baseline.json still describe the prompts, tools and models? (offline)
 make eval-baseline   # the whole set on the real model, recorded in evals/baseline.json (spends API money)
@@ -229,7 +232,12 @@ proves the plumbing, and no replay has been run on a real model.
 
 Use `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build` behind Caddy (automatic HTTPS,
 `/api` → api, SSE-safe). The runbook in [deploy/README.md](deploy/README.md) covers the server, DNS, `.env`, seeding,
-backups and JWT rotation.
+backups, secret files, key rotation, retention and the quarterly access review. It has not been run on a server.
+
+**Operations and governance.** Retention periods are all off until set. `make review QUARTER=YYYY-Qn` writes the
+access review from the database for a person to read and sign, and a scheduled workflow opens a reminder issue. The
+data-processing review, retention policy and AI usage policy in [docs/governance](docs/governance/) are **drafts that
+nobody has reviewed or approved**.
 
 ## Project layout
 
@@ -243,7 +251,7 @@ erp/       fictional ERP web app the browser agent works on
 data/seed/ synthetic fictional documents + manifest
 evals/     golden set + latest report
 deploy/    Caddyfile + VPS runbook
-docs/      SPEC, PLAN, ROADMAP, THREAT_MODEL, screenshots
+docs/      SPEC, PLAN, ROADMAP, THREAT_MODEL, governance drafts, operations notes, screenshots
 ```
 
 See [filemap.md](filemap.md) for a file-by-file map.
@@ -252,7 +260,9 @@ See [filemap.md](filemap.md) for a file-by-file map.
 
 - Company sign-on (`deploy/README.md` section 10) is untried with a real Entra tenant. Group changes take up to 60
   minutes (web) or 24 hours (Teams) to apply unless an operator revokes the sessions.
-- Single tenant, single VPS; no HA, no off-site backup rotation, and no monitoring beyond logs and the admin pages.
+- Single tenant, single VPS; no high availability ([a draft](docs/operations/postgres-ha.md) of what it would need),
+  no secrets manager, no off-site backup rotation, and no monitoring beyond logs and the admin pages.
+- No external penetration test and no legal review.
 - The mock model is scripted per scenario. Real answer quality needs the real model; use the eval set to compare
   models and prompts.
 - The **Teams** adapter has not run against a real tenant (`deploy/teams/README.md` lists the owner's steps).

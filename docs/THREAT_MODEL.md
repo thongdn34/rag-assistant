@@ -1,7 +1,7 @@
 # Threat model: sign-on and the inputs added after the MVP
 
 Scope: web pages from the ERP, meeting audio, contracts, the chat platform (Microsoft Teams) (Phase D), and company
-sign-on, stored traces, eval cases and learned skills (Phase E). The baseline controls for chat and documents are in the README
+sign-on, stored traces, eval cases, learned skills, and secrets, stored data and backups (Phase E). The baseline controls for chat and documents are in the README
 ("Security notes") and `docs/SPEC.md` §4, §6 and §7. All data in this demo is fictional. No penetration test or legal
 review has been done. Update this file when a new input or a new write tool appears.
 
@@ -63,7 +63,7 @@ Not covered:
 - No speaker identification, and no record that participants agreed to be recorded.
 - What a skipped packet held is lost and the minutes do not say so (the transcriber only logs the count); 300
   packets are several seconds. Damage in a WebM file can cost a whole cluster (about 5 s).
-- Transcripts are stored unredacted, with no retention period.
+- Transcripts are stored unredacted; `RETENTION_MEETING_DAYS` is off unless set.
 - The `transcriber` container is on the default network (it downloads its model), so a decoder exploit there would
   have network access. It has no authentication of its own; its port is bound to localhost and unpublished in
   production.
@@ -190,6 +190,36 @@ Not covered:
   into `skill_evals` counts. A changed prompt or tool description does not expire a result.
 - The baseline (`evals/baseline.json`) is a committed file that a developer can edit by hand, and an `LLM_MODEL` set in
   a server's `.env` is checked by nothing.
+
+## Operations: secrets, stored data, backups
+
+None of this has run on a server.
+
+| Threat | Control |
+|---|---|
+| A secret read from `docker inspect`, a process environment or a copied `.env` | Optional file secrets, each mounted only into the services that use it; a value given both ways stops the process; scripts print variable names, never values |
+| A leaked signing key | `secrets.sh rotate-jwt --emergency` refuses the old key and ends the web sessions; a routine rotation accepts the old key for one token lifetime only, and the api refuses a longer window |
+| A secret or a row quoted in a log | SQLAlchemy errors carry no parameters; the retention and review scripts print the error type only; settings errors do not echo input |
+| Data kept longer than agreed, or deleted by mistake | Retention periods, all off by default; a dry run first; the nightly run deletes only after a backup of that night |
+| A write or a permitted-tool rule broken without anyone noticing | The quarterly review re-checks stored runs and lists accounts, flags and admin actions for a person to sign |
+| Lost database connections | Both pools check a connection before using it |
+| Logs filling the disk | Each production container keeps at most 50 MB |
+
+Not covered:
+
+- Secret files are **plaintext** on the host, readable by the deploy user and by any code that gets to run in a
+  container that mounts them. That includes the child process that parses uploaded files, which inherits the api's
+  mounts. There is no secrets manager, no encryption at rest and no record of who read a secret.
+- Only the JWT key has a tooled rotation. Every other secret is changed by hand, and no expiry is tracked.
+- `./secrets` is not in the backups.
+- The audit log is not tamper-evident: whoever can write to the database can change or remove rows, and so can the
+  retention job when `RETENTION_AUDIT_DAYS` is set. The review reads the same database it is checking.
+- Redaction is by pattern and field name. Chat messages, checkpoints and transcripts are stored as written, names and
+  search terms stay in audit arguments, and a Postgres error's `DETAIL` line can quote a value into a log.
+- Retention does not reach earlier backups or copies already sent to the provider, Microsoft Teams or Langfuse.
+  Nothing serves a person's request to see or delete their data.
+- Container logs are limited by size, not by age.
+- One Postgres and one copy of each service on one host: no high availability and no tested failover.
 
 ## Not tested against a real model
 
