@@ -417,6 +417,21 @@ def test_restore_keeps_the_api_stopped_when_it_cannot_end_the_sessions(tmp_path:
     assert "revoke --all" in result.stderr
 
 
+# --- make retention ---------------------------------------------------------------------------------
+
+
+def test_the_retention_preview_reads_the_periods_as_the_nightly_job_does(tmp_path: Path) -> None:
+    make = shutil.which("make")
+    if make is None:
+        pytest.skip("make is not installed")
+    result = subprocess.run(
+        [make, "-n", "-C", str(_REPO), "retention", "COMPOSE=compose"], capture_output=True, text=True
+    )
+    # A new container: `exec` would answer with the periods the running api started with.
+    assert "compose run --rm --no-deps api python -m scripts.retention" in result.stdout, result.stderr
+    assert "--yes" not in result.stdout
+
+
 # --- make review ------------------------------------------------------------------------------------
 
 SIGNED = "# Access review 2027-Q1\nSigned: a person\n"
