@@ -122,6 +122,18 @@ commented out, remove those lines from `.env` (section 3) and run `dcp up -d`.
 (`make eval-baseline`, about $3.5 by estimate; never against this server). CI checks the code's default model ids
 against `evals/baseline.json`, but nothing checks a value set in this server's `.env`.
 
+**Approving a learned skill.** The admin page refuses a skill that fails the static checks. To also replay the
+critical cases with it (about one model run per case, on this server's model and budget):
+
+```bash
+dcp run --rm --no-deps -v "$PWD/evals:/evals:ro" api python -m scripts.eval_skill <skill id> --as <admin username>
+```
+
+The cases ask about the seeded demo data and sign in as demo users, so run it only on a stack that holds that data
+(a demo or staging server, not one with a company's own documents). A failed replay on the current model blocks
+approval of that content. `SKILL_EVAL_REQUIRED=true` in `.env` also demands a pass; leave it off unless every
+reviewer can run the replay.
+
 ## 6. Backups and the nightly reset
 
 All state lives in named volumes: `pg_data` (database), `app_data` (uploads, page images), `caddy_data`

@@ -5,7 +5,7 @@ from app.models.base import Base
 from app.models.chat import Conversation, Message, Run, RunEvent, RunStep
 from app.models.documents import ACL_GROUPS, Chunk, Document, DocumentPage
 from app.models.erp import ErpRun
-from app.models.learning import Experience, Feedback, Skill
+from app.models.learning import Experience, Feedback, Skill, SkillEval
 from app.models.org import ROLES, Department, Employee, LeaveBalance, LeaveRequest, Salary, User
 from app.models.projects import AcceptanceRecord, Meeting, ProgressItem, Project, Rfi
 
@@ -39,5 +39,6 @@ __all__ = [
     "RunStep",
     "Salary",
     "Skill",
+    "SkillEval",
     "User",
 ]

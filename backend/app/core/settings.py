@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     # Learning loop: minimum cosine similarity between the question and an approved skill/experience
     # for it to be injected into the prompt (0.55 suits bge-m3; hash embeddings need a lower value).
     skill_min_similarity: float = 0.55
+    skill_eval_required: bool = False
+    """Approve a skill only after it passed a replay on the current real model (`app/learning/gate.py`).
+    Off by default: it needs a paid model, and the scripted mock never counts."""
 
     # Services and storage
     mcp_base_url: str = "http://localhost:8100"

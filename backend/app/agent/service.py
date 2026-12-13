@@ -207,6 +207,25 @@ class AgentService:
         resume = Command(resume={"approve": approve, "comment": comment})
         self._launch(run_id, self._execute(run_id, resume, started=False))
 
+    async def abandon(self, run_id: uuid.UUID) -> None:
+        """Stop a run that nobody will continue (a script giving up on it): cancel its task and fail it, so a
+        pending approval cannot be answered later. A run that has ended is left as it is."""
+        task = self._runs.get(run_id)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        async with self.session_factory() as session:
+            stopped = await session.scalar(
+                update(Run)
+                .where(Run.id == run_id, Run.status.in_(ACTIVE_STATUSES))
+                .values(status="failed")
+                .returning(Run.id)
+            )
+            await session.commit()
+        if stopped is not None:
+            error = RUN_STOPPED_AFTER_SUBMIT if await self._may_have_submitted([run_id]) else RUN_INTERRUPTED
+            await self.events.emit(run_id, "run.failed", {"error": error})
+
     async def recover_orphans(self) -> int:
         """Fail runs left `running` by a previous process (their task is gone).
 

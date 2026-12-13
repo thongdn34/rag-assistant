@@ -201,6 +201,7 @@ make eval EVAL_ARGS="--reset --only s4-engineer-salary-denied,s4-hr-salary-allow
 make trace-eval  # check the runs stored in the running stack; a report with no text in it
 make check-baseline  # does evals/baseline.json still describe the prompts, tools and models? (offline)
 make eval-baseline   # the whole set on the real model, recorded in evals/baseline.json (spends API money)
+make eval-skill SKILL=<id>  # replay the critical cases with one draft skill forced into the prompt
 ```
 
 The golden set ([evals/golden.yaml](evals/golden.yaml)) covers the demo scenarios, approve and reject paths, salary
@@ -217,6 +218,11 @@ APIs; it also builds the images on `main`.
 **Real-model gate.** CI also fails when the prompts, tool definitions or default model ids differ from what
 [evals/baseline.json](evals/baseline.json) records. Today that file says **unverified**: no baseline run has been
 paid for, so the gate only forces the change to be seen and explained. See SPEC section 12.
+
+**Skill approval.** A learned skill is checked by a static lint when an admin approves it (links, tags, override
+phrases, personal data, unlisted tools). The replay (`make eval-skill`) is extra and by hand: a failure on the real
+model blocks approval, and `SKILL_EVAL_REQUIRED=true` also demands a pass. It is off by default, a mock replay only
+proves the plumbing, and no replay has been run on a real model.
 
 ## Deployment
 
@@ -248,6 +254,8 @@ See [filemap.md](filemap.md) for a file-by-file map.
 - The mock model is scripted per scenario. Real answer quality needs the real model; use the eval set to compare
   models and prompts.
 - The **Teams** adapter has not run against a real tenant (`deploy/teams/README.md` lists the owner's steps).
-- Next features: a **WhatsApp** adapter and continuous evals on production traces.
+- No production traffic is evaluated, because there is none. The nightly report checks stored runs and samples
+  their shape without any text; turning a sample into an eval case is manual.
+- Next features: a **WhatsApp** adapter.
 
 A rollout plan for a real company is in [docs/ROADMAP.md](docs/ROADMAP.md).

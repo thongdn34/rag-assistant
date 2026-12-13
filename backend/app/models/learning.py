@@ -1,9 +1,10 @@
-"""Learning-loop tables: skills, experiences, feedback."""
+"""Learning-loop tables: skills, their replay results, experiences, feedback."""
 
 import uuid
+from typing import Any
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, Text, UniqueConstraint, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, Text, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models._types import CreatedAt, UuidPk, embedding_type, in_check, text_array
@@ -49,6 +50,24 @@ class Skill(Base):
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
     )
+
+
+class SkillEval(Base):
+    """One replay of the critical cases with a skill forced into the prompt (`scripts/eval_skill.py`)."""
+
+    __tablename__ = "skill_evals"
+
+    id: Mapped[UuidPk]
+    skill_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), index=True
+    )
+    content_sha256: Mapped[str] = mapped_column(Text)
+    """Of the skill content that was replayed (`app/learning/gate.py`): an edited skill has no result."""
+    model: Mapped[str] = mapped_column(Text)
+    passed: Mapped[bool] = mapped_column(Boolean)
+    cases: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    """`{id, passed, reasons, run_id}` per case; no answer text."""
+    created_at: Mapped[CreatedAt]
 
 
 class Experience(Base):
