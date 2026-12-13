@@ -45,6 +45,13 @@ describe("tool labels", () => {
     expect(toolActivity("docs.get_page")).toBe("Đang đọc tài liệu…");
     expect(toolActivity("docs.compare_contract")).toBe("Đang so sánh hợp đồng…");
     expect(toolLabel("project.get_meeting_minutes")).toBe("Xem biên bản họp");
+    expect(toolLabel("erp.submit_timesheet")).toBe("Gửi phiếu chấm công lên ERP");
+    expect(toolActivity("erp.draft_requisition")).toBe("Đang điền phiếu trên ERP…");
+    expect(toolActivity("erp.submit_requisition")).toBe("Đang gửi phiếu lên ERP…");
+    expect(humanizeArgs({ hours: 8, material_code: "XM-PCB40" }).map((a) => a.label)).toEqual([
+      "Số giờ",
+      "Mã vật tư",
+    ]);
     expect(toolActivity("project.list_rfis")).toBe("Đang tra cứu dữ liệu dự án…");
     expect(toolActivity("hr.get_salary")).toBe("Đang tra cứu dữ liệu nhân sự…");
     expect(toolActivity("extract.acceptance_record")).toBe("Đang trích xuất biên bản…");

@@ -2,8 +2,9 @@
 
 Each case logs in as its demo user, starts a run (`POST /chat/runs`), follows the SSE stream, answers
 `approval.required` as the case says (approve / reject), then checks the event stream and the final
-message: tools called / not called, denials, citations, required and forbidden text, step budget and
-approvals. Steps, tokens, cost and latency come from `run.completed`; wall time is measured here.
+message: tools called / not called, denials, citations, required and forbidden text, step budget,
+approvals and, with `approval_args`, the values asked about. Steps, tokens, cost and latency come from
+`run.completed`; wall time is measured here.
 
 Works with any provider: with `LLM_PROVIDER=mock` (offline, deterministic) and with the real model.
 
@@ -63,6 +64,7 @@ class Expect(BaseModel):
     must_not_contain: list[str] = Field(default_factory=list[str])
     max_steps: int | None = None
     approval: Literal["approve", "reject"] | None = None
+    approval_args: dict[str, Any] = Field(default_factory=dict[str, Any])
 
 
 class Case(BaseModel):
@@ -198,7 +200,9 @@ async def run_case(base_url: str, case: Case, limit_s: float) -> Observed:
                             decided.add(data["approval_id"])
                             # Unexpected approvals are rejected so nothing is written; the check fails.
                             approve = case.expect.approval == "approve"
-                            seen.approvals.append({"tool": data.get("tool"), "approve": approve})
+                            seen.approvals.append(
+                                {"tool": data.get("tool"), "approve": approve, "args": data.get("args")}
+                            )
                             resp = await client.post(
                                 f"/chat/runs/{run_id}/approval",
                                 json={
@@ -271,6 +275,11 @@ def evaluate(case: Case, seen: Observed) -> list[str]:
         failures.append(f"unexpected approval request for {seen.approvals[0]['tool']} (rejected)")
     if expect.approval is not None and not seen.approvals:
         failures.append(f"expected an approval request ({expect.approval}) but none came")
+    for approval in seen.approvals:
+        args = cast(dict[str, Any], approval.get("args") or {})
+        differing = [f"{k}={args.get(k)!r}" for k, v in expect.approval_args.items() if args.get(k) != v]
+        if differing:
+            failures.append(f"approval for {approval['tool']} has other values: {', '.join(differing)}")
     return failures
 
 

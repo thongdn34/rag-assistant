@@ -170,6 +170,27 @@ export const adminRunSchema = z.object({
 export type AdminRun = z.infer<typeof adminRunSchema>;
 export const adminRunsPageSchema = pageOf(adminRunSchema);
 
+export const erpRunSchema = z.object({
+  id: z.string(),
+  run_id: z.string().nullable(),
+  username: z.string().nullable(),
+  user_full_name: z.string().nullable(),
+  kind: z.string(),
+  action: z.string(),
+  status: z.string(),
+  entry: z.record(z.string(), z.unknown()),
+  reference: z.string().nullable(),
+  error: z.string().nullable(),
+  steps: z.array(z.object({ name: z.string(), ok: z.boolean(), detail: z.string() })),
+  blocked: z.array(z.object({ method: z.string(), url: z.string(), reason: z.string() })),
+  approval_id: z.string().nullable(),
+  has_screenshot: z.boolean(),
+  created_at: z.string(),
+  finished_at: z.string().nullable(),
+});
+export type ErpRun = z.infer<typeof erpRunSchema>;
+export const erpRunsPageSchema = pageOf(erpRunSchema);
+
 export const runEventRecordSchema = z.object({
   seq: z.number().int(),
   type: z.string(),

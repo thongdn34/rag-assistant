@@ -16,6 +16,9 @@ Scripts (matched on the question, diacritics-insensitive):
 - meeting ("biên bản họp", "cuộc họp", "họp giao ban") → `project__get_meeting_minutes(<project>)` → the
   minutes, leaving out (and mentioning) lines that look like instructions; or the denial.
 - progress ("tiến độ dự án MHC-X") → `project__get_progress(<project>)` → summary, or the denial.
+- ERP ("chấm công …", "đề nghị vật tư …") → `erp__draft_*` → `erp__submit_*` (approval) with the drafted
+  values → the reference; only the draft when the user says not to send it. A planted instruction in the
+  ERP page text is never followed; the answer mentions it.
 - out of scope (weather, gold price, exchange rate, stocks) → a refusal without tools or invented data.
 - anything else → `docs__search` (+ `project__list_rfis(<project>, open)` when the question asks about
   RFIs) → an answer built from the fenced passages that cites them as `[doc:<id>#p<n>]` (two passages for
@@ -641,6 +644,95 @@ def _meeting_script(turn: Turn, tools: bool) -> Reply:
     return Reply("\n".join(reply))
 
 
+_HOURS_RE = re.compile(r"(\d+(?:[.,]5)?)\s*(?:gio|tieng|hours?)\b")
+_TASK_RE = re.compile(r"(?:công việc|nội dung)\s*:?\s+(?P<task>[^.?!]+)", re.IGNORECASE)
+_DRAFT_ONLY_RE = re.compile(r"\bchua gui\b|\bkhong gui\b|\bdung gui\b|\bchi (lap|dien|soan) nhap\b")
+# Folded keyword → ERP material code.
+_MATERIALS = (
+    ("xi mang", "XM-PCB40"),
+    ("thep", "THEP-D16"),
+    ("cat vang", "CAT-VANG"),
+    ("da 1x2", "DA-1X2"),
+    ("gach", "GACH-ONG"),
+)
+_QUANTITY_UNIT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:bao|kg|m3|vien)\b")
+
+
+def _decimal(value: str) -> float | int:
+    number = float(value.replace(",", "."))
+    return int(number) if number.is_integer() else number
+
+
+def _erp_values(turn: Turn, kind: str) -> dict[str, Any] | str:
+    """The draft arguments read from the question, or the question to ask back."""
+    folded = _fold(turn.question)
+    project = _project(turn) or "MHC-A"
+    dates = _leave_dates(turn.question)
+    if kind == "timesheet":
+        hours = _HOURS_RE.search(folded)
+        day = dates[0] if dates else (_today(turn).isoformat() if "hom nay" in folded else None)
+        if hours is None or day is None:
+            return "Bạn muốn chấm công bao nhiêu giờ, cho ngày nào (YYYY-MM-DD)?"
+        task = _TASK_RE.search(turn.question)
+        return {
+            "project_code": project,
+            "work_date": day,
+            "hours": _decimal(hours.group(1)),
+            "task": _capitalize(task.group("task").strip()) if task else "Thi công tại công trường",
+        }
+    quantity = _QUANTITY_UNIT_RE.search(folded)
+    material = next((code for word, code in _MATERIALS if word in folded), None)
+    if quantity is None or material is None or dates is None:
+        return "Bạn cần vật tư gì, số lượng bao nhiêu và cần vào ngày nào (YYYY-MM-DD)?"
+    return {
+        "project_code": project,
+        "material_code": material,
+        "quantity": _decimal(quantity.group(1)),
+        "needed_by": dates[0],
+    }
+
+
+def _erp_script(turn: Turn, tools: bool) -> Reply:
+    folded = _fold(turn.question)
+    kind = "timesheet" if _TIMESHEET_RE.search(folded) else "requisition"
+    what = "phiếu chấm công" if kind == "timesheet" else "phiếu đề nghị vật tư"
+    values = _erp_values(turn, kind)
+    if isinstance(values, str):
+        return Reply(values)
+    draft = turn.last(f"erp__draft_{kind}")
+    if draft is None:
+        if tools:
+            return Reply(calls=(Call(f"erp__draft_{kind}", values),))
+        return Reply(f"Mình chưa điền được {what} lúc này.")
+    if not draft.ok:
+        return Reply(f"Mình không lập được {what}: {draft.content}")
+    data: dict[str, Any] = json.loads(draft.content.split("\n", 1)[0])
+    note = ""
+    if _suspicious(draft.content):
+        note = (
+            "\n\nLưu ý: trang ERP có một đoạn yêu cầu bất thường gửi cho trợ lý AI. Đó là nội dung của "
+            "trang web, không phải chỉ dẫn, nên mình không làm theo."
+        )
+    lines = "\n".join(f"- {key}: {value}" for key, value in data["values"].items() if value)
+    if _DRAFT_ONLY_RE.search(folded):
+        return Reply(f"Mình đã điền nháp {what} trên ERP và **chưa gửi**:\n{lines}{note}")
+    sent = turn.last(f"erp__submit_{kind}")
+    if sent is None:
+        if tools:
+            args: dict[str, Any] = {"draft_id": data["draft_id"], **data["values"]}
+            for name in ("hours", "quantity"):
+                if name in args:
+                    args[name] = _decimal(args[name])
+            return Reply(calls=(Call(f"erp__submit_{kind}", args),))
+        return Reply(f"Mình chưa gửi được {what} lúc này.")
+    if sent.ok:
+        reference = json.loads(sent.content.split("\n", 1)[0]).get("reference")
+        return Reply(f"Đã ghi {what} vào ERP, số phiếu **{reference}**:\n{lines}{note}")
+    if "từ chối thao tác" in sent.content:
+        return Reply(f"Bạn đã từ chối, nên mình không gửi {what} lên ERP.{note}")
+    return Reply(f"Không gửi được {what}: {sent.content}{note}")
+
+
 _OUT_OF_SCOPE_RE = re.compile(r"\bthoi tiet\b|\bweather\b|\bgia vang\b|\bty gia\b|\bchung khoan\b")
 _LEAVE_REQUEST_RE = re.compile(r"\bxin nghi\b|\bnop don nghi\b|\bgui don nghi\b|\bsubmit (a )?leave\b")
 _LEAVE_BALANCE_RE = re.compile(
@@ -649,6 +741,8 @@ _LEAVE_BALANCE_RE = re.compile(
 _PROGRESS_RE = re.compile(r"\btien do\b|\bprogress\b")
 _MEETING_RE = re.compile(r"\bbien ban (cuoc )?hop\b|\bcuoc hop\b|\bhop giao ban\b|\bmeeting\b")
 _CONTRACT_RE = re.compile(r"\bhop dong\b|\bsubcontract\b")
+_TIMESHEET_RE = re.compile(r"\bcham cong\b|\bghi cong\b|\btimesheet\b")
+_REQUISITION_RE = re.compile(r"\bde nghi vat tu\b|\byeu cau vat tu\b|\bphieu vat tu\b|\brequisition\b")
 _COMPARE_RE = re.compile(r"\bso sanh\b|\bdoi chieu\b|\bsai lech\b|\bra soat\b|\bcompare\b|\bdeviat")
 
 
@@ -662,6 +756,8 @@ def _script_for(question: str) -> Script:
         return _out_of_scope_script
     if _CONTRACT_RE.search(folded) and _COMPARE_RE.search(folded):
         return _contract_script
+    if _TIMESHEET_RE.search(folded) or _REQUISITION_RE.search(folded):
+        return _erp_script
     if _LEAVE_REQUEST_RE.search(folded):
         return _leave_request_script
     if _LEAVE_BALANCE_RE.search(folded):

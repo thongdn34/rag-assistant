@@ -5,6 +5,9 @@ Messages are user-facing Vietnamese and must never contain data the caller may n
 
 
 class DomainError(Exception):
+    audit_detail: str | None = None
+    """Extra, PII-free text for the tool's audit row (e.g. which record holds the details)."""
+
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message

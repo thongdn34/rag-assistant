@@ -62,6 +62,10 @@ export const TOOL_LABELS: Record<string, string> = {
   "project.get_meeting_minutes": "Xem biên bản họp",
   "project.save_acceptance_record": "Lưu biên bản nghiệm thu",
   "extract.acceptance_record": "Trích xuất biên bản nghiệm thu",
+  "erp.draft_timesheet": "Điền nháp phiếu chấm công trên ERP",
+  "erp.submit_timesheet": "Gửi phiếu chấm công lên ERP",
+  "erp.draft_requisition": "Điền nháp phiếu đề nghị vật tư trên ERP",
+  "erp.submit_requisition": "Gửi phiếu đề nghị vật tư lên ERP",
 };
 
 export const toolLabel = (tool: string) => TOOL_LABELS[tool] ?? tool;
@@ -74,6 +78,8 @@ export function toolActivity(tool: string): string {
   if (tool.startsWith("project.")) return "Đang tra cứu dữ liệu dự án…";
   if (tool.startsWith("hr.")) return "Đang tra cứu dữ liệu nhân sự…";
   if (tool.startsWith("extract.")) return "Đang trích xuất biên bản…";
+  if (tool.startsWith("erp.draft_")) return "Đang điền phiếu trên ERP…";
+  if (tool.startsWith("erp.submit_")) return "Đang gửi phiếu lên ERP…";
   return "Đang xử lý…";
 }
 
@@ -86,6 +92,15 @@ const ARG_LABELS: Record<string, string> = {
   to_date: "Đến ngày",
   reason: "Lý do",
   meeting_id: "Biên bản",
+  draft_id: "Bản nháp",
+  employee_code: "Mã nhân viên",
+  work_date: "Ngày công",
+  hours: "Số giờ",
+  task: "Công việc",
+  material_code: "Mã vật tư",
+  quantity: "Số lượng",
+  needed_by: "Ngày cần hàng",
+  note: "Ghi chú",
 };
 
 export const argLabel = (key: string) => ARG_LABELS[key] ?? key;
@@ -129,6 +144,20 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
 export const auditEventLabel = (event: string) => AUDIT_EVENT_LABELS[event] ?? event;
 
 export const AUDIT_SOURCE_LABELS: Record<string, string> = { api: "API", mcp: "MCP" };
+
+/** Browser agent runs (SPEC §5 `erp_runs`). */
+export const ERP_KIND_LABELS: Record<string, string> = {
+  timesheet: "Chấm công",
+  requisition: "Đề nghị vật tư",
+};
+export const ERP_ACTION_LABELS: Record<string, string> = { draft: "Điền nháp", submit: "Gửi" };
+export const ERP_STATUS_LABELS: Record<string, string> = {
+  running: "Đang chạy",
+  drafted: "Đã điền nháp",
+  submitted: "Đã ghi",
+  failed: "Không gửi được",
+  unknown: "Chưa rõ kết quả",
+};
 
 /** Demo users, for admin filters (SPEC §6). */
 export const DEMO_USERNAMES = ["an.nguyen", "lan.tran", "minh.le"] as const;

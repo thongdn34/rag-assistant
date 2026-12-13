@@ -350,6 +350,8 @@ ADMIN_ROUTES: list[tuple[str, str]] = [
     ("POST", "/admin/experiences/{id}/reject"),
     ("GET", "/admin/costs"),
     ("GET", "/admin/metrics"),
+    ("GET", "/admin/erp-runs"),
+    ("GET", "/admin/erp-runs/{id}/screenshot"),
 ]
 
 
@@ -377,7 +379,8 @@ async def test_admin_routes_are_admin_only(api: API) -> None:
 
 
 def _param(path: str) -> str:
-    return "skill_id" if "/skills/" in path else "experience_id" if "/experiences/" in path else "run_id"
+    names = {"/skills/": "skill_id", "/experiences/": "experience_id", "/erp-runs/": "erp_run_id"}
+    return next((name for part, name in names.items() if part in path), "run_id")
 
 
 async def test_admin_runs_audit_costs(api: API, users: dict[str, UserContext]) -> None:

@@ -33,6 +33,10 @@ EXPECTED: dict[str, tuple[frozenset[str], bool, bool]] = {
     "project.get_meeting_minutes": (frozenset({E, A}), False, False),
     "project.save_acceptance_record": (frozenset({E, A}), True, True),
     "extract.acceptance_record": (frozenset({E, A}), False, False),
+    "erp.draft_timesheet": (frozenset({E, A}), False, False),
+    "erp.submit_timesheet": (frozenset({E, A}), True, True),
+    "erp.draft_requisition": (frozenset({E, A}), False, False),
+    "erp.submit_requisition": (frozenset({E, A}), True, True),
 }
 CTX_BY_ROLE: dict[str, UserContext] = {E: ENGINEER, H: HR, A: ADMIN}
 

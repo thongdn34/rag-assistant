@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import { AuditTab } from "./audit-tab";
+import { ErpTab } from "./erp-tab";
 import { ExperiencesTab } from "./experiences-tab";
 import { OverviewTab } from "./overview-tab";
 import { RunsTab } from "./runs-tab";
@@ -16,6 +17,7 @@ const TABS = [
   { value: "audit", label: "Nhật ký" },
   { value: "skills", label: "Kỹ năng" },
   { value: "experiences", label: "Kinh nghiệm" },
+  { value: "erp", label: "Trình duyệt ERP" },
 ] as const;
 
 type TabValue = (typeof TABS)[number]["value"];
@@ -65,6 +67,9 @@ export function AdminConsole() {
           </TabsContent>
           <TabsContent value="experiences">
             <ExperiencesTab />
+          </TabsContent>
+          <TabsContent value="erp">
+            <ErpTab />
           </TabsContent>
         </Tabs>
       </div>

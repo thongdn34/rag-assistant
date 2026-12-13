@@ -76,6 +76,10 @@ class Settings(BaseSettings):
 
     # Services and storage
     mcp_base_url: str = "http://localhost:8100"
+    # Browser agent (SPEC §7): the mcp process signs one-use grants for the browser service with this key.
+    # Without it the `erp` tools answer that the ERP is not configured.
+    browser_url: str = "http://localhost:8500"
+    browser_service_key: SecretStr | None = None
     data_dir: Path = Path("./data")
     # Seed documents + manifest.yaml (compose mounts data/seed read-only at /seed).
     seed_dir: Path = _REPO_SEED_DIR
@@ -87,6 +91,7 @@ class Settings(BaseSettings):
         "alert_webhook_url",
         "langfuse_public_key",
         "langfuse_secret_key",
+        "browser_service_key",
         mode="before",
     )
     @classmethod
@@ -108,6 +113,18 @@ class Settings(BaseSettings):
             raise ValueError(
                 "JWT_SECRET is a placeholder or shorter than 32 characters. Set a random one "
                 "(openssl rand -hex 32), or APP_ENV=dev for local development."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _require_real_browser_key_outside_dev(self) -> "Settings":
+        key = self.browser_service_key
+        if self.app_env == "dev" or key is None:
+            return self
+        value = key.get_secret_value()
+        if _PLACEHOLDER_SECRET_MARKER in value or len(value) < _MIN_JWT_SECRET_LENGTH:
+            raise ValueError(
+                "BROWSER_SERVICE_KEY is a placeholder or shorter than 32 characters (openssl rand -hex 32)."
             )
         return self
 

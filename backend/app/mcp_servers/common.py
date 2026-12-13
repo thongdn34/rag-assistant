@@ -54,7 +54,7 @@ log = get_logger(__name__)
 McpContext = Context[ServerSession, Any, Any]
 ErrorCode = Literal["unauthenticated", "denied", "invalid", "not_found", "conflict", "internal"]
 
-SERVER_NAMES: tuple[str, ...] = ("docs", "hr", "project", "extract")
+SERVER_NAMES: tuple[str, ...] = ("docs", "hr", "project", "extract", "erp")
 UNAUTHENTICATED = "Không xác thực được yêu cầu tới máy chủ công cụ (thiếu hoặc sai mã truy cập)."
 APPROVAL_REQUIRED = (
     "Thao tác “{label}” cần người dùng phê duyệt trước khi thực hiện. Hãy đề xuất thao tác này; "
@@ -152,6 +152,8 @@ class ToolOutput:
     """What the model reads (`content[0].text`)."""
     data: dict[str, Any]
     """`structuredContent` (citations, UI); also the value hashed into the audit row."""
+    audit_detail: str | None = None
+    """Extra, PII-free text for the audit row."""
 
 
 def _json_default(value: object) -> str:
@@ -292,7 +294,7 @@ class ToolRunner:
                     "tool_call",
                     tool,
                     args,
-                    detail=_join(approval, f"error: {exc.message}"),
+                    detail=_join(approval, exc.audit_detail, f"error: {exc.message}"),
                 )
                 return error_result(code, exc.message)
             except Exception as exc:
@@ -317,7 +319,7 @@ class ToolRunner:
                 args=args,
                 result=output.data,
                 run_id=identity.run_id,
-                detail=approval,
+                detail=_join(approval, output.audit_detail),
             )
             await session.commit()
             log.info("mcp_tool_call", tool=tool, run_id=str(identity.run_id), user=identity.ctx.username)
