@@ -36,7 +36,7 @@ from app.policy import (
     check_meeting_access,
     readable_project_codes,
 )
-from app.transcription import Segment, Transcriber, TranscriptionError, get_transcriber
+from app.transcription import Segment, Transcriber, TranscriptionError, get_transcriber, is_file_error
 
 log = get_logger(__name__)
 
@@ -142,6 +142,11 @@ async def processing_count(session: AsyncSession, user_id: uuid.UUID) -> int:
         .where(Meeting.created_by == user_id, Meeting.status == "processing")
     )
     return int(await session.scalar(query) or 0)
+
+
+def failed_because_of_the_file(meeting: Meeting) -> bool:
+    """The same bytes would fail the same way (as `FILE_ERRORS` for documents)."""
+    return meeting.error == NO_SPEECH or is_file_error(meeting.error or "")
 
 
 async def find_meeting(session: AsyncSession, project_code: str, sha256: str) -> Meeting | None:

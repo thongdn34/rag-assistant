@@ -21,6 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentUser, DbSession
 from app.api.documents import (
     MAX_UPLOAD_BYTES,
+    MULTIPART_OVERHEAD,
+    TOO_LARGE,
     enforce_demo_limits,
     enforce_demo_upload_count,
     lock_demo_uploads,
@@ -61,7 +63,6 @@ router = APIRouter(prefix="/extract", tags=["extract"])
 
 EXTRACT_TOOL = "extract.acceptance_record"
 SAVE_TOOL = "project.save_acceptance_record"
-_MULTIPART_OVERHEAD = 64 * 1024
 
 _STATUS: dict[type[DomainError], int] = {
     AccessDenied: status.HTTP_403_FORBIDDEN,
@@ -142,8 +143,8 @@ async def upload_and_extract(
     project_code: Annotated[str | None, Form()] = None,
 ) -> ExtractionResult:
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Tệp vượt quá dung lượng cho phép (25 MB).")
+    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, TOO_LARGE)
     await _require_tool(session, ctx, EXTRACT_TOOL, {"filename": file.filename, "project_code": project_code})
     project = await _target_project(session, ctx, project_code)
     await session.commit()  # no connection held while the file is copied and measured

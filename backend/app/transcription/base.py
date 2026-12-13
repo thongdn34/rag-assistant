@@ -17,6 +17,11 @@ class TranscriptionError(Exception):
     """The recording could not be transcribed. The message is Vietnamese and safe to show."""
 
 
+def is_file_error(message: str) -> bool:
+    """The recording itself was the reason: unreadable or too long (not a busy or unavailable service)."""
+    return message == UNREADABLE or message.startswith(TOO_LONG.split("{", 1)[0])
+
+
 def too_long(max_seconds: int) -> TranscriptionError:
     return TranscriptionError(TOO_LONG.format(minutes=f"{max_seconds / 60:g}"))
 

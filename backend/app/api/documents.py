@@ -70,13 +70,12 @@ log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
-_MULTIPART_OVERHEAD = 64 * 1024
+MULTIPART_OVERHEAD = 64 * 1024
 MAX_TITLE_CHARS = 300  # same as the upload form
 _DEMO_UPLOAD_LOCK = 0x4D48_4355  # advisory lock key: one demo upload is counted and stored at a time
 _DOC_TYPE_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 _NOT_FOUND = "Không tìm thấy tài liệu."
-_TOO_LARGE = "Tệp vượt quá dung lượng cho phép (25 MB)."
-_DEMO_UPLOADS_LOCK = "demo-uploads"
+TOO_LARGE = "Tệp vượt quá dung lượng cho phép (25 MB)."
 
 
 class DocumentOut(BaseModel):
@@ -278,6 +277,13 @@ async def enforce_demo_limits(path: Path, mime: str) -> None:
         )
 
 
+def check_title_length(title: str | None) -> None:
+    if title is not None and len(title.strip()) > MAX_TITLE_CHARS:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f"Tiêu đề quá dài (tối đa {MAX_TITLE_CHARS} ký tự)."
+        )
+
+
 async def lock_demo_uploads(session: AsyncSession) -> None:
     """Public demo: hold a lock until this transaction ends, so concurrent uploads cannot all pass the
     count check before any of them is stored. Call it right before `register_document`."""
@@ -287,13 +293,11 @@ async def lock_demo_uploads(session: AsyncSession) -> None:
 
 async def enforce_demo_upload_count(session: AsyncSession) -> None:
     """Public demo: documents and meeting recordings uploaded by non-admins share one cap (SPEC §7).
-
-    Takes a lock that lasts until the upload is committed, so concurrent uploads cannot pass the cap."""
+    `register_document` calls it only when it is about to add a row, so re-uploading a stored file still
+    returns that document at the cap. Call `lock_demo_uploads` first."""
     settings = get_settings()
     if not settings.public_demo:
         return
-    key = func.hashtextextended(_DEMO_UPLOADS_LOCK, 0)
-    await session.execute(select(func.pg_advisory_xact_lock(key)))
     uploaded = 0
     for owner in (Document.uploaded_by, Meeting.created_by):
         query = select(func.count()).select_from(owner.class_).join(User, User.id == owner)
@@ -333,18 +337,15 @@ async def upload_document(
     and the caller may read that copy. Copies the caller may not read are never revealed.
     """
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD:
-        raise _error(status.HTTP_413_CONTENT_TOO_LARGE, _TOO_LARGE)
+    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD:
+        raise _error(status.HTTP_413_CONTENT_TOO_LARGE, TOO_LARGE)
 
     doc_type = doc_type.strip()
     if not _DOC_TYPE_RE.match(doc_type):
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "Loại tài liệu không hợp lệ.")
     if acl_group not in ACL_GROUPS:
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "Nhóm quyền truy cập không hợp lệ.")
-    if title is not None and len(title.strip()) > MAX_TITLE_CHARS:
-        raise _error(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, f"Tiêu đề quá dài (tối đa {MAX_TITLE_CHARS} ký tự)."
-        )
+    check_title_length(title)
     if not can_read_acl(ctx, acl_group):
         raise await _refuse_upload(session, ctx, f"acl_group={acl_group}", acl_denied_reason())
     project = (project_code or "").strip() or None
