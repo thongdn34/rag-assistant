@@ -6,6 +6,7 @@ its approvals.
 """
 
 import asyncio
+import unicodedata
 import uuid
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -65,6 +66,9 @@ _MULTIPART_OVERHEAD = 64 * 1024
 _UNSUPPORTED = "Chỉ hỗ trợ tệp ghi âm WAV, MP3, M4A, OGG hoặc WebM."
 _NOT_FOUND = "Không tìm thấy biên bản họp."
 _BUSY = "Bạn đang có một bản ghi được xử lý; vui lòng chờ xong rồi tải tiếp."
+_BAD_PROJECT = "Mã dự án không hợp lệ."
+_BAD_DATE = "Ngày họp phải trong khoảng từ năm 2000 đến năm 2100."
+_MEETING_DATES = (date(2000, 1, 1), date(2100, 12, 31))
 
 
 class MeetingOut(BaseModel):
@@ -109,6 +113,17 @@ class MeetingDetailOut(MeetingOut):
     minutes: Minutes | None
 
 
+def _title(text: str) -> str:
+    """One line without control characters: the database cannot store a NUL."""
+    spaced = "".join(" " if ch in "\t\r\n" else ch for ch in text)
+    return "".join(ch for ch in spaced if unicodedata.category(ch) != "Cc").strip()
+
+
+def _check_project_code(code: str) -> None:
+    if any(unicodedata.category(ch) == "Cc" for ch in code):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, _BAD_PROJECT)
+
+
 async def _denied(session: AsyncSession, ctx: UserContext, detail: str) -> None:
     await record(session, source="api", ctx=ctx, event="access_denied", detail=detail)
     await session.commit()
@@ -149,6 +164,9 @@ async def upload_meeting(
     if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Tệp vượt quá dung lượng cho phép (25 MB).")
     project = project_code.strip()
+    _check_project_code(project)
+    if meeting_date is not None and not _MEETING_DATES[0] <= meeting_date <= _MEETING_DATES[1]:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, _BAD_DATE)
     await _require_access(session, ctx, project)
     if await session.get(Project, project) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Dự án {project} không tồn tại.")
@@ -186,7 +204,7 @@ async def upload_meeting(
         meeting, created = await register_meeting(
             session,
             project_code=project,
-            title=(title or "").strip() or Path(filename).stem,
+            title=_title(title or "") or Path(filename).stem,
             meeting_date=meeting_date or datetime.now(UTC).astimezone(BUDGET_TZ).date(),
             filename=filename,
             mime=mime,
@@ -220,6 +238,8 @@ async def upload_meeting(
 async def get_meetings(
     ctx: CurrentUser, session: DbSession, project_code: str | None = None
 ) -> list[MeetingOut]:
+    if project_code is not None:
+        _check_project_code(project_code)
     await _require_access(session, ctx, project_code)
     return [MeetingOut.from_row(m) for m in await list_meetings(session, ctx, project_code)]
 

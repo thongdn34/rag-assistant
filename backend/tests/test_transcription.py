@@ -1,5 +1,6 @@
 """Audio sniffing, the mock transcriber and the client of the transcriber service (no network)."""
 
+import struct
 import wave
 from pathlib import Path
 
@@ -25,6 +26,19 @@ def silence(path: Path, seconds: float) -> Path:
         audio.setframerate(8000)
         audio.writeframes(b"\x00\x00" * int(8000 * seconds))
     return path
+
+
+def bad_chunk_wav() -> bytes:
+    """A RIFF/WAVE whose LIST chunk claims to run past the end of the file."""
+    fmt = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 1, 8000, 16000, 2, 16)
+    body = b"WAVE" + fmt + struct.pack("<4sI", b"LIST", 5000) + b"INFO"
+    return struct.pack("<4sI", b"RIFF", len(body)) + body
+
+
+def test_the_duration_of_a_malformed_wav_is_unknown(tmp_path: Path) -> None:
+    path = tmp_path / "bad.wav"
+    path.write_bytes(bad_chunk_wav())
+    assert wav_duration(path) is None
 
 
 @pytest.mark.parametrize(
