@@ -27,5 +27,5 @@ def wav_duration(path: Path) -> float | None:
         with wave.open(str(path), "rb") as audio:
             rate = audio.getframerate()
             return audio.getnframes() / rate if rate else None
-    except (wave.Error, EOFError, OSError):
+    except (wave.Error, EOFError, OSError, RuntimeError):  # RuntimeError: a chunk size past the end
         return None

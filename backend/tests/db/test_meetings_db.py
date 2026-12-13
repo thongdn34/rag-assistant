@@ -44,6 +44,7 @@ from tests.db.agent_harness import (  # pyright: ignore[reportPrivateUsage]
     _tools_called,
 )
 from tests.mcp_client import call_tool, text_of
+from tests.test_transcription import bad_chunk_wav
 
 
 @pytest.fixture(autouse=True)
@@ -394,3 +395,56 @@ async def test_agent_denies_hr(
     out = await _run(make_service(), users["lan.tran"], "Cuộc họp giao ban MHC-A quyết định những gì?")
     assert [e["tool"] for e in out.of("tool.denied")] == ["project.get_meeting_minutes"]
     assert "Bùi Quốc Bảo" not in out.final["text"]
+
+
+async def test_a_billed_call_is_counted_even_if_the_minutes_cannot_be_assembled(
+    client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DAILY_TOKEN_BUDGET", "100000000")
+    get_settings.cache_clear()
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise OverflowError("date value out of range")
+
+    monkeypatch.setattr("app.meetings.service.assemble_minutes", broken)
+    engineer = await _auth(client, "an.nguyen")
+    created = await upload(client, engineer)
+    assert created.status_code == 202, created.text
+    detail = (await client.get(f"/meetings/{created.json()['id']}", headers=engineer)).json()
+    assert detail["status"] == "failed"
+    used = await session.scalar(select(func.coalesce(func.sum(LlmUsage.tokens), 0)))
+    assert int(used or 0) > 0
+
+
+@pytest.mark.parametrize("meeting_date", ["0001-01-01", "1999-12-31", "2101-01-01", "9999-12-31"])
+async def test_a_meeting_date_out_of_range_is_refused(
+    client: AsyncClient, session: AsyncSession, meeting_date: str
+) -> None:
+    engineer = await _auth(client, "an.nguyen")
+    refused = await upload(client, engineer, meeting_date=meeting_date)
+    assert refused.status_code == 422, refused.text
+    assert await _count(session, Meeting) == 0
+
+
+async def test_control_characters_in_the_form_are_not_a_server_error(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    engineer, admin = await _auth(client, "an.nguyen"), await _auth(client, "minh.le")
+    for headers in (engineer, admin):
+        refused = await upload(client, headers, project="MHC-A\x00")
+        assert refused.status_code == 422, refused.text
+        listed = await client.get("/meetings", headers=headers, params={"project_code": "x\x00"})
+        assert listed.status_code == 422, listed.text
+    assert await _count(session, Meeting) == 0
+
+    created = await upload(client, admin, title="Họp\x00 giao\nban\xa0tuần")
+    assert created.status_code == 202, created.text
+    assert created.json()["title"] == "Họp giao ban\xa0tuần"
+    blank = await upload(client, admin, wav(), title="\x00 \x01")
+    assert blank.status_code == 202 and blank.json()["title"] == "hop-giao-ban"
+
+
+async def test_a_wav_with_a_bad_chunk_size_is_left_to_the_transcriber(client: AsyncClient) -> None:
+    engineer = await _auth(client, "an.nguyen")
+    created = await upload(client, engineer, bad_chunk_wav())
+    assert created.status_code == 202, created.text

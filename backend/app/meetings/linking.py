@@ -149,6 +149,6 @@ def resolve_due(due_text: str, meeting_date: date) -> date | None:
         value = date(meeting_date.year, month, day)
         if value < meeting_date - timedelta(days=60):
             value = date(meeting_date.year + 1, month, day)
-    except ValueError:
+    except (ValueError, OverflowError):  # no such day, or past the end of the calendar
         return None
     return value

@@ -391,9 +391,9 @@ async def process_meeting(
 
         async with session_factory() as session:
             await record_usage(session, result.tokens_in + result.tokens_out)
+            await session.commit()  # billed: counted whatever happens to the minutes
             meeting = await session.get(Meeting, meeting_id)
             if meeting is None:
-                await session.commit()
                 return
             minutes = assemble_minutes(
                 result.value,

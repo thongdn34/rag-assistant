@@ -85,6 +85,9 @@ def test_due_dates() -> None:
     assert resolve_due("ngày 5 tháng 1 năm 2026", DAY) == date(2026, 1, 5)
     assert resolve_due("thứ Sáu tuần này", DAY) is None
     assert resolve_due("ngày 31 tháng 2", DAY) is None
+    # The meeting date comes from the upload form: the ends of the calendar must not raise.
+    assert resolve_due("ngày 14 tháng 12", date(1, 1, 1)) is None
+    assert resolve_due("ngày 5 tháng 1", date(9999, 12, 31)) is None
 
 
 def test_what_was_not_said_is_dropped() -> None:
