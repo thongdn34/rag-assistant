@@ -130,9 +130,9 @@ def test_nightly_resets_with_the_api_stopped(tmp_path: Path) -> None:
     deploy = _nightly(tmp_path, backup_exit=0)
     assert deploy.run().returncode == 0
     lines = deploy.log.read_text().splitlines()
-    assert lines[0] == "stop api mcp"
+    assert lines[0] == "stop api mcp erp"  # the ERP stand-in forgets its entries when it stops
     assert lines[1] == "run --rm --no-deps -T api python -m scripts.reset_demo --yes"
-    assert lines[2:] == ["start api mcp"]
+    assert lines[2:] == ["start erp api mcp"]
 
 
 def test_nightly_reads_nightly_reset_from_backup_env(tmp_path: Path) -> None:
@@ -160,7 +160,7 @@ def test_nightly_after_a_failed_backup_resets_only_a_public_demo(
     result = deploy.run(STUB_PUBLIC_DEMO=public_demo)
     assert result.returncode == 1
     assert deploy.calls("scripts.reset_demo") == resets
-    assert deploy.calls("start api mcp") == resets
+    assert deploy.calls("start erp api mcp") == resets
     assert deploy.calls("scripts.send_alert MHC demo nightly job: the backup failed.") == 1
 
 
@@ -168,7 +168,7 @@ def test_nightly_restarts_the_api_and_alerts_when_the_reset_fails(tmp_path: Path
     deploy = _nightly(tmp_path, backup_exit=0)
     result = deploy.run(STUB_RESET_EXIT="1")
     assert result.returncode == 1
-    assert deploy.calls("start api mcp") == 1
+    assert deploy.calls("start erp api mcp") == 1
     assert deploy.calls("The demo reset failed.") == 1
 
 

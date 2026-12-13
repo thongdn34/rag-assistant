@@ -147,8 +147,8 @@ every night, and nothing else does that.
 
 What `nightly.sh` does:
 
-- It stops `api` and `mcp` for the reset (the site answers errors for about a minute) and starts them again, also when
-  the reset fails.
+- It stops `api`, `mcp` and `erp` for the reset (the site answers errors for about a minute) and starts them again, also
+  when the reset fails. The ERP stand-in keeps what was entered in memory only, so this clears it.
 - When the backup fails, a public demo (`PUBLIC_DEMO=true`) is **still reset**, without a new copy; with
   `PUBLIC_DEMO=false` the data is kept.
 - `NIGHTLY_RESET=false` on a public demo keeps the data, as asked, and is reported as a failure every night.

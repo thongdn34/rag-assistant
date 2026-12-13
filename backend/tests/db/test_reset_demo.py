@@ -13,8 +13,10 @@ from app.models import (
     Conversation,
     Document,
     Employee,
+    ErpRun,
     LeaveBalance,
     LeaveRequest,
+    Meeting,
     Message,
     Rfi,
     Run,
@@ -129,6 +131,36 @@ async def test_reset_demo_deletes_activity_and_keeps_seed(
     (orphan / "visitor.pdf").write_bytes(b"pdf")
     (data_dir / "pages" / str(uuid.uuid4())).mkdir(parents=True)
     (data_dir / "uploads" / str(kept_id)).mkdir(parents=True)
+    # What Phase D keeps outside those folders: a recording, a screenshot, an upload cut off mid-way.
+    leftovers = [data_dir / name for name in ("meeting-audio", "erp", "tmp")]
+    for folder in leftovers:
+        folder.mkdir()
+        (folder / "visitor").write_bytes(b"visitor data")
+    async with sessionmaker() as s:
+        visitor = (await s.execute(select(User).where(User.username == "an.nguyen"))).scalar_one()
+        s.add_all(
+            [
+                Meeting(
+                    project_code="MHC-A",
+                    title="Demo",
+                    meeting_date=date(2026, 12, 10),
+                    filename="demo.wav",
+                    mime="audio/wav",
+                    sha256="e" * 64,
+                    status="ready",
+                    created_by=visitor.id,
+                ),
+                ErpRun(
+                    user_id=visitor.id,
+                    kind="timesheet",
+                    action="draft",
+                    status="drafted",
+                    entry={},
+                    entry_sha256="e" * 64,
+                ),
+            ]
+        )
+        await s.commit()
 
     async with sessionmaker() as s:
         deleted = await reset_demo(s, seed_dir=seed_dir, data_dir=data_dir)
@@ -138,14 +170,17 @@ async def test_reset_demo_deletes_activity_and_keeps_seed(
     assert deleted["rfis"] == 1 and deleted["leave_requests"] == 1 and deleted["skills"] == 1
     assert deleted["documents"] == 3 and deleted["document_folders"] == 2
     assert deleted["audit_log"] >= 1
+    assert deleted["erp_runs"] == 1 and deleted["meetings"] >= 1
+    assert not [folder for folder in leftovers if folder.exists()]
     assert not (data_dir / "pages" / extra_id).exists()
     assert deleted["orphan_folders"] == 2
     assert [p.name for p in (data_dir / "uploads").iterdir()] == [str(kept_id)]
     assert list((data_dir / "pages").iterdir()) == []
 
     async with sessionmaker() as s:
-        for model in (Run, Conversation, Message, RunStep, RunEvent, Skill, LeaveRequest, AuditLog):
+        for model in (Run, Conversation, Message, RunStep, RunEvent, Skill, LeaveRequest, AuditLog, ErpRun):
             assert await _count(s, model) == 0, model
+        assert await s.scalar(select(func.count()).where(Meeting.title == "Demo")) == 0
         assert await _count(s, Rfi) == 6  # seeded RFIs survive
         assert [d.id for d in (await s.execute(select(Document))).scalars()] == [kept_id]
         balance = (

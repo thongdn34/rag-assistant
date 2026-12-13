@@ -4,7 +4,8 @@
 # as a failure every night.
 # When the backup fails, a public demo (PUBLIC_DEMO=true) is still reset, because its visitors are told the data
 # is deleted every night; any other deployment keeps its data. A failure is posted to ALERT_WEBHOOK_URL and the
-# script exits non-zero. api and mcp are stopped during the reset.
+# script exits non-zero. api and mcp are stopped during the reset, and so is the ERP stand-in, which keeps what
+# was entered in memory only: stopping it clears that.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -f deploy/backup.env ]; then set -a && . deploy/backup.env && set +a; fi
@@ -26,13 +27,13 @@ fi
 
 if [ "${NIGHTLY_RESET:-true}" = true ]; then
   if [ "$backup_ok" = true ] || public_demo; then
-    trap '$COMPOSE start api mcp' EXIT
-    if $COMPOSE stop api mcp && in_api python -m scripts.reset_demo --yes; then
+    trap '$COMPOSE start erp api mcp' EXIT
+    if $COMPOSE stop api mcp erp && in_api python -m scripts.reset_demo --yes; then
       [ "$backup_ok" = true ] || problems="$problems The public demo was reset without a new backup."
     else
       problems="$problems The demo reset failed."
     fi
-    $COMPOSE start api mcp || problems="$problems api and mcp did not start again."
+    $COMPOSE start erp api mcp || problems="$problems erp, api and mcp did not start again."
     trap - EXIT
   else
     problems="$problems No reset: the data is kept."
