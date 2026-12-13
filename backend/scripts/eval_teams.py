@@ -157,11 +157,11 @@ def _label(provider: str, model: str) -> tuple[str, str]:
 
 @asynccontextmanager
 async def open_teams_runner(
-    stack: tuple[str, str], *, check_model: bool = True
+    stack: tuple[str, str], *, check_model: bool = True, api_run_id: str | None = None
 ) -> AsyncGenerator[TeamsRunner]:
     """A runner on the stack's database and MCP server (settings from the environment, as the api reads
-    them). `stack` is the `(provider, model)` of the api container. Skills and counters are not touched
-    (`learn=False`)."""
+    them). `stack` is the `(provider, model)` of the api container; `api_run_id` a run the api just made,
+    which this process must find in its own database. Skills and counters are not touched (`learn=False`)."""
     try:
         import tests.teams_helpers  # noqa: F401
     except ImportError as exc:
@@ -174,6 +174,14 @@ async def open_teams_runner(
             "LLM_PROVIDER and LLM_MODEL to the api's values (`make eval` reads .env)"
         )
     sessions = get_sessionmaker()
+    if api_run_id is not None:
+        async with sessions() as session:
+            found = await session.get(Run, uuid.UUID(api_run_id))
+        if found is None:
+            await dispose_engine()
+            raise TeamsSetupError(
+                "DATABASE_URL is not the api's database: a run the api just made is not in it"
+            )
     deps = AgentDeps(
         session_factory=sessions,
         chat=create_chat_model(settings),

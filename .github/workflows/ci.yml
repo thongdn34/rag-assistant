@@ -1,5 +1,5 @@
-# Lint, type-check and test the backend (with Postgres + pgvector, Tesseract) and the web portal, offline:
-# mock LLM, hash embeddings, no API keys. Dependencies, git history and images are scanned; images are built,
+# Lint, type-check and test the backend (with Postgres + pgvector, Tesseract) and the web portal, and run the
+# golden eval set on the built stack, offline: mock LLM, hash embeddings, no API keys. Dependencies, git history and images are scanned; images are built,
 # not pushed. Runs weekly too, so newly published vulnerabilities show up without a commit.
 name: CI
 
@@ -80,6 +80,46 @@ jobs:
 
       - name: Pytest (mock LLM, hash embeddings, Postgres)
         run: uv run pytest -rs
+
+  # The golden set against the built stack on the mock model and hash embeddings: policy, ACL, approvals, the
+  # ERP guard and the plumbing. The mock ignores prompts and injected text, so it says nothing about how a real
+  # model behaves (evals/baseline.json covers that). A failed case is not retried.
+  evals:
+    name: evals (golden set, mock model)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LLM_PROVIDER: mock
+      EMBEDDINGS_PROVIDER: hash
+      RATE_LIMIT_LOGIN: "0"
+      RATE_LIMIT_CHAT: "0"
+      RATE_LIMIT_UPLOAD: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install dependencies (the runner drives the Teams cases itself)
+        run: uv sync --locked
+        working-directory: backend
+
+      - name: Start the stack (no embedder, no web) and seed it
+        run: |
+          cp .env.example .env
+          docker compose up -d --wait postgres
+          docker compose up -d --build --wait --no-deps erp browser mcp api
+          docker compose exec -T api python -m scripts.seed
+
+      - name: Golden set
+        run: make eval EVAL_ARGS="--skip-needs-bge --out-dir $RUNNER_TEMP/evals"
+
+      - name: Service logs
+        if: failure()
+        run: docker compose logs --tail=200
 
   web:
     name: web (eslint, tsc, vitest, build)

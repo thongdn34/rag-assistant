@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.graph import AgentDeps
 from app.agent.service import AgentService
+from app.core.db import get_engine, get_sessionmaker
+from app.core.settings import get_settings
 from app.evals.cases import Case, Expect, evaluate, load_cases
 from app.models import Rfi, Run, Skill
 from app.policy import UserContext
@@ -87,3 +89,19 @@ async def test_the_runner_refuses_a_model_other_than_the_stacks(monkeypatch: pyt
     with pytest.raises(TeamsSetupError, match="the api uses anthropic"):
         async with open_teams_runner(("anthropic", "claude-sonnet-5-5")):
             pytest.fail("must not start")
+
+
+async def test_the_runner_refuses_a_database_the_api_does_not_use(
+    monkeypatch: pytest.MonkeyPatch, database_url: str
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    try:
+        with pytest.raises(TeamsSetupError, match="not the api's database"):
+            async with open_teams_runner(("mock", "m"), check_model=False, api_run_id=str(uuid.uuid4())):
+                pytest.fail("must not start")
+    finally:
+        get_engine.cache_clear()
+        get_sessionmaker.cache_clear()
