@@ -23,9 +23,19 @@ def _enforce(key: str, limit: int) -> None:
         )
 
 
+def client_address(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
 async def limit_login(request: Request) -> None:
-    host = request.client.host if request.client else "unknown"
-    _enforce(f"login:{host}", get_settings().rate_limit_login)
+    _enforce(f"login:{client_address(request)}", get_settings().rate_limit_login)
+
+
+def over_login_limit(request: Request, step: str) -> bool:
+    """The login limit for a page the browser navigates to, which answers with a redirect instead of a 429.
+    Each `step` is counted on its own, so that one sign-in does not use up two of an office's requests."""
+    key = f"{step}:{client_address(request)}"
+    return limiter.hit(key, get_settings().rate_limit_login) is not None
 
 
 async def limit_chat(ctx: CurrentUser) -> None:

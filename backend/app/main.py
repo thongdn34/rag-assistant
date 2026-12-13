@@ -1,10 +1,10 @@
 """FastAPI app factory for the **api** process (`uvicorn app.main:app`).
 
 One of the two sign-on routers is mounted, by `AUTH_MODE` (SPEC §7). The lifespan refuses demo sign-on on a
-database with SSO users, opens the LangGraph checkpointer (`langgraph` schema, `setup()`), builds the
-`AgentService` (`app.state.agent`), with `TEAMS_ENABLED` the Teams adapter (`app.state.teams`), and fails
-runs orphaned by a previous process. Tests that do not run the lifespan override `get_agent_service` (and
-`get_teams_adapter`) instead.
+database with SSO users and company sign-on on a used demo database, opens the LangGraph checkpointer
+(`langgraph` schema, `setup()`), builds the `AgentService` (`app.state.agent`), with `TEAMS_ENABLED` the Teams
+adapter (`app.state.teams`), and fails runs orphaned by a previous process. Tests that do not run the lifespan
+override `get_agent_service` (and `get_teams_adapter`) instead.
 """
 
 from collections.abc import AsyncGenerator
@@ -29,7 +29,12 @@ from app.api.extract import router as extract_router
 from app.api.health import router as health_router
 from app.api.meetings import router as meetings_router
 from app.api.teams import router as teams_router
-from app.auth.accounts import SSO_DATA_IN_DEMO_MODE, has_sso_users
+from app.auth.accounts import (
+    DEMO_DATA_IN_SSO_MODE,
+    SSO_DATA_IN_DEMO_MODE,
+    has_demo_activity,
+    has_sso_users,
+)
 from app.auth.directory_map import load_directory_map
 from app.auth.oidc import OidcClient
 from app.core.db import dispose_engine, get_sessionmaker
@@ -78,12 +83,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 async def check_database_fits_sign_on(
     settings: Settings, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
-    """Refuse to serve SSO users' data with one-click demo accounts, whichever compose files were used."""
-    if settings.sign_on != "demo":
-        return
+    """Keep demo and company data apart, whichever compose files were used: refuse to serve SSO users' data
+    with one-click demo accounts, and to start company sign-on on a database demo visitors have used."""
     async with session_factory() as session:
-        if await has_sso_users(session):
-            raise RuntimeError(SSO_DATA_IN_DEMO_MODE)
+        sso_users = await has_sso_users(session)
+        if settings.sign_on == "demo":
+            if sso_users:
+                raise RuntimeError(SSO_DATA_IN_DEMO_MODE)
+        # Only before the first company sign-in: afterwards it is a company database, and a stray row (the
+        # eval runner's Teams cases use a demo account) must not stop it from starting again.
+        elif not sso_users and await has_demo_activity(session):
+            raise RuntimeError(DEMO_DATA_IN_SSO_MODE)
 
 
 def build_oidc_client(settings: Settings) -> OidcClient:

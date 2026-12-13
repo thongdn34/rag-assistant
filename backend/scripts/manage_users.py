@@ -2,7 +2,7 @@
 
     python -m scripts.manage_users list
     python -m scripts.manage_users disable <username>   # refused from the next request; ends web sessions
-    python -m scripts.manage_users enable <username>    # the person signs in again
+    python -m scripts.manage_users enable <username>    # SSO: then the person signs in again on the web
     python -m scripts.manage_users revoke <username>    # SSO: ends web sessions and what Teams relies on
     python -m scripts.manage_users revoke --all         # after a suspected leak: everybody signs in again
 
@@ -44,6 +44,8 @@ async def _audit(session: AsyncSession, detail: str) -> None:
 async def disable(session: AsyncSession, username: str) -> None:
     user = await _user(session, username)
     user.disabled_at = user.disabled_at or datetime.now(UTC)
+    # Also what Teams relies on, so that `enable` alone gives nothing back.
+    user.directory_synced_at = None
     await delete_user_sessions(session, user.id)
     await _audit(session, f"manage_users.disable user_id={user.id} username={user.username}")
     await session.commit()
