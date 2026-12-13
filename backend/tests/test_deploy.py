@@ -1,0 +1,190 @@
+"""Deployment files: the production settings rendered from `.env.example`, and the backup/restore scripts run
+against stand-ins for compose and age (no containers, no network)."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_REPO = Path(__file__).resolve().parents[2]
+_REQUIRED = {
+    "DOMAIN": "agent.example.com",
+    "JWT_SECRET": "a" * 64,
+    "POSTGRES_PASSWORD": "not-a-real-password",
+    "ANTHROPIC_API_KEY": "not-a-real-key",
+    "ADMIN_PASSWORD": "not-a-real-admin-password",
+}
+
+
+def _env(**extra: str) -> dict[str, str]:
+    """A clean environment: shell variables would override the files under test."""
+    return {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", ""), **extra}
+
+
+# --- .env.example + docker-compose.prod.yml ---
+
+
+def test_env_example_leaves_demo_protections_to_the_compose_files() -> None:
+    lines = (_REPO / ".env.example").read_text(encoding="utf-8").splitlines()
+    active = [line for line in lines if re.match(r"\s*(PUBLIC_DEMO|DAILY_TOKEN_BUDGET)\s*=", line)]
+    assert active == [], "a value here overrides the production default (true / 500000)"
+
+
+def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: Path) -> None:
+    docker = shutil.which("docker")
+    if docker is None or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:
+        if os.environ.get("CI"):
+            pytest.fail("docker compose is required in CI")
+        pytest.skip("docker compose is not installed")
+
+    # What deploy/README.md says to do: copy the example and fill in the required values.
+    env_text = (_REPO / ".env.example").read_text(encoding="utf-8")
+    for name, value in _REQUIRED.items():
+        env_text, found = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", env_text)
+        assert found == 1, f"{name} is missing from .env.example"
+    (tmp_path / ".env").write_text(env_text, encoding="utf-8")
+    for name in ("docker-compose.yml", "docker-compose.prod.yml"):
+        shutil.copy(_REPO / name, tmp_path / name)
+
+    rendered = subprocess.run(
+        [docker, "compose", "-f", "docker-compose.yml", "-f", "docker-compose.prod.yml"]
+        + ["config", "--format", "json"],
+        cwd=tmp_path,
+        env=_env(),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    services = json.loads(rendered.stdout)["services"]
+    for name in ("api", "mcp"):
+        environment = services[name]["environment"]
+        assert environment["APP_ENV"] == "prod", name
+        assert environment["PUBLIC_DEMO"] == "true", name
+        assert environment["DAILY_TOKEN_BUDGET"] == "500000", name
+
+
+# --- deploy/nightly.sh and deploy/restore.sh ---
+
+_COMPOSE_STUB = """#!/usr/bin/env bash
+echo "$*" >>"$STUB_LOG"
+case "$*" in
+  *get_settings*) echo "$STUB_PUBLIC_DEMO" ;;
+  *scripts.reset_demo*) exit "${STUB_RESET_EXIT:-0}" ;;
+  *pg_restore*) cat >/dev/null; exit "${STUB_RESTORE_EXIT:-0}" ;;
+esac
+"""
+
+
+def _executable(path: Path, text: str) -> Path:
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+class Deploy:
+    """A copy of one deploy script next to stand-ins; `calls` lists what it asked compose to do."""
+
+    def __init__(self, root: Path, script: str) -> None:
+        (root / "deploy").mkdir()
+        self.root = root
+        self.script = root / "deploy" / script
+        shutil.copy(_REPO / "deploy" / script, self.script)
+        self.compose = _executable(root / "compose-stub", _COMPOSE_STUB)
+        self.log = root / "compose.log"
+
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        self.log.write_text("")
+        env = _env(COMPOSE=str(self.compose), STUB_LOG=str(self.log), **env)
+        return subprocess.run([str(self.script), *args], env=env, capture_output=True, text=True)
+
+    def calls(self, needle: str) -> int:
+        return sum(needle in line for line in self.log.read_text().splitlines())
+
+
+def _nightly(tmp_path: Path, *, backup_exit: int) -> Deploy:
+    deploy = Deploy(tmp_path, "nightly.sh")
+    _executable(tmp_path / "deploy" / "backup.sh", f"#!/bin/sh\nexit {backup_exit}\n")
+    return deploy
+
+
+def test_nightly_resets_with_the_api_stopped(tmp_path: Path) -> None:
+    deploy = _nightly(tmp_path, backup_exit=0)
+    assert deploy.run().returncode == 0
+    lines = deploy.log.read_text().splitlines()
+    assert lines[0] == "stop api mcp"
+    assert lines[1] == "run --rm --no-deps -T api python -m scripts.reset_demo --yes"
+    assert lines[2:] == ["start api mcp"]
+
+
+def test_nightly_reads_nightly_reset_from_backup_env(tmp_path: Path) -> None:
+    deploy = _nightly(tmp_path, backup_exit=0)
+    (tmp_path / "deploy" / "backup.env").write_text("NIGHTLY_RESET=false\n")
+    assert deploy.run().returncode == 0
+    assert deploy.log.read_text() == ""
+
+
+@pytest.mark.parametrize(("public_demo", "resets"), [("True", 1), ("False", 0), ("", 0)])
+def test_nightly_after_a_failed_backup_resets_only_a_public_demo(
+    tmp_path: Path, public_demo: str, resets: int
+) -> None:
+    deploy = _nightly(tmp_path, backup_exit=1)
+    result = deploy.run(STUB_PUBLIC_DEMO=public_demo)
+    assert result.returncode == 1
+    assert deploy.calls("scripts.reset_demo") == resets
+    assert deploy.calls("start api mcp") == resets
+    assert deploy.calls("scripts.send_alert MHC demo nightly job: the backup failed.") == 1
+
+
+def test_nightly_restarts_the_api_and_alerts_when_the_reset_fails(tmp_path: Path) -> None:
+    deploy = _nightly(tmp_path, backup_exit=0)
+    result = deploy.run(STUB_RESET_EXIT="1")
+    assert result.returncode == 1
+    assert deploy.calls("start api mcp") == 1
+    assert deploy.calls("The demo reset failed.") == 1
+
+
+def _restore(tmp_path: Path) -> Deploy:
+    deploy = Deploy(tmp_path, "restore.sh")
+    for name in ("db.dump.age", "mhc.key"):
+        (tmp_path / name).write_text("stand-in")
+    _executable(tmp_path / "age-ok", "#!/bin/sh\nexec cat\n")
+    _executable(tmp_path / "age-bad-key", "#!/bin/sh\necho 'no identity matched' >&2\nexit 1\n")
+    return deploy
+
+
+def test_restore_with_a_wrong_key_touches_nothing(tmp_path: Path) -> None:
+    deploy = _restore(tmp_path)
+    result = deploy.run("--yes", "db.dump.age", "mhc.key", AGE=str(tmp_path / "age-bad-key"))
+    assert result.returncode != 0
+    assert deploy.log.read_text() == ""
+
+
+def test_restore_with_a_missing_files_archive_touches_nothing(tmp_path: Path) -> None:
+    deploy = _restore(tmp_path)
+    result = deploy.run("--yes", "db.dump.age", "mhc.key", "typo.tgz.age", AGE=str(tmp_path / "age-ok"))
+    assert result.returncode == 2
+    assert deploy.log.read_text() == ""
+
+
+def test_failed_restore_leaves_the_live_database_and_the_api_alone(tmp_path: Path) -> None:
+    deploy = _restore(tmp_path)
+    result = deploy.run(
+        "--yes", "db.dump.age", "mhc.key", AGE=str(tmp_path / "age-ok"), STUB_RESTORE_EXIT="1"
+    )
+    assert result.returncode != 0
+    assert deploy.calls("stop api mcp") == 0
+    assert deploy.calls("RENAME") == 0
+    assert deploy.calls("DROP DATABASE IF EXISTS mhc_restore WITH (FORCE)") == 2  # before and after
+
+
+def test_restore_swaps_the_new_database_in_and_restarts(tmp_path: Path) -> None:
+    deploy = _restore(tmp_path)
+    result = deploy.run("--yes", "db.dump.age", "mhc.key", AGE=str(tmp_path / "age-ok"))
+    assert result.returncode == 0, result.stderr
+    assert deploy.calls("stop api mcp") == 1
+    assert deploy.calls("ALTER DATABASE mhc_restore RENAME TO mhc") == 1
+    assert deploy.calls("start api mcp") == 1
