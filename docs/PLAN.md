@@ -198,6 +198,7 @@ Gate D, 2026-12-13: its conditions hold in local checks on `phase-d-features`; t
 | Policy and audit | Every new tool is in the policy table test and runs through the audited MCP runner |
 | Review of tasks 27–28 and 26 | Fixed, with regression tests: 1 high and 3 medium in contract comparison (text left out of the comparison), 5 low (queued and unconfirmed ERP submits, explicit template, concurrent meeting uploads, other-meetings list, a meeting eval case that could pass without a meeting). 1 finding refuted (meeting tokens outside department budgets is as specified) |
 | Gates | lint, typecheck, backend 494 passed and 7 skipped (OCR and font tests that need the api image), web 48 passed, api/mcp and browser images built, eval 29/29 on the mock model |
+| Second review, 2026-12-14 | 12 confirmed findings fixed with regression tests (medium: a damaged MP3 or M4A cut short without notice, minutes tokens not counted, clause pairing stalling the tool server, a CI test failing on the meeting seed files), and the `PHỤ LỤC`/`ĐẠI DIỆN` gap. Backend 526 passed in the backend image (OCR and font tests included), web 48, browser 68, transcriber 17 |
 
 Still open:
 
@@ -205,8 +206,11 @@ Still open:
 - Nothing in Phase D has been tried on the real model, including the injection cases for contracts, transcripts and
   ERP pages.
 - CI has not run on this branch (not pushed).
-- The gaps listed in the threat model, among them: text after a `PHỤ LỤC`/`ĐẠI DIỆN` line is not compared, minutes
-  text is not checked against the transcript, and the transcriber container has network access.
+- The gaps listed in the threat model, among them: annexes and signature blocks that differ from the template are
+  listed as not compared, not judged; minutes text is not checked against the transcript; and the transcriber
+  container has network access.
+- After the rebase onto `phase-c-hosting`: pass its `on_usage` counter to the minutes and contract calls, so a
+  refused or truncated answer counts towards the daily budget too.
 - Task 30 stays `todo`: contracts, meetings and the ERP have eval cases; Teams has none (the eval set drives the web
   API).
 
