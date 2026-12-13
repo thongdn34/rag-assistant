@@ -30,7 +30,7 @@ from app.core.settings import get_settings
 from app.core.text import nfc, one_line
 from app.embeddings import Embeddings, get_embeddings
 from app.ingestion.chunking import chunk_pages, embedding_text
-from app.ingestion.sandbox import FILE_ERRORS, SandboxError, extract_pages
+from app.ingestion.sandbox import FILE_ERRORS, SYSTEM_FAILURE, SandboxError, extract_pages
 from app.models import Chunk as ChunkRow
 from app.models import Document, DocumentPage
 
@@ -193,6 +193,8 @@ def original_path(document: Document) -> Path:
 def _error_message(exc: BaseException) -> str:
     if isinstance(exc, SandboxError):
         return exc.user_message  # the technical message is in the log
+    if isinstance(exc, OSError) and exc.errno is not None:  # a full disk, say: not the file's fault
+        return SYSTEM_FAILURE
     message = f"{type(exc).__name__}: {exc}".strip()
     return message[:ERROR_MAX_CHARS]
 

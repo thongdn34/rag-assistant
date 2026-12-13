@@ -1,6 +1,7 @@
 """What a caller can send with an upload or a message (SPEC §7): NUL characters, files that cannot be read,
 and retries of those in a public demo. No database error, no stray files, reasons in Vietnamese."""
 
+import sys
 import uuid
 from pathlib import Path
 
@@ -196,3 +197,32 @@ async def test_a_public_demo_does_not_reparse_a_file_that_cannot_be_read(
     await session.commit()
     retried = await client.post("/documents", headers=engineer, data=FORM, files=files)
     assert retried.status_code == 202 and len(parsed) == 2
+
+
+@pytest.mark.parametrize("number", ["NaN", "1e400", "-Infinity"])
+async def test_a_number_that_is_not_finite_is_not_a_server_error(
+    api: tuple[AsyncClient, AgentService], number: str
+) -> None:
+    login = await api[0].post(
+        "/auth/demo-login",
+        content=f'{{"username": {number}}}',
+        headers={"content-type": "application/json"},
+    )
+    assert login.status_code == 422, login.text
+
+
+def test_a_full_disk_is_not_blamed_on_the_file() -> None:
+    message = pipeline._error_message(OSError(28, "No space left on device", "/data/pages/1.png"))  # pyright: ignore[reportPrivateUsage]
+    assert message == sandbox.SYSTEM_FAILURE
+
+
+async def test_a_public_demo_does_not_blame_the_file_when_counting_pages_fails(
+    api: tuple[AsyncClient, AgentService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = api[0]
+    engineer = await _auth(client, "an.nguyen")
+    monkeypatch.setattr(get_settings(), "public_demo", True)
+    monkeypatch.setattr(sandbox, "_command", lambda *_: [sys.executable, "-c", "raise SystemExit(1)"])
+    files = {"file": ("a.pdf", _broken_pdf(), "application/pdf")}
+    answer = await client.post("/documents", data=FORM, files=files, headers=engineer)
+    assert (answer.status_code, answer.json()["detail"]) == (503, sandbox.SYSTEM_FAILURE), answer.text
