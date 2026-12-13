@@ -46,14 +46,25 @@ class Config:
             raise ValueError("ERP_USERNAME and ERP_PASSWORD must be set")
 
 
+def secret(name: str) -> str:
+    """`name` from the environment, or from the file named by `<name>_FILE` (Compose file secrets)."""
+    path = os.environ.get(f"{name}_FILE")
+    if not path:
+        return os.environ.get(name, "")
+    if os.environ.get(name):
+        raise ValueError(f"{name} and {name}_FILE are both set; keep one.")
+    with open(path, encoding="utf-8") as file:
+        return file.read().strip()
+
+
 def config_from_env() -> Config:
     return Config(
         erp=ErpConfig(
             origin=parse_origin(os.environ.get("ERP_ORIGIN", "http://erp:8400")),
             username=os.environ.get("ERP_USERNAME", ""),
-            password=os.environ.get("ERP_PASSWORD", ""),
+            password=secret("ERP_PASSWORD"),
         ),
-        key=os.environ.get("BROWSER_SERVICE_KEY", ""),
+        key=secret("BROWSER_SERVICE_KEY"),
     )
 
 

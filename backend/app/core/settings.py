@@ -1,13 +1,24 @@
-"""Application settings from environment variables (see .env.example)."""
+"""Application settings from environment variables (see .env.example); secrets also from files (SPEC §13)."""
 
+import os
 import uuid
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import SplitResult, urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+import structlog
+from psycopg.conninfo import make_conninfo
+from pydantic import AwareDatetime, Field, SecretStr, field_validator, model_validator
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    NoDecode,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+from sqlalchemy.engine import URL, make_url
 
 # Repo checkout layout: backend/app/core/settings.py → repo root is three levels above `app/`.
 _REPO_SEED_DIR = Path(__file__).resolve().parents[3] / "data" / "seed"
@@ -19,6 +30,56 @@ _MIN_ADMIN_PASSWORD_LENGTH = 12
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _ENTRA_ISSUER = "https://login.microsoftonline.com/{tenant}/v2.0"
 _CALLBACK_PATH = "/auth/oidc/callback"
+_ROTATION_MARGIN = timedelta(minutes=60)
+"""How much later than one token lifetime the previous signing key may still be accepted."""
+
+SECRET_FIELDS: tuple[str, ...] = (
+    "jwt_secret",
+    "jwt_secret_previous",
+    "jwt_secret_previous_expires_at",
+    "anthropic_api_key",
+    "admin_password",
+    "alert_webhook_url",
+    "langfuse_secret_key",
+    "browser_service_key",
+    "teams_app_password",
+    "oidc_client_secret",
+    "database_password",
+)
+"""Settings that may also come from the file named by `<NAME>_FILE` (Compose file secrets)."""
+
+
+class SecretFileSource(PydanticBaseSettingsSource):
+    """`<NAME>_FILE` for `SECRET_FIELDS`, read from the process environment (not from `.env`).
+
+    Fails closed: a file that cannot be read, or a value given both ways, stops the process. An empty file
+    counts as unset, so the validators decide what a missing secret means. Messages name variables only.
+    """
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        environment = {name.upper(): value for name, value in os.environ.items()}
+        values: dict[str, Any] = {}
+        for field_name in SECRET_FIELDS:
+            name = field_name.upper()
+            path = environment.get(f"{name}_FILE")
+            if not path:
+                continue
+            if environment.get(name):
+                raise ValueError(f"{name} and {name}_FILE are both set; keep one.")
+            try:
+                text = Path(path).read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError) as exc:
+                raise ValueError(f"{name}_FILE cannot be read ({type(exc).__name__}).") from None
+            if text:
+                values[field_name] = text
+        return values
+
+
+def _weak_secret(value: str) -> bool:
+    return _PLACEHOLDER_SECRET_MARKER in value or len(value) < _MIN_JWT_SECRET_LENGTH
 
 
 class Settings(BaseSettings):
@@ -27,9 +88,23 @@ class Settings(BaseSettings):
         env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
     )
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        files = SecretFileSource(settings_cls)
+        return init_settings, files, env_settings, dotenv_settings, file_secret_settings
+
     # Database: async SQLAlchemy URL (asyncpg). The psycopg URL for the LangGraph checkpointer is derived.
     database_url: str = "postgresql+asyncpg://mhc:mhc@localhost:5432/mhc"
     database_url_sync: str | None = None
+    database_password: SecretStr | None = None
+    """Put into both URLs, which then need none (`DATABASE_PASSWORD_FILE` with the secrets overlay)."""
 
     # "dev" accepts the placeholder JWT secret; anything else must bring its own.
     app_env: Literal["dev", "prod"] = "prod"
@@ -37,6 +112,9 @@ class Settings(BaseSettings):
     # Auth
     jwt_secret: SecretStr = SecretStr("change-me-in-env")
     jwt_ttl_minutes: int = 480
+    # Key rotation (SPEC §4): the key signed with before, accepted for verification until it expires.
+    jwt_secret_previous: SecretStr | None = None
+    jwt_secret_previous_expires_at: AwareDatetime | None = None
     service_jwt_ttl_seconds: int = 60
 
     # Sign-on (SPEC §7). Unset: `demo` when APP_ENV=dev, else `oidc`. Everything below is for `oidc` only and
@@ -130,6 +208,10 @@ class Settings(BaseSettings):
         "langfuse_public_key",
         "langfuse_secret_key",
         "browser_service_key",
+        "database_url_sync",
+        "database_password",
+        "jwt_secret_previous",
+        "jwt_secret_previous_expires_at",
         "teams_app_id",
         "teams_app_password",
         "teams_tenant_id",
@@ -173,13 +255,36 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _require_real_secret_outside_dev(self) -> "Settings":
-        secret = self.jwt_secret.get_secret_value()
-        weak = _PLACEHOLDER_SECRET_MARKER in secret or len(secret) < _MIN_JWT_SECRET_LENGTH
-        if self.app_env != "dev" and weak:
+        if self.app_env != "dev" and _weak_secret(self.jwt_secret.get_secret_value()):
             raise ValueError(
                 "JWT_SECRET is a placeholder or shorter than 32 characters. Set a random one "
                 "(openssl rand -hex 32), or APP_ENV=dev for local development."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _require_bounded_previous_key(self) -> "Settings":
+        """A forgotten previous key must end by itself, so it needs an end time that is not far away. One that
+        has ended is ignored: a restart long after a rotation must not fail."""
+        previous = self.jwt_secret_previous
+        if previous is None:
+            return self
+        expires = self.jwt_secret_previous_expires_at
+        if expires is None:
+            raise ValueError("JWT_SECRET_PREVIOUS needs JWT_SECRET_PREVIOUS_EXPIRES_AT (epoch seconds).")
+        now = datetime.now(UTC)
+        if expires > now + timedelta(minutes=self.jwt_ttl_minutes) + _ROTATION_MARGIN:
+            raise ValueError(
+                "JWT_SECRET_PREVIOUS_EXPIRES_AT is more than JWT_TTL_MINUTES plus one hour from now."
+            )
+        if expires <= now:
+            structlog.get_logger(__name__).warning("previous_jwt_key_expired")
+            return self
+        value = previous.get_secret_value()
+        if value == self.jwt_secret.get_secret_value():
+            raise ValueError("JWT_SECRET_PREVIOUS is the same as JWT_SECRET.")
+        if self.app_env != "dev" and _weak_secret(value):
+            raise ValueError("JWT_SECRET_PREVIOUS is a placeholder or shorter than 32 characters.")
         return self
 
     @model_validator(mode="after")
@@ -300,11 +405,28 @@ class Settings(BaseSettings):
         return parts
 
     @property
+    def accepted_previous_jwt_secret(self) -> str | None:
+        """The previous signing key while it may still verify a token; checked against the clock each time."""
+        previous, expires = self.jwt_secret_previous, self.jwt_secret_previous_expires_at
+        if previous is None or expires is None or datetime.now(UTC) >= expires:
+            return None
+        return previous.get_secret_value()
+
+    @property
+    def db_url(self) -> URL:
+        """The SQLAlchemy URL to connect with (`str()` of it hides the password)."""
+        url = make_url(self.database_url)
+        if self.database_password is not None:
+            url = url.set(password=self.database_password.get_secret_value())
+        return url
+
+    @property
     def checkpointer_url(self) -> str:
-        """Plain libpq URL for psycopg3 (LangGraph Postgres checkpointer)."""
-        if self.database_url_sync:
-            return self.database_url_sync
-        return self.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+        """Plain libpq conninfo for psycopg3 (LangGraph Postgres checkpointer). Never log it."""
+        url = self.database_url_sync or self.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+        if self.database_password is None:
+            return url
+        return make_conninfo(url, password=self.database_password.get_secret_value())
 
 
 @lru_cache

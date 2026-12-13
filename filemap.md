@@ -12,7 +12,7 @@
 - `backend/Dockerfile` — python:3.12-slim + tesseract (vie, eng) + DejaVu fonts, uv install, non-root
 - `backend/app/main.py` — api FastAPI app factory: CORS, routers (health, auth, documents, extract, meetings, chat, admin); lifespan opens the LangGraph checkpointer, builds `AgentService` (`app.state.agent`) and fails orphaned `running` runs and interrupted meetings; mounts the demo or the SSO routes by `AUTH_MODE` and refuses demo sign-on on a database with SSO users
 - `backend/app/mcp_main.py` — mcp Starlette app: `/healthz` + FastMCP servers mounted at `/docs`, `/hr`, `/project`, `/extract`, `/erp` (endpoint `/<server>/mcp`); lifespan runs every session manager; `create_app(session_factory=None, browser=None)`
-- `backend/app/core/settings.py` — pydantic-settings `Settings`, cached `get_settings()`
+- `backend/app/core/settings.py` — pydantic-settings `Settings`, cached `get_settings()`; secrets also from `<NAME>_FILE` (`SECRET_FIELDS`), `db_url` / `checkpointer_url` with `DATABASE_PASSWORD`, the previous JWT key of a rotation
 - `backend/app/core/logging.py` — structlog JSON config; the sign-in callback's query is removed from uvicorn's access log
 - `backend/app/core/jwks.py` — `KeyCache`: signing keys cached and refetched with limits (Bot Framework and the identity provider)
 - `backend/app/core/db.py` — lazy async engine, session factory, `get_session`, `ping_db`
@@ -23,7 +23,7 @@
 - `backend/app/api/demo_auth.py` — `AUTH_MODE=demo` only: `POST /auth/demo-login` (admin password in a public demo), `GET /auth/demo-config`; the SSO image does not contain this file (`INCLUDE_DEMO_LOGIN`)
 - `backend/app/api/sso.py`, `backend/app/api/cookies.py` — `AUTH_MODE=oidc` only: `GET /auth/oidc/login`, `GET /auth/oidc/callback`, `POST /auth/logout`; the session and sign-in cookies
 - `backend/app/auth/` — company sign-on: `oidc.py` (discovery, PKCE, token exchange, ID token checks), `provision.py` (account from the claims, access withdrawn on refusal), `sessions.py` (server-side sessions, hashes only), `accounts.py` (SSO data in demo mode), `directory_map.py` (loads `DIRECTORY_MAP_FILE`)
-- `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`, optional approval claim `approved_tool` + `approval_id` + `approved_args_sha256`); `args_sha256` (canonical JSON digest)
+- `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`, optional approval claim `approved_tool` + `approval_id` + `approved_args_sha256`); `args_sha256` (canonical JSON digest); verification also takes the previous key until its end time
 - `backend/app/core/ratelimit.py` — in-memory sliding-window `limiter`; `backend/app/api/limits.py` — `limit_login` (per IP), `limit_chat`, `limit_upload` (per user) dependencies → 429
 - `backend/app/core/errors.py` — domain errors (`AccessDenied`, `NotFound`, `InvalidInput`, `Conflict`) mapped to REST statuses / MCP error codes
 - `backend/app/core/fencing.py` — `<untrusted_document cite=… title=…>` fencing (`fence_document`, `UNTRUSTED_NOTICE`, `cite_ref`; `fence_untrusted` + `MEETING_NOTICE` for transcripts)
@@ -182,13 +182,15 @@
 - `.github/dependabot.yml` — weekly uv, npm, actions and Docker updates; `.gitleaksignore` — test-only secrets the scan skips
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
 - `deploy/teams/` — Teams app package (`manifest.json` with `${TEAMS_APP_ID}`/`${DOMAIN}`, `color.png`, `outline.png`) and the owner's setup steps (`README.md`)
+- `docker-compose.secrets.yml`, `deploy/secrets.sh` — Compose file secrets mounted per service from `./secrets` (git-ignored); `init` creates the files, `rotate-jwt [--emergency]` rotates the signing key (mcp recreated before api)
 - `docker-compose.sso.yml`, `deploy/directory-map.example.yml` — company sign-on on top of the production file (`:sso` images); copy the map to `deploy/directory-map.yml` (git-ignored)
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
 - `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
 - `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in; and restore check), nightly trace report + backup + demo reset + failure alert
 - `backend/scripts/send_alert.py` — `python -m scripts.send_alert "…"`: post an operations alert to `ALERT_WEBHOOK_URL` (used by `nightly.sh`)
-- `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), `nightly.sh`/`restore.sh` against stand-ins, the alert script
+- `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), the secrets overlay (no value in any environment, mounts per service), `nightly.sh`/`restore.sh`/`secrets.sh` against stand-ins, the alert script
+- `backend/tests/test_secret_files.py`, `backend/tests/db/test_rotation_db.py`, `browser/tests/test_secrets.py` — `<NAME>_FILE` and the previous JWT key
 - `.github/workflows/uptime.yml` — health check of the hosted demo when the `DEMO_URL` repository variable is set
 - `backend/app/audit/usage.py` — global daily token budget (`llm_usage` table, `usage_counter` commits billed tokens on their own) and 50/80/100 % alerts
 - `README.md` — project overview, architecture, JD → feature map, quick start, demo walkthrough, screenshots

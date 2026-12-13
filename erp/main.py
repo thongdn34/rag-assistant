@@ -357,11 +357,22 @@ class ErpServer(ThreadingHTTPServer):
         self.store = Store()
 
 
+def secret(name: str) -> str:
+    """`name` from the environment, or from the file named by `<name>_FILE` (Compose file secrets)."""
+    path = os.environ.get(f"{name}_FILE")
+    if not path:
+        return os.environ.get(name, "")
+    if os.environ.get(name):
+        raise ValueError(f"{name} and {name}_FILE are both set; keep one.")
+    with open(path, encoding="utf-8") as file:
+        return file.read().strip()
+
+
 def main() -> None:
     server = ErpServer(
         ("0.0.0.0", int(os.environ.get("ERP_PORT", "8400"))),
         os.environ.get("ERP_USERNAME", ""),
-        os.environ.get("ERP_PASSWORD", ""),
+        secret("ERP_PASSWORD"),
     )
     server.serve_forever()
 

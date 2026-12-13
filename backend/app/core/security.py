@@ -92,16 +92,29 @@ def _encode(claims: dict[str, Any], audience: str, ttl: timedelta, settings: Set
     return jwt.encode(payload, settings.jwt_secret.get_secret_value(), algorithm=ALGORITHM)
 
 
+def _verify(token: str, key: str, audience: str) -> dict[str, Any]:
+    return jwt.decode(
+        token,
+        key,
+        algorithms=[ALGORITHM],
+        audience=audience,
+        issuer=ISSUER,
+        options={"require": _REQUIRED_CLAIMS},
+    )
+
+
 def _decode(token: str, audience: str, settings: Settings) -> dict[str, Any]:
+    """Verify with the signing key, and during a rotation with the previous one (SPEC §4). Only a signature
+    that does not match moves on to the previous key: an expired or wrong-audience token is refused at once.
+    """
     try:
-        return jwt.decode(
-            token,
-            settings.jwt_secret.get_secret_value(),
-            algorithms=[ALGORITHM],
-            audience=audience,
-            issuer=ISSUER,
-            options={"require": _REQUIRED_CLAIMS},
-        )
+        try:
+            return _verify(token, settings.jwt_secret.get_secret_value(), audience)
+        except jwt.InvalidSignatureError:
+            previous = settings.accepted_previous_jwt_secret
+            if previous is None:
+                raise
+            return _verify(token, previous, audience)
     except jwt.PyJWTError as exc:
         raise TokenError(f"invalid token: {type(exc).__name__}") from exc
 
