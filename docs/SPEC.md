@@ -151,7 +151,7 @@ Audit redaction: salary values and phone numbers never stored in `args_redacted`
 
 **Denied access** is audited as `access_denied`: a refused admin login, an admin endpoint called by another role, a read of a document the caller may not see (still answered 404), and an upload into an ACL group or project the caller cannot access. A refused project on `POST /extract/acceptance-record` is audited as `tool_denied` of `extract.acceptance_record`.
 
-**Tracing** (optional): with `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` set, agent runs are traced to `LANGFUSE_HOST`. Inputs, outputs and metadata are replaced with `[redacted]` before sending unless `LANGFUSE_CAPTURE_CONTENT=true`.
+**Tracing** (optional): with `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` set, agent runs are traced to `LANGFUSE_HOST`. Unless `LANGFUSE_CAPTURE_CONTENT=true`, nothing derived from user content, tool arguments, tool results, model output or exception messages is sent: inputs, outputs and metadata are `[redacted]`, errors and approval interrupts are reduced to their class name, each exported span keeps only an allow list of shape attributes (type, level, model, token usage, …; no trace metadata, tags or user/session ids), and media upload is off.
 
 **Daily token budget** (`DAILY_TOKEN_BUDGET`, 0 = off) counts every model call of the day. Once it is reached, new chat runs end with `run.failed` (status `denied`, audited `budget_block`), extraction answers 429 and no learning drafts are made. Crossing 50, 80 and 100 % logs `token_budget_alert` and, with `ALERT_WEBHOOK_URL` set, posts `{"text": …}` to it.
 

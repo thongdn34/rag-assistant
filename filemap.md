@@ -129,7 +129,7 @@
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
-- `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs, content redacted by default
+- `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
 - `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (and restore check), nightly backup + demo reset
 - `.github/workflows/uptime.yml` — health check of the hosted demo when the `DEMO_URL` repository variable is set
 - `backend/app/audit/usage.py` — global daily token budget (`llm_usage` table) and 50/80/100 % alerts
