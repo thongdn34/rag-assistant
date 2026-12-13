@@ -8,9 +8,10 @@ requests, runs, audit) are left alone.
 """
 
 import asyncio
+import sys
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -220,6 +221,8 @@ RFIS: list[tuple[str, int, str, str, str, str, date]] = [
 @dataclass(frozen=True)
 class SeedSummary:
     counts: dict[str, int]
+    unready: list[str] = field(default_factory=list[str])
+    """Seed documents that were not indexed, as `filename: status`."""
 
 
 async def _upsert(
@@ -492,10 +495,12 @@ async def seed_all(session: AsyncSession, *, documents: bool = True) -> SeedSumm
     """Seed reference data (committed first), then the seed documents and meeting unless `documents=False`."""
     await seed_reference_data(session)
     await session.commit()
+    unready: list[str] = []
     if documents:
-        await seed_documents(session)
+        seeded = await seed_documents(session)
+        unready = [f"{doc.filename}: {doc.status}" for doc in seeded if doc.status != "ready"]
         await seed_meetings(session)
-    return SeedSummary(counts=await table_counts(session))
+    return SeedSummary(counts=await table_counts(session), unready=unready)
 
 
 async def _main() -> None:
@@ -505,6 +510,14 @@ async def _main() -> None:
     finally:
         await dispose_engine()
     print("seed complete:", ", ".join(f"{name}={count}" for name, count in summary.counts.items()))
+    if summary.unready:
+        # Searching and citing would fail much later with a misleading message: fail here, with the cause.
+        print(
+            f"{len(summary.unready)} seed document(s) not indexed ({'; '.join(summary.unready)}): see the "
+            "errors above (the embedder and EMBEDDINGS_PROVIDER, or Tesseract) and run the seed again",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def main() -> None:

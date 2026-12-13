@@ -1,9 +1,11 @@
 from collections import Counter
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models import Department, Employee, LeaveBalance, Rfi, Salary, User
+from app.models import Department, Document, Employee, LeaveBalance, Meeting, Rfi, Salary, User
+from scripts import seed
 from scripts.seed import seed_all
 
 EXPECTED_COUNTS = {
@@ -62,3 +64,31 @@ async def test_seed_content(session: AsyncSession, seeded: None) -> None:
         ("MHC-B", "closed"): 1,
     }
     assert not any("tầng 5" in r.title.lower() or "cao độ" in r.title.lower() for r in rfis)
+
+
+def test_the_seed_command_fails_when_a_document_was_not_indexed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def summary(session: AsyncSession, *, documents: bool = True) -> seed.SeedSummary:
+        return seed.SeedSummary(counts={"users": 3}, unready=["spec.pdf: failed"])
+
+    monkeypatch.setattr(seed, "seed_all", summary)
+    with pytest.raises(SystemExit) as stopped:
+        seed.main()
+    assert stopped.value.code == 1
+    assert "spec.pdf: failed" in capsys.readouterr().err
+
+
+async def test_the_seed_reports_the_documents_that_are_not_ready(
+    sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failed(session: AsyncSession) -> list[Document]:
+        return [Document(filename="spec.pdf", status="failed"), Document(filename="ok.pdf", status="ready")]
+
+    async def no_meetings(session: AsyncSession) -> list[Meeting]:
+        return []
+
+    monkeypatch.setattr(seed, "seed_documents", failed)
+    monkeypatch.setattr(seed, "seed_meetings", no_meetings)
+    async with sessionmaker() as s:
+        assert (await seed.seed_all(s)).unready == ["spec.pdf: failed"]

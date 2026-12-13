@@ -112,9 +112,13 @@ jobs:
         run: uv sync --locked
         working-directory: backend
 
+      # The containers read .env, not this job's environment, so the same settings are written into it. The lines
+      # are rewritten, not appended: with a name twice, compose takes the last value and `uv --env-file` the first.
       - name: Start the stack (no embedder, no web) and seed it
         run: |
-          cp .env.example .env
+          sed -E -e 's/^LLM_PROVIDER=.*/LLM_PROVIDER=mock/' \
+            -e 's/^EMBEDDINGS_PROVIDER=.*/EMBEDDINGS_PROVIDER=hash/' \
+            -e 's/^(RATE_LIMIT_(LOGIN|CHAT|UPLOAD))=.*/\1=0/' .env.example > .env
           docker compose up -d --wait postgres
           docker compose up -d --build --wait --no-deps erp browser mcp api
           docker compose exec -T api python -m scripts.seed
