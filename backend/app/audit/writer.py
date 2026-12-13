@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.text import without_nul
+from app.core.text import storable
 from app.models import AuditLog
 from app.policy import UserContext, redact, redact_text
 
@@ -51,9 +51,9 @@ async def record(
         tool=tool,
         # NUL goes first (Postgres stores none): removing it afterwards would join up a phone number that
         # redaction did not recognise.
-        args_redacted=redact(tool, without_nul(args)) if args is not None else None,
+        args_redacted=redact(tool, storable(args)) if args is not None else None,
         result_hash=result_hash(result),
-        detail=redact_text(without_nul(detail)) if detail is not None else None,
+        detail=redact_text(storable(detail)) if detail is not None else None,
     )
     session.add(row)
     await session.flush()

@@ -32,6 +32,13 @@ DEMO_INGEST_TIMEOUT_S = 180.0
 """Public demo (at most 10 pages): shorter, because the other uploads wait behind a slow one."""
 COUNT_TIMEOUT_S = 30.0
 
+EXIT_FILE = 1
+"""Exit code of the worker: the file cannot be processed."""
+EXIT_SYSTEM = 3
+"""Not the file's fault: the operating system (disk, permissions) or Tesseract failed."""
+EXIT_MEMORY = 4
+"""The memory limit was reached."""
+
 UNREADABLE = "Không đọc được nội dung tệp (tệp hỏng, không đúng định dạng hoặc quá phức tạp)."
 TIMED_OUT = "Xử lý tệp mất quá nhiều thời gian. Hãy tách tệp thành các phần nhỏ hơn rồi tải lại."
 OUT_OF_MEMORY = "Tệp cần quá nhiều bộ nhớ để xử lý. Hãy giảm độ phân giải ảnh hoặc tách tệp rồi tải lại."
@@ -40,12 +47,12 @@ IMAGE_TOO_LARGE = (
     "Tệp PDF có ảnh quá lớn, không đọc được đầy đủ nội dung. Hãy giảm độ phân giải ảnh rồi tải lại."
 )
 PAGES_TOO_LARGE = "Ảnh các trang của tệp quá lớn để lưu. Hãy tách tệp thành các phần nhỏ hơn rồi tải lại."
+SYSTEM_FAILURE = "Hệ thống gặp lỗi khi xử lý tệp. Vui lòng tải lại sau."
 FILE_ERRORS = frozenset(
     {UNREADABLE, TIMED_OUT, OUT_OF_MEMORY, TOO_MUCH_TEXT, IMAGE_TOO_LARGE, PAGES_TOO_LARGE}
 )
 """The `documents.error` values that mean the file itself cannot be processed."""
 _WORKER_ERRORS = {
-    "MemoryError": OUT_OF_MEMORY,
     "TooMuchTextError": TOO_MUCH_TEXT,
     "EmbeddedImageTooLargeError": IMAGE_TOO_LARGE,
     "PageImagesTooLargeError": PAGES_TOO_LARGE,
@@ -122,12 +129,20 @@ async def _run(mode: Mode, source: Path, out_dir: Path, *, memory: int, seconds:
                     os.killpg(process.pid, signal.SIGKILL)
                 await process.wait()
     if code != 0:
-        error = out_dir / "error.txt"
-        reason = error.read_text(encoding="utf-8") if error.is_file() else ""
-        if not reason:  # killed or aborted before it could say anything: the memory limit, in practice
-            raise SandboxError(f"reading the file needs too much memory (worker exit {code})", OUT_OF_MEMORY)
-        raise SandboxError(reason, _WORKER_ERRORS.get(reason.partition(":")[0], UNREADABLE))
+        raise _failure(code, out_dir / "error.txt")
     return json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+
+
+def _failure(code: int, report: Path) -> SandboxError:
+    """Why the worker ended with `code`, from the code and the reason it left in `report`, if any."""
+    reason = report.read_text(encoding="utf-8", errors="replace") if report.is_file() else ""
+    # Killed or aborted (a negative code) before it could say anything: the memory limit, in practice.
+    if code < 0 or code == EXIT_MEMORY:
+        return SandboxError(reason or f"reading the file needs too much memory (exit {code})", OUT_OF_MEMORY)
+    if code == EXIT_FILE and reason:
+        return SandboxError(reason, _WORKER_ERRORS.get(reason.partition(":")[0], UNREADABLE))
+    # The worker blames the system, or ended without a report (it did not start, or the disk is full).
+    return SandboxError(reason or f"the worker failed without a reason (exit {code})", SYSTEM_FAILURE)
 
 
 def _move_images(out_dir: Path, image_dir: Path, pages: list[PageContent]) -> None:

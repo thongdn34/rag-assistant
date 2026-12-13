@@ -22,11 +22,18 @@ from app.ingestion.pipeline import (
     safe_filename,
     sha256_file,
 )
-from app.ingestion.sandbox import FILE_ERRORS, SandboxError, count_pdf_pages, extract_pages
+from app.ingestion.sandbox import (
+    FILE_ERRORS,
+    SYSTEM_FAILURE,
+    SandboxError,
+    count_pdf_pages,
+    extract_pages,
+)
 
 __all__ = [
     "CHUNK_CHARS",
     "FILE_ERRORS",
+    "SYSTEM_FAILURE",
     "MAX_IMAGE_PIXELS",
     "OVERLAP_CHARS",
     "PDF_MIME",
