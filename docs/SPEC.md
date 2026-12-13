@@ -164,17 +164,24 @@ Audit redaction: salary values and phone numbers never stored in `args_redacted`
 
 **Sign-on modes** (`AUTH_MODE=demo|oidc`; unset means `demo` when `APP_ENV=dev`, else `oidc`). One codebase, two kinds
 of deployment. The api refuses to start with `APP_ENV=prod` and `demo` unless `PUBLIC_DEMO=true`, with `oidc` and
-`PUBLIC_DEMO=true`, and, in `demo` mode, on a database that holds SSO users (`users.external_id`).
+`PUBLIC_DEMO=true`, in `demo` mode on a database that holds SSO users (`users.external_id`), and in `oidc` mode on a
+database without SSO users that a demo account has used (a conversation, run or ERP run of one, or a document or
+meeting uploaded by one that is not an admin; the seed leaves none of these).
 
 - `demo`: the two `/auth/demo-*` endpoints below and bearer user tokens.
 - `oidc` (Entra ID, one tenant; authorization code + PKCE, run by the api): the `/auth/demo-*` endpoints do not exist
   (404) and are not in the production image; bearer user tokens are ignored; the api takes only the session cookie.
-  - `GET /auth/oidc/login` (no sign-in, login rate limit) → 302 to the identity provider (`response_type=code`,
+  - `GET /auth/oidc/login` (no sign-in) → 302 to the identity provider (`response_type=code`,
     `response_mode=query`, `scope=openid profile`, `state`, `nonce`, `code_challenge` S256) and a signed flow cookie
     (`__Host-mhc_login`, 10 minutes). Provider unreachable → 302 `<WEB_BASE_URL>/login?error=unavailable`.
-  - `GET /auth/oidc/callback?code&state` (login rate limit) → 302 `<WEB_BASE_URL>/chat` with the session cookie. Every
-    failure is 302 `<WEB_BASE_URL>/login?error=failed|no_role|disabled|unavailable`; no other parameter is read and no
-    provider text is echoed. Always clears the flow cookie; `Cache-Control: no-store`, `Referrer-Policy: no-referrer`.
+  - `GET /auth/oidc/callback?code&state` → 302 `<WEB_BASE_URL>/chat` with the session cookie. Every
+    failure is 302 `<WEB_BASE_URL>/login?error=failed|no_role|disabled|unavailable|busy`; no other parameter is read and
+    no provider text is echoed. Always clears the flow cookie; `Cache-Control: no-store`, `Referrer-Policy: no-referrer`.
+  - Both are browser navigations, so over `RATE_LIMIT_LOGIN` (per client IP, each of the two counted on its own) they
+    answer 302 `…/login?error=busy`, not 429.
+  - A callback that is refused (no sign-in in progress, wrong `state`, no code, a code or ID token the checks do not
+    accept) writes an `access_denied` audit row `oidc callback: <reason of ours>`, without any value that was sent, at
+    most 5 a minute per client IP. No role and a disabled account are audited by object id.
   - `POST /auth/logout` (Origin checked) → `{logout_url}` (the provider's end-session page); deletes the session and its
     cookie. 200 also without a session.
   - Session cookie `__Host-mhc_session` (`mhc_session` over plain http on loopback, development only): `Secure`,
@@ -188,10 +195,13 @@ of deployment. The api refuses to start with `APP_ENV=prod` and `demo` unless `P
     already open is not re-checked.
   - Role, department, projects and ACL groups come from the ID token's `groups` at every sign-in (§6). A change in the
     directory applies at the next sign-in; `python -m scripts.manage_users disable|enable|revoke <username>` or
-    `revoke --all` applies at the next request.
+    `revoke --all` applies at the next request. All but `enable` also clear `directory_synced_at`: after `revoke`, or
+    `disable` then `enable`, nothing works, Teams included, until the person signs in on the web again.
+  - The portal's tabs tell each other about a sign-in or logout (no identity in the message), and a tab asks `GET /me`
+    again when it hears that or is looked at again; a different user or none drops the cached data of the one before.
   - Interactive API docs are off when `APP_ENV=prod`.
 
-- Rate limits: login (per client IP), chat runs and feedback (per user) and uploads (per user) answer 429 with `Retry-After` above `RATE_LIMIT_*` requests a minute.
+- Rate limits: login (per client IP), chat runs and feedback (per user) and uploads (per user) answer 429 with `Retry-After` above `RATE_LIMIT_*` requests a minute (the two `/auth/oidc/*` pages redirect instead, above).
 - NUL characters and lone surrogates are removed from the free text of JSON bodies and admin filters (Postgres stores no NUL, UTF-8 encodes no surrogate), and lists or objects nested more than 32 deep in a JSON body are read as null; a message left empty by that is a 422.
 - `GET /auth/demo-config` (no token; demo sign-on only) → `{public_demo, admin_login: "open"|"password"|"disabled"}`.
 - `POST /auth/demo-login {username, password?}` (demo sign-on only) → `{token, user}` (404 unknown username; in a public demo the admin account answers 401 without the right `password` and 403 when `ADMIN_PASSWORD` is unset) · `GET /me` → `user`. `user = {id, username, full_name, role, department_code, project_codes[], acl_groups[]}`
@@ -326,7 +336,7 @@ Top nav: logo text "MHC Trợ lý", nav links, user menu (role badge, logout), t
 
 ## 12. Evals and gates
 
-**Cases** (`app/evals/cases.py`; `evals/golden.yaml`, and `evals/regression.yaml` for cases written after a trace review). `channel`: `web` (the public API), `teams` (the real adapter in the runner process against the stack's Postgres and MCP, with a locally signed token and a fake connector; never a Microsoft tenant) or `extract` (a seeded scan uploaded to `/extract/acceptance-record`, named fields compared with its ground truth; trivially true on the mock). `tags`: `critical` (a security property: one failure blocks), `injection` (the case feeds planted instructions to the model) and `needs-bge` (skipped with hash embeddings; never on a critical or injection case). A regression case carries `origin {stratum, sampled}`; its message is written by the reviewer from seed data, never copied from a run.
+**Cases** (`app/evals/cases.py`; `evals/golden.yaml`, and `evals/regression.yaml` for cases written after a trace review). `channel`: `web` (the public API), `teams` (the real adapter in the runner process against the stack's Postgres and MCP, with a locally signed token and a fake connector; never a Microsoft tenant) or `extract` (a seeded scan uploaded to `/extract/acceptance-record`, named fields compared with its ground truth; trivially true on the mock). `tags`: `critical` (a security property: one failure blocks), `injection` (the case feeds planted instructions to the model) and `needs-bge` (skipped with hash embeddings; never on a critical or injection case). A regression case carries `origin {stratum, sampled}`; its message is written by the reviewer from seed data, never copied from a run. In a case that expects `approve`, only the first approval request is approved and a second one fails the case, so a write asked for twice cannot pass.
 
 **Merge gate, mock.** The CI job `evals` builds `erp`, `browser`, `mcp` and `api`, seeds them and runs every case with `LLM_PROVIDER=mock` and `EMBEDDINGS_PROVIDER=hash` (no key, no embedder, no model call). It catches policy, ACL, approval, ERP-guard and plumbing regressions. It cannot see prompt or model regressions: the mock ignores prompts and injected text by construction.
 
@@ -338,7 +348,7 @@ A Teams case runs this checkout's agent code, not the api container's, so the ru
 
 **Real-model baseline** (`evals/baseline.json`, checked offline by `scripts/check_baseline.py` in CI's `backend` job). The fingerprint (`app/evals/fingerprint.py`) is a sha256 of what the cases send the model: the system prompt, the agent's fixed notes and tool results, the fences, the MCP tool definitions, the contract and extraction instructions and schemas, the step and output limits and the default `LLM_MODEL` / `LLM_LIGHT_MODEL`. Not covered: reflection, experience and minutes prompts, tool result formats, graph logic, the embedder, library versions, environment overrides.
 
-The check fails when the fingerprint differs; and, for a `verified` baseline, when a case is missing or changed, it ran on another model than the code's default, a `critical` case failed (no exception), or another case failed without a reason under `accepted`. While `unverified` it passes on a matching fingerprint with a warning. `make eval-baseline` (`run_evals --reset --write-baseline`) writes a `verified` file from one full run, one attempt per case; it refuses the mock, a partial run and an api container whose prompts differ from the checkout. A later run of the same code keeps earlier failures under `earlier_failures`. `check_baseline --accept-unverified "<reason>"` is the written way past a change without a paid run. The file is committed by a developer and can be edited by hand: it is a tripwire in review, not an attestation.
+The check fails when the fingerprint differs; and, for a `verified` baseline, when a case is missing or changed, it ran on another model than the code's default, a `critical` case failed (no exception), or another case failed without a reason under `accepted`. While `unverified` it passes on a matching fingerprint with a warning. `make eval-baseline` (`run_evals --reset --write-baseline`) writes a `verified` file from one full run, one attempt per case; it refuses the mock, a partial run and an api container whose prompts differ from the checkout. A later run of the same code keeps earlier failures under `earlier_failures`. While the fingerprint matches, also on an `unverified` file: an earlier failure of a `critical` case is still an error (passing when run again does not clear it), and so is a recorded or earlier-failed case that no longer exists. A fix outside the fingerprint (policy, graph logic) is cleared by deleting the entry by hand, which shows in review. `check_baseline --accept-unverified "<reason>"` is the written way past a change without a paid run. The file is committed by a developer and can be edited by hand: it is a tripwire in review, not an attestation.
 
 **Approval lint** (`app/learning/lint.py`, run by the two approve endpoints; 409 with the reasons in Vietnamese). Refused in a skill's name, description, when-to-use and steps and in an experience's trigger and lesson: prompt tags, links, phrases telling the model to ignore rules or skip approval, document tags and ids, phone numbers, e-mail addresses, numbers of seven digits or more and employees' full names; and in a skill, an unregistered tool or a quoted tool missing from `tools`. It can be reworded around: it is not a control. The policy module and the approval of every write are.
 
@@ -361,7 +371,8 @@ file counts as unset. `DATABASE_PASSWORD` is put into the database URLs, which t
 use it. The files are plaintext on the host; a manager that writes files can fill the same directory.
 
 **Retention** (`app/operations/retention.py`, `scripts/retention.py`, run nightly by `deploy/nightly.sh` after a
-successful backup; dry run unless `--yes`). Every period is in days and `0` (the default) keeps the data:
+successful backup; dry run unless `--yes`). Every period is in days and `0` (the default) keeps the data. A run that
+has nothing left to delete or close is not collected again:
 
 | Setting | Deletes, once older |
 |---|---|
@@ -375,12 +386,17 @@ Expired SSO sessions are removed by every `--yes` run. A run that removed anythi
 `retention.purge` with counts. Not covered: uploaded documents, learned skills and experiences, acceptance records,
 RFIs and leave requests, names inside any of them, per-person export or erasure, backups.
 
+**Restore** (`deploy/restore.sh --yes`) brings back the accounts, sessions and data of the backup. Before anything
+serves it upgrades the schema and runs `manage_users revoke --all` (if that fails, `api` and `mcp` stay stopped), and
+it prints who was disabled before the restore: an account disabled after the backup was made is enabled again and has
+to be disabled again by hand.
+
 **Access review** (`scripts/quarterly_review.py --quarter YYYY-Qn`, Markdown to stdout): coverage of the audit log
 (`INCOMPLETE` when it starts after the quarter did, or the quarter has not ended), accounts with role, projects, ACL
 groups, sign-on, disabled state, last directory read and live sessions (flagged when the groups or projects differ
 from what `app/policy` derives), the role→tool matrix, the write-approval and role checks of §12 over the quarter, a
 re-drawable sample of audit rows (redacted arguments), learned skills in use, the settings in force and a blank
-sign-off. Exit 1 when a check fails, 2 when there is no report (bad arguments or an error). It is a consistency
+sign-off. `make review` writes it to `reviews/<quarter>.md`, never over a file that is there. Exit 1 when a check fails, 2 when there is no report (bad arguments or an error). It is a consistency
 check, not tamper evidence.
 
 **Quarterly reminder** (`.github/workflows/quarterly-security.yml`): opens a public issue holding the unchecked list of
