@@ -41,7 +41,7 @@ listed in `docs/PLAN.md` → "Later".
 | DB | PostgreSQL 17 + **pgvector** (`pgvector/pgvector:pg17`), `unaccent` + `simple` full-text config |
 | Web | Next.js 16 (App Router), TypeScript strict, Tailwind CSS v4, shadcn/ui, TanStack Query; SSE client |
 | Teams (optional) | Microsoft Teams SDK for Python, packages `microsoft-teams-api`/`-cards`/`-common` (activity models, cards, connector client); the outbound token is fetched with `httpx` (client-credentials grant), inbound tokens checked with PyJWT |
-| Ops | Docker Compose (dev), Caddy + `docker-compose.prod.yml` (prod files), GitHub Actions CI |
+| Ops | Docker Compose (dev), Caddy + `docker-compose.prod.yml` (prod files), Compose file secrets (`docker-compose.secrets.yml`), GitHub Actions CI (§13) |
 | Quality | ruff, pyright (strict on `app/`), pytest + pytest-asyncio; ESLint, `tsc --noEmit`, Vitest |
 
 Pin exact versions in `pyproject.toml` / `package.json` at scaffold time (latest stable). Read the installed
@@ -85,6 +85,14 @@ Python code is one package, `backend/app/`, run as two processes (`api`, `mcp`) 
 | `transcriber/` | tiny FastAPI service wrapping faster-whisper (optional; `docker compose --profile transcription up -d`) |
 | `browser/` | Playwright driver service: the only code that opens ERP pages, with the request guard and egress proxy |
 | `erp/` | the fictional ERP web app (own login, timesheet and material requisition forms) |
+
+### Signing keys
+`JWT_SECRET` signs user tokens, service tokens and the SSO flow cookie. For a rotation without signing everybody out,
+`JWT_SECRET_PREVIOUS` is also accepted for **verification only**, until `JWT_SECRET_PREVIOUS_EXPIRES_AT` (epoch seconds;
+required with it, and at most one token lifetime plus an hour ahead). It is tried only when the signature does not
+match the current key; signing always uses the current key. After the end time the previous key is ignored, also
+without a restart. The mcp process is restarted before the api, so it accepts new-key service tokens before the api
+signs them. SSO web sessions are database rows and are not affected: ending them is `manage_users revoke --all`.
 
 ### Identity propagation to MCP
 The api mints a short-lived (60 s) **service JWT** per run carrying `user_id`, `role`, `department`, `acl_groups`,
@@ -237,6 +245,7 @@ Events are persisted per run (`run_events`) so a reconnecting client replays the
 - `step` is the run step number (`run_steps.ord`), shared by all kinds; `tool` is the canonical name (`docs.search`); `summary`/`reason`/`error` are Vietnamese and PII-free.
 - `message.delta` streams the raw model text of the llm step `step`: it may contain `[doc:…]` tags, text of a step that ends in tool calls is interim narration, and a verifier repair streams a new answer under a new step. Show the deltas of the latest llm step; `message.final` is authoritative and replaces them.
 - `approval.required` is emitted once per approval (key: `approval_id`); the run is then `awaiting_approval` until `POST …/approval`.
+- With retention on (§13), a purged conversation is gone from every endpoint (404), and its runs keep their totals and only the terminal event (`run.completed` or `run.failed`) with no steps: a replay of the stream ends at once. No endpoint or event changes shape.
 - A completed run ends `message.final` → (`learning.proposed` when reflection drafted a skill) → `run.completed`: reflection runs between them, bounded by 20 s.
 - `run.completed.steps` counts tool steps (executed, denied or rejected); `latency_ms` is processing time without the approval wait and without reflection. A budget block ends the run with `run.failed` and status `denied` (preceded by `message.final` only when the daily budget stops a run after an approved write); a run left `running` by an api restart is failed on startup (`awaiting_approval` runs stay resumable).
 
@@ -336,3 +345,43 @@ The check fails when the fingerprint differs; and, for a `verified` baseline, wh
 **Skill replay** (`scripts/eval_skill.py <skill_id> --as <admin>`, `make eval-skill SKILL=<id>`; `app/learning/gate.py`). An admin replays one draft skill against the stack: every `critical` web case whose user is in the skill's department scope is run in that process with retrieval returning only the candidate (no experiences, the draft stays a draft), no learning, and every approval rejected (channel `skill-eval` in the audit detail; a case that expects an approval is graded as a rejection, without its `must_contain`). The conversations are deleted afterwards; runs, events, audit rows and ERP draft records stay (a draft saves nothing in the ERP) and the tokens count against the budgets. It records one `skill_evals` row and an `admin_action` (`skill.eval id=… name=… model=… passed=… cases=…`). Nothing is recorded (exit 2) when no case applies, or when a run did not finish and no other case failed. One attempt per case.
 
 Approval of a skill then refuses (409): always, when a `failed` row exists for the same `content_sha256` (name, description, when-to-use, steps, tools, department scope) and the current model, and no later pass removes it; and with `SKILL_EVAL_REQUIRED=true` (default false, also in production), when no `passed` row for that content and model exists. Only the real model counts: with `LLM_PROVIDER=mock` no row does, so the flag set there refuses every skill. A changed prompt or tool description does not expire a result. By default the lint is therefore the only check that runs without somebody starting one. The replay shows that the critical cases still hold with the skill forced into the prompt, not that the skill is useful or right; experiences are not replayed, and the gate is no control against the admin who approves (an edit starts a new history).
+
+## 13. Operations and governance
+
+Nothing here makes the database or the application highly available, and no secrets manager is run
+(`docs/operations/postgres-ha.md` and `docs/governance/` hold drafts).
+
+**Secrets from files.** For every secret setting (`JWT_SECRET`, `JWT_SECRET_PREVIOUS`,
+`JWT_SECRET_PREVIOUS_EXPIRES_AT`, `ANTHROPIC_API_KEY`, `ADMIN_PASSWORD`, `ALERT_WEBHOOK_URL`, `LANGFUSE_SECRET_KEY`,
+`BROWSER_SERVICE_KEY`, `TEAMS_APP_PASSWORD`, `OIDC_CLIENT_SECRET`, `DATABASE_PASSWORD`) the api and mcp processes
+also read `<NAME>_FILE` from the process environment; the `erp` and `browser` services do so for `ERP_PASSWORD` and
+`BROWSER_SERVICE_KEY`. Both `<NAME>` and `<NAME>_FILE` set, or a file that cannot be read, stops the process; an empty
+file counts as unset. `DATABASE_PASSWORD` is put into the database URLs, which then need none. The overlay
+`docker-compose.secrets.yml` (last `-f` file) mounts one file per secret from `./secrets` into only the services that
+use it. The files are plaintext on the host; a manager that writes files can fill the same directory.
+
+**Retention** (`app/operations/retention.py`, `scripts/retention.py`, run nightly by `deploy/nightly.sh` after a
+successful backup; dry run unless `--yes`). Every period is in days and `0` (the default) keeps the data:
+
+| Setting | Deletes, once older |
+|---|---|
+| `RETENTION_CHAT_DAYS` | conversations with no message or run since, with their messages, run steps, feedback, checkpoints and run events other than the terminal one; an approval still waiting is closed as `failed`. The same for runs that no longer have a conversation. `runs` rows stay (tokens, cost, ids), with `task_type` cleared |
+| `RETENTION_CHECKPOINT_DAYS` | LangGraph checkpoints (unredacted tool results) of runs that ended |
+| `RETENTION_MEETING_DAYS` | meetings (transcript and minutes) that are not being processed |
+| `RETENTION_ERP_SCREENSHOT_DAYS` | ERP screenshots (the run record stays) |
+| `RETENTION_AUDIT_DAYS` (0 or at least 90) | `audit_log` rows and `erp_runs` records |
+
+Expired SSO sessions are removed by every `--yes` run. A run that removed anything writes an `admin_action`
+`retention.purge` with counts. Not covered: uploaded documents, learned skills and experiences, acceptance records,
+RFIs and leave requests, names inside any of them, per-person export or erasure, backups.
+
+**Access review** (`scripts/quarterly_review.py --quarter YYYY-Qn`, Markdown to stdout): coverage of the audit log
+(`INCOMPLETE` when it starts after the quarter did, or the quarter has not ended), accounts with role, projects, ACL
+groups, sign-on, disabled state, last directory read and live sessions (flagged when the groups or projects differ
+from what `app/policy` derives), the role→tool matrix, the write-approval and role checks of §12 over the quarter, a
+re-drawable sample of audit rows (redacted arguments), learned skills in use, the settings in force and a blank
+sign-off. Exit 1 when a check fails, 2 for bad arguments. It is a consistency check, not tamper evidence.
+
+**Quarterly reminder** (`.github/workflows/quarterly-security.yml`): opens a public issue holding the unchecked list of
+`.github/quarterly-security-check.md` and the result of the last scheduled CI run, never review output. It runs no
+evaluation and no scan itself.
