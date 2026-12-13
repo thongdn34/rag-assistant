@@ -208,6 +208,14 @@ make eval-baseline   # the whole set on the real model, recorded in evals/baseli
 make eval-skill SKILL=<id>  # replay the critical cases with one draft skill forced into the prompt
 ```
 
+`make eval` drives the api that `docker compose port api 8000` names, so it cannot send cases to one stack and reset
+or inspect another (set `COMPOSE_PROJECT_NAME` to pick a second stack). To drive an api outside Compose, such as
+`make dev-api`, pass `EVAL_ARGS="--base-url http://localhost:8000"` (or set `EVAL_BASE_URL`); the report's provider
+and model then come from `.env`, or from `--provider` and `--model`. A URL that is not this project's published api
+is refused with `--reset` or `--write-baseline`, and without `--provider` while the project publishes an api;
+`--allow-other-stack` accepts it, for a proxy in front of the same stack. Teams cases also need `DATABASE_URL` and
+`MCP_BASE_URL` in `.env` to be the project's published Postgres and MCP.
+
 The golden set ([evals/golden.yaml](evals/golden.yaml)) covers the demo scenarios, approve and reject paths, salary
 denial vs HR access, injection for both roles, leave balance, leave request and policy, confidential and other-project
 documents, project access, the ERP browser agent (approve, reject, draft only, injection through the web page,
