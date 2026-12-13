@@ -17,6 +17,8 @@ _REQUIRED = {
     "POSTGRES_PASSWORD": "not-a-real-password",
     "ANTHROPIC_API_KEY": "not-a-real-key",
     "ADMIN_PASSWORD": "not-a-real-admin-password",
+    "ERP_PASSWORD": "not-a-real-erp-password",
+    "BROWSER_SERVICE_KEY": "b" * 64,
 }
 
 
@@ -30,8 +32,9 @@ def _env(**extra: str) -> dict[str, str]:
 
 def test_env_example_leaves_demo_protections_to_the_compose_files() -> None:
     lines = (_REPO / ".env.example").read_text(encoding="utf-8").splitlines()
-    active = [line for line in lines if re.match(r"\s*(PUBLIC_DEMO|DAILY_TOKEN_BUDGET)\s*=", line)]
-    assert active == [], "a value here overrides the production default (true / 500000)"
+    defaulted = r"\s*(PUBLIC_DEMO|DAILY_TOKEN_BUDGET|TRANSCRIBER_PROVIDER)\s*="
+    active = [line for line in lines if re.match(defaulted, line)]
+    assert active == [], "a value here overrides the production default (true / 500000 / whisper)"
 
 
 def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: Path) -> None:
@@ -44,7 +47,7 @@ def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: P
     # What deploy/README.md says to do: copy the example and fill in the required values.
     env_text = (_REPO / ".env.example").read_text(encoding="utf-8")
     for name, value in _REQUIRED.items():
-        env_text, found = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", env_text)
+        env_text, found = re.subn(rf"(?m)^(?:# )?{name}=.*$", f"{name}={value}", env_text)
         assert found == 1, f"{name} is missing from .env.example"
     (tmp_path / ".env").write_text(env_text, encoding="utf-8")
     for name in ("docker-compose.yml", "docker-compose.prod.yml"):
@@ -65,6 +68,15 @@ def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: P
         assert environment["APP_ENV"] == "prod", name
         assert environment["PUBLIC_DEMO"] == "true", name
         assert environment["DAILY_TOKEN_BUDGET"] == "500000", name
+        assert environment["TRANSCRIBER_PROVIDER"] == "whisper", name
+        assert environment["ERP_PASSWORD"] == "", name
+    # Only the services that need them get the ERP login and the browser key, and Teams stays off.
+    assert services["api"]["environment"]["BROWSER_SERVICE_KEY"] == ""
+    assert services["mcp"]["environment"]["BROWSER_SERVICE_KEY"] == _REQUIRED["BROWSER_SERVICE_KEY"]
+    assert services["api"]["environment"]["TEAMS_ENABLED"] == "false"
+    for name in ("erp", "browser"):
+        assert services[name]["environment"]["ERP_PASSWORD"] == _REQUIRED["ERP_PASSWORD"], name
+        assert not services[name].get("ports"), name
     assert int(services["api"]["mem_limit"]) == 4 * 1024**3
     # An init process reaps the Tesseract processes a killed parse leaves behind (uvicorn would be PID 1).
     assert services["api"].get("init") is True

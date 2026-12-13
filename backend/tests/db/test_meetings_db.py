@@ -240,7 +240,6 @@ async def test_concurrent_uploads_cannot_pass_the_public_demo_cap(
             data={"doc_type": "notice", "acl_group": "all-staff"},
         )
 
-    monkeypatch.setattr("app.api.documents.count_pages", lambda path, mime: 1)
     results = await asyncio.gather(*(document(name) for name in ("an.nguyen", "lan.tran") * 3))
     assert sorted(r.status_code for r in results) == [202, 429, 429, 429, 429, 429]
     await session.execute(
