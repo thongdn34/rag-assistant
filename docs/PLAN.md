@@ -92,6 +92,87 @@ tests with mock providers, build images). `deploy/Caddyfile`, `docker-compose.pr
 diagram, setup, demo walkthrough, JD → feature mapping table, limitations). Verify: CI workflow runs green via `act` or
 by inspection + local equivalent commands; `make eval` with mock produces the report.
 
-## Later (not in MVP)
-Playwright browser agent on a fake ERP (approval before submit) · contract compare · meeting audio → minutes
-(faster-whisper) · Teams / WhatsApp adapter · Langfuse · VPS deploy · Entra ID SSO.
+## Next phases
+
+The MVP is done and public (CI green at `64e71e7`). Phases run from short to long term; each ends with a security
+gate, and a phase is done only when its gate passes. Dates are targets.
+
+### Security check, 2026-12-13 (baseline)
+
+| Area | Result |
+|---|---|
+| Dependencies | `pip-audit` (backend, embedder) and `pnpm audit --prod` (web): no known vulnerabilities |
+| Secrets in git | No real key in history or the working tree; only the fake `sk-ant-test-` value. GitHub secret scanning and push protection are on |
+| Containers | All three images run as a non-root user |
+| Edge | Caddy sends HSTS, nosniff, frame-deny, referrer and permissions policies; **no Content-Security-Policy** |
+| Auth | Demo login takes only a username, so anyone who reaches the site can log in as admin. Fine locally, **must not be exposed publicly as is** |
+| Config | `JWT_SECRET` defaults to `change-me-in-env`; only `docker-compose.prod.yml` forces a real value, the app does not refuse the default |
+| Abuse | No request rate limits (login, chat, upload); department token budgets cap model spend but not request floods |
+| Info leak | Uploading a file identical to one you cannot read returns 409, which reveals that it exists (known issue) |
+| Repo | Dependabot alerts and updates off; `main` unprotected; actions pinned by tag, not commit SHA |
+
+### Phase A: harden the public repo and app (2026-12-14 → 12-20)
+
+| # | Task | Tier | After | Status |
+|---|---|---|---|---|
+| 11 | Repo: enable Dependabot alerts and version updates (uv, pnpm, actions, Docker), protect `main` (CI required), pin actions to SHAs | light | — | todo |
+| 12 | CI: add `pip-audit`, `pnpm audit`, a secret scan (gitleaks) and an image scan (Trivy) as jobs | medium | 11 | todo |
+| 13 | Settings: refuse to start with the default or a short `JWT_SECRET` unless `ENV=dev` | light | — | todo |
+| 14 | Rate limits per IP and per user on demo login, chat runs and uploads; 429 with a Vietnamese message | careful | — | todo |
+| 15 | Content-Security-Policy for the web app (Caddy and `next.config`), verified in the browser with no violations | medium | — | todo |
+| 16 | Upload of a duplicate you cannot read returns the same response as a new upload (no 409 leak); retry for documents stuck in `processing` | careful | — | todo |
+| 17 | Full security review of the diff since `53e72de` (`/security-review`), plus a manual pass over `policy/`, approval tokens, SSE auth and Markdown rendering; fix or file every finding | careful | 13–16 | todo |
+
+**Gate A:** task 17 has no open high or medium finding; the new CI jobs are green; the eval set still passes 17/17
+on mock and on Claude, including the injection cases.
+
+### Phase B: polish the demo (2026-12-21 → 12-24)
+
+| # | Task | Tier | After | Status |
+|---|---|---|---|---|
+| 18 | Demo video in the README (uploaded under 10 MB, see `video/README.md`) | light | — | todo |
+| 19 | Decide how to present the learning loop on Claude (3 vs 3 steps): reword the admin heading or show another metric such as tokens or latency with and without a skill | medium | — | todo |
+| 20 | Retake `docs/screenshots/` on Claude; rehearse walkthrough steps 4–6 and a 👎 experience draft in the browser; see the extraction warnings callout | medium | 19 | todo |
+| 21 | Run the tests inside the api image and the web production build again | light | — | todo |
+
+**Gate B:** screenshots and README contain no real names, keys or employer details; the walkthrough runs end to end
+on Claude.
+
+### Phase C: hosted demo (2027-01, 2–3 weeks)
+
+| # | Task | Tier | After | Status |
+|---|---|---|---|---|
+| 22 | Guest mode for a public demo: users can only take the engineer and HR roles on seeded data, uploads are size- and count-limited, data resets nightly; the admin role stays behind a password or VPN | careful | 14 | todo |
+| 23 | Deploy to a VPS with `docker-compose.prod.yml` and Caddy (real HTTPS), firewall to 80/443 and SSH keys only | medium | 22 | todo |
+| 24 | Spend cap on the Anthropic key, a daily global token budget, alerts at 50/80/100% | medium | 23 | todo |
+| 25 | Nightly encrypted Postgres backup off the server with a tested restore; uptime check; Langfuse tracing | medium | 23 | todo |
+
+**Gate C:** external scan of the live site (TLS grade, headers, open ports, OWASP ZAP baseline) with no high finding;
+a manual try to reach admin, salaries or another project's documents as a guest fails and shows up in the audit log;
+restore from backup works.
+
+### Phase D: more agent features (2027-02 → 03)
+
+| # | Task | Tier | After | Status |
+|---|---|---|---|---|
+| 26 | Browser agent on a fake ERP (Playwright): drafts timesheet or requisition entries, submits only after approval of the exact values, records each run | heavy | — | todo |
+| 27 | Contract compare: clause-level diff of a subcontract against the template, flagged deviations with citations | careful | — | todo |
+| 28 | Meeting audio → minutes (faster-whisper), action items linked to people and RFIs | careful | — | todo |
+| 29 | Teams adapter (bot + message extension) using the same API and approvals | heavy | — | todo |
+| 30 | Eval cases for every new feature, including injection through web pages, contracts and transcripts | medium | 26–29 | todo |
+
+**Gate D:** threat model updated for the new inputs (web pages, audio, chat platforms); the browser agent can only
+reach an allowlisted host and cannot submit without an approval token; new tools are covered by the policy module
+and audited.
+
+### Phase E: production grade (2027-04 onwards)
+
+| # | Task | Tier | After | Status |
+|---|---|---|---|---|
+| 31 | Entra ID / OIDC SSO, roles and ACL groups mapped from directory groups; remove demo login from production builds | heavy | — | todo |
+| 32 | Continuous evals on sampled production traces, regression gates on model, prompt and skill changes | careful | 30 | todo |
+| 33 | Operations: HA Postgres, secrets in a manager instead of `.env`, log retention and PII policy, key rotation | heavy | 31 | todo |
+| 34 | Governance: data-processing review, access reviews each quarter, AI usage policy (see `docs/ROADMAP.md`) | medium | 31 | todo |
+
+**Gate E:** an external penetration test of auth, policy and approval flows with every high finding fixed; a
+recurring security check each quarter (dependency and image scans, access review, audit-log sampling, injection evals).
