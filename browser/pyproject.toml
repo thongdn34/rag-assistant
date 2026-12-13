@@ -1,0 +1,45 @@
+[project]
+name = "mhc-browser"
+version = "0.1.0"
+description = "Browser agent: Playwright driver for the fictional ERP, with a one-origin request guard"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.165.2",
+    "playwright==1.65.3",
+    "pydantic==2.14.4",
+    "pyjwt==2.15.1",
+    "uvicorn==0.55.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx==0.29.0",
+    "pyright==1.1.414",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.uv]
+package = false
+# Nothing released in the last 7 days when the dependencies were pinned.
+exclude-newer = "2026-12-06T00:00:00Z"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.pyright]
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"
+include = ["guard.py", "proxy.py", "driver.py", "main.py"]
+typeCheckingMode = "strict"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC"]

@@ -30,7 +30,7 @@ def test_migration_up_down_up(database_url: str) -> None:
 
     run_alembic(database_url, "upgrade", "head")
     tables, _, has_fn = _schema_state(database_url)
-    assert len(tables) == 25  # 24 model tables + alembic_version
+    assert len(tables) == 26  # 25 model tables + alembic_version
     assert has_fn
     # Models and migration agree (autogenerate finds nothing to do).
     run_alembic(database_url, "check")

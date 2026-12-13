@@ -1,9 +1,10 @@
 """Reset the demo database to its freshly seeded state, then re-run the (idempotent) seed.
 
 Deletes every conversation, message, run (+ steps, events, feedback, LangGraph checkpoints), learned
-skill and experience, acceptance record, meeting minutes, the leave requests and RFIs created by runs
-(`created_by_run IS NOT NULL`), documents that are not in the seed manifest (+ their files under
-`DATA_DIR`) and the audit log. The seed then restores reference rows (leave balances, …). Folders under
+skill and experience, acceptance record, meeting minutes, browser agent run (+ screenshot), the leave
+requests and RFIs created by runs (`created_by_run IS NOT NULL`), documents that are not in the seed
+manifest (+ their files under `DATA_DIR`) and the audit log. The seed then restores reference rows (leave
+balances, …). Folders under
 `DATA_DIR/uploads` and `DATA_DIR/pages` that belong to no document (an upload cut off before its row was
 written) are deleted too.
 
@@ -27,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.settings import get_settings
+from app.erp.service import SCREENSHOT_DIR
 from app.ingestion.pipeline import data_dir as default_data_dir
 from app.ingestion.pipeline import sha256_file
 from app.meetings.service import AUDIO_DIR
@@ -35,6 +37,7 @@ from app.models import (
     AuditLog,
     Conversation,
     Document,
+    ErpRun,
     Experience,
     Feedback,
     LeaveRequest,
@@ -129,6 +132,7 @@ async def reset_demo(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -
     )
     counts["acceptance_records"] = await _count_delete(session, delete(AcceptanceRecord))
     counts["meetings"] = await _count_delete(session, delete(Meeting))
+    counts["erp_runs"] = await _count_delete(session, delete(ErpRun))
     counts["feedback"] = await _count_delete(session, delete(Feedback))
     counts["skills"] = await _count_delete(session, delete(Skill))
     counts["experiences"] = await _count_delete(session, delete(Experience))
@@ -147,6 +151,7 @@ async def reset_demo(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -
     remaining = (await session.execute(select(Document.id))).scalars()
     counts["orphan_folders"] = _remove_orphans(data_dir, {str(document_id) for document_id in remaining})
     shutil.rmtree(data_dir / AUDIO_DIR, ignore_errors=True)  # recordings a stopped server left behind
+    shutil.rmtree(data_dir / SCREENSHOT_DIR, ignore_errors=True)  # browser agent screenshots
     return counts
 
 

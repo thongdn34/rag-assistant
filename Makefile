@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate seed reset-demo test test-backend test-web lint typecheck fmt eval dev-api dev-mcp dev-web
+.PHONY: up down logs migrate seed reset-demo test test-backend test-web test-browser lint typecheck fmt eval dev-api dev-mcp dev-web
 
 COMPOSE := docker compose
 BACKEND := cd backend &&
@@ -47,18 +47,24 @@ test-backend:
 test-web:
 	$(WEB) pnpm test
 
+# The browser agent's guard, proxy and driver against hostile pages, in its image, with no network at all.
+test-browser:
+	docker build --target test -t construction-agent-demo-browser-test ./browser
+	docker run --rm --network none -e REQUIRE_CHROMIUM=1 -v "$(CURDIR)/erp:/erp:ro" construction-agent-demo-browser-test
+
 lint:
-	$(BACKEND) uv run ruff check . ../embedder ../transcriber
-	$(BACKEND) uv run ruff format --check . ../embedder ../transcriber
+	$(BACKEND) uv run ruff check . ../embedder ../transcriber ../browser ../erp
+	$(BACKEND) uv run ruff format --check . ../embedder ../transcriber ../browser ../erp
 	$(WEB) pnpm lint
 
 typecheck:
 	$(BACKEND) uv run pyright
+	cd browser && uv run pyright
 	$(WEB) pnpm typecheck
 
 fmt:
-	$(BACKEND) uv run ruff check --fix . ../embedder ../transcriber
-	$(BACKEND) uv run ruff format . ../embedder ../transcriber
+	$(BACKEND) uv run ruff check --fix . ../embedder ../transcriber ../browser ../erp
+	$(BACKEND) uv run ruff format . ../embedder ../transcriber ../browser ../erp
 
 ## Local dev servers (postgres/embedder from `make up` or `docker compose up -d postgres embedder`)
 dev-api:

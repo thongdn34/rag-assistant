@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import ColumnElement, Select, Text, and_, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,8 +19,20 @@ from app.api.deps import DbSession, require_role
 from app.api.inputs import QueryText, RequestBody
 from app.audit.cost import BUDGET_TZ, current_month, month_bounds
 from app.core.errors import Conflict, DomainError, InvalidInput, NotFound
+from app.ingestion.pipeline import resolve_data_path
 from app.learning import review
-from app.models import AuditLog, Conversation, Department, Experience, Run, RunEvent, RunStep, Skill, User
+from app.models import (
+    AuditLog,
+    Conversation,
+    Department,
+    ErpRun,
+    Experience,
+    Run,
+    RunEvent,
+    RunStep,
+    Skill,
+    User,
+)
 from app.policy import UserContext
 
 _require_admin = require_role("admin")
@@ -153,6 +166,32 @@ class AuditOut(BaseModel):
 
 class AuditPage(BaseModel):
     items: list[AuditOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class ErpRunOut(BaseModel):
+    id: uuid.UUID
+    run_id: uuid.UUID | None
+    username: str | None
+    user_full_name: str | None
+    kind: str
+    action: str
+    status: str
+    entry: dict[str, Any]
+    reference: str | None
+    error: str | None
+    steps: list[dict[str, Any]]
+    blocked: list[dict[str, Any]]
+    approval_id: uuid.UUID | None
+    has_screenshot: bool
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class ErpRunsPage(BaseModel):
+    items: list[ErpRunOut]
     total: int
     page: int
     page_size: int
@@ -410,6 +449,54 @@ async def list_audit(
         for row, username in rows
     ]
     return AuditPage(items=items, total=total, page=page, page_size=page_size)
+
+
+# --- browser agent runs --------------------------------------------------------------------------
+
+
+@router.get("/erp-runs")
+async def list_erp_runs(
+    session: DbSession, page: Page = 1, page_size: PageSize = DEFAULT_PAGE_SIZE
+) -> ErpRunsPage:
+    """Every run of the browser agent on the ERP, newest first."""
+    stmt = select(ErpRun, User.username, User.full_name).outerjoin(User, User.id == ErpRun.user_id)
+    total = await _count(session, stmt)
+    rows = (
+        await session.execute(
+            stmt.order_by(ErpRun.created_at.desc(), ErpRun.id).offset((page - 1) * page_size).limit(page_size)
+        )
+    ).all()
+    items = [
+        ErpRunOut(
+            id=row.id,
+            run_id=row.run_id,
+            username=username,
+            user_full_name=full_name,
+            kind=row.kind,
+            action=row.action,
+            status=row.status,
+            entry=row.entry,
+            reference=row.reference,
+            error=row.error,
+            steps=row.steps,
+            blocked=row.blocked,
+            approval_id=row.approval_id,
+            has_screenshot=row.screenshot_path is not None,
+            created_at=row.created_at,
+            finished_at=row.finished_at,
+        )
+        for row, username, full_name in rows
+    ]
+    return ErpRunsPage(items=items, total=total, page=page, page_size=page_size)
+
+
+@router.get("/erp-runs/{erp_run_id}/screenshot", response_class=FileResponse)
+async def erp_run_screenshot(erp_run_id: uuid.UUID, session: DbSession) -> FileResponse:
+    row = await session.get(ErpRun, erp_run_id)
+    path = resolve_data_path(row.screenshot_path) if row and row.screenshot_path else None
+    if path is None or not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không có ảnh chụp cho lượt này.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
 # --- skills --------------------------------------------------------------------------------------

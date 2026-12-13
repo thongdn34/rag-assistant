@@ -140,6 +140,16 @@ def approval_summary(tool: str, args: dict[str, Any]) -> str:
         return f"Gửi đơn nghỉ phép từ {args.get('from_date', '')} đến {args.get('to_date', '')}"
     if tool == "project.save_acceptance_record":
         return f"Lưu biên bản nghiệm thu vào hồ sơ dự án {args.get('project_code', '')}"
+    if tool == "erp.submit_timesheet":
+        return (
+            f"Gửi lên ERP phiếu chấm công {args.get('hours', '')} giờ ngày {args.get('work_date', '')}, "
+            f"dự án {args.get('project_code', '')}"
+        )
+    if tool == "erp.submit_requisition":
+        return (
+            f"Gửi lên ERP phiếu đề nghị {args.get('quantity', '')} × {args.get('material_code', '')} "
+            f"cho dự án {args.get('project_code', '')}, cần ngày {args.get('needed_by', '')}"
+        )
     spec = TOOLS.get(tool)
     return spec.label_vi if spec else tool
 
@@ -189,6 +199,10 @@ def tool_summary(tool: str, result: McpResult) -> str:
         return f"Đã tạo RFI số {data.get('number')} ({data.get('project_code')})"
     if tool == "project.save_acceptance_record":
         return "Đã lưu biên bản nghiệm thu" if data.get("created") else "Đã cập nhật biên bản nghiệm thu"
+    if tool.startswith("erp.draft_"):
+        return f"Đã điền nháp trên ERP, chưa gửi (chặn {data.get('blocked_requests')} yêu cầu ra ngoài)"
+    if tool.startswith("erp.submit_"):
+        return f"Đã ghi phiếu {data.get('reference')} vào ERP"
     if tool == "extract.acceptance_record":
         return f"Đã trích xuất biên bản ({len(data.get('warnings') or [])} cảnh báo)"
     return "OK"

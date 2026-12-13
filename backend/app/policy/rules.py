@@ -20,6 +20,10 @@ _ENGINEER_TOOLS: frozenset[str] = frozenset(
         "hr.my_leave_balance",
         "hr.submit_leave_request",
         "extract.acceptance_record",
+        "erp.draft_timesheet",
+        "erp.submit_timesheet",
+        "erp.draft_requisition",
+        "erp.submit_requisition",
     }
 )
 _HR_TOOLS: frozenset[str] = frozenset(

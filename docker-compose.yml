@@ -1,18 +1,28 @@
 name: construction-agent-demo
 
+# The ERP login belongs to the `erp` and `browser` containers only.
+x-erp-login: &erp-login
+  ERP_USERNAME: ${ERP_USERNAME:-tro-ly-robot}
+  ERP_PASSWORD: ${ERP_PASSWORD:-demo-only-erp-password}
+
 x-backend: &backend
   build: ./backend
   image: construction-agent-demo-backend
   env_file: .env
-  environment:
+  environment: &backend-env
     APP_ENV: ${APP_ENV:-dev}
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mhc}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
     DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-mhc}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
     EMBEDDER_URL: http://embedder:8200
     TRANSCRIBER_URL: http://transcriber:8300
     MCP_BASE_URL: http://mcp:8100
+    BROWSER_URL: http://browser:8500
     DATA_DIR: /data
     SEED_DIR: /seed
+    # Blank here even if .env sets them: api never sees the ERP login or the browser key, mcp only the key.
+    ERP_USERNAME: ""
+    ERP_PASSWORD: ""
+    BROWSER_SERVICE_KEY: ""
   volumes:
     - app_data:/data
     - ./data/seed:/seed:ro
@@ -80,6 +90,48 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  # The fictional ERP the browser agent works on (own login, web forms only). Entries are kept in memory.
+  erp:
+    build: ./erp
+    image: construction-agent-demo-erp
+    environment: *erp-login
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${ERP_PORT:-8400}:8400"
+    networks: [default, erp_net]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8400/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+
+  # Playwright + Chromium. Both of its networks are `internal`: it reaches the ERP and answers mcp, and has no
+  # route to the internet or the database. The one-origin rule is also enforced in code on every request.
+  browser:
+    build: ./browser
+    image: construction-agent-demo-browser
+    environment:
+      <<: *erp-login
+      ERP_ORIGIN: http://erp:8400
+      BROWSER_SERVICE_KEY: ${BROWSER_SERVICE_KEY:-demo-only-browser-key-change-me-0123456789}
+    networks: [erp_net, browser_net]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    shm_size: 256mb
+    depends_on:
+      erp:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8500/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
   api:
     <<: *backend
     command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
@@ -102,11 +154,17 @@ services:
   mcp:
     <<: *backend
     command: ["uvicorn", "app.mcp_main:app", "--host", "0.0.0.0", "--port", "8100"]
+    environment:
+      <<: *backend-env
+      BROWSER_SERVICE_KEY: ${BROWSER_SERVICE_KEY:-demo-only-browser-key-change-me-0123456789}
+    networks: [default, browser_net]
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${MCP_PORT:-8100}:8100"
     depends_on:
       postgres:
         condition: service_healthy
+      browser:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8100/healthz', timeout=3)"]
       interval: 10s
@@ -132,6 +190,13 @@ services:
       retries: 6
       start_period: 15s
     restart: unless-stopped
+
+networks:
+  default:
+  erp_net:
+    internal: true
+  browser_net:
+    internal: true
 
 volumes:
   pg_data:

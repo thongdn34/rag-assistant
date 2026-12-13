@@ -1,7 +1,7 @@
 # Production override for a single VPS (see deploy/README.md):
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 # Only Caddy publishes ports (80/443); every other service is reachable on the compose network only.
-# Requires in .env: DOMAIN, JWT_SECRET, POSTGRES_PASSWORD, ANTHROPIC_API_KEY.
+# Requires in .env: DOMAIN, JWT_SECRET, POSTGRES_PASSWORD, ANTHROPIC_API_KEY, ERP_PASSWORD, BROWSER_SERVICE_KEY.
 
 x-prod-backend-env: &prod-backend-env
   APP_ENV: prod
@@ -17,7 +17,23 @@ x-prod-backend-env: &prod-backend-env
   PUBLIC_DEMO: ${PUBLIC_DEMO:-true}
   DAILY_TOKEN_BUDGET: ${DAILY_TOKEN_BUDGET:-500000}
 
+x-prod-erp-login: &prod-erp-login
+  ERP_PASSWORD: ${ERP_PASSWORD:?set ERP_PASSWORD in .env (openssl rand -hex 16)}
+
+x-prod-browser-key: &prod-browser-key
+  BROWSER_SERVICE_KEY: ${BROWSER_SERVICE_KEY:?set BROWSER_SERVICE_KEY in .env (openssl rand -hex 32)}
+
 services:
+  erp:
+    ports: !reset []
+    restart: always
+    environment: *prod-erp-login
+
+  browser:
+    restart: always
+    environment:
+      <<: [*prod-erp-login, *prod-browser-key]
+
   postgres:
     ports: !reset []
     restart: always
@@ -43,7 +59,8 @@ services:
   mcp:
     ports: !reset []
     restart: always
-    environment: *prod-backend-env
+    environment:
+      <<: [*prod-backend-env, *prod-browser-key]
 
   web:
     build:

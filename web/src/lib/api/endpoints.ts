@@ -6,6 +6,7 @@ import {
   adminRunsPageSchema,
   auditPageSchema,
   costsSchema,
+  erpRunsPageSchema,
   experienceSchema,
   extractionResultSchema,
   metricsSchema,
@@ -138,6 +139,15 @@ export const listAdminRuns = ({ user, status, page = 1, pageSize = 20 }: RunFilt
 
 export const getAdminRun = (id: string) =>
   apiJson(`/admin/runs/${encodeURIComponent(id)}`, adminRunDetailSchema);
+
+export const listErpRuns = ({ page = 1, pageSize = 20 }: { page?: number; pageSize?: number }) =>
+  apiJson(`/admin/erp-runs${qs({ page, page_size: pageSize })}`, erpRunsPageSchema);
+
+/** Screenshot of a browser agent run as a Blob (needs the Bearer header). */
+export async function getErpScreenshot(id: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await apiFetch(`/admin/erp-runs/${encodeURIComponent(id)}/screenshot`, { signal });
+  return response.blob();
+}
 
 export type AuditFilters = { event?: string; user?: string; tool?: string; page?: number; pageSize?: number };
 

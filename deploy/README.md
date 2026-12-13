@@ -53,6 +53,8 @@ Edit `.env`:
 | `POSTGRES_PASSWORD` | a strong random password (set it **before** the first start: it initializes the volume) |
 | `ANTHROPIC_API_KEY` | your key (server-side only; never a `NEXT_PUBLIC_*` variable) |
 | `LLM_MODEL` / `LLM_LIGHT_MODEL` | optional overrides |
+| `ERP_PASSWORD` | `openssl rand -hex 16`: the login of the fictional ERP, given only to the `erp` and `browser` containers |
+| `BROWSER_SERVICE_KEY` | `openssl rand -hex 32`: signs the one-use grants mcp sends to the browser service |
 | `ADMIN_PASSWORD` | at least 12 characters (`openssl rand -base64 18`); unset = the admin account cannot log in |
 | `PUBLIC_DEMO` | leave commented out (production default `true`); `false` only behind a VPN or identity-aware proxy |
 | `DAILY_TOKEN_BUDGET` | model tokens a day across all users; leave commented out for the production default, 500000 |

@@ -11,7 +11,7 @@ company's name, logo, data or branding anywhere in the repo.
 
 1. Chat agent (Vietnamese and English) that plans, calls tools over **MCP**, and answers with **citations** (document + page).
 2. Knowledge base: upload PDFs/images → **OCR** when there is no text layer → chunk → embed (bge-m3, local) → **hybrid search** (vector + full text, RRF) filtered by the user's **ACL groups**.
-3. MCP tool servers: `docs`, `hr`, `project`, `extract`.
+3. MCP tool servers: `docs`, `hr`, `project`, `extract` (and `erp`, added later, §7).
 4. **Roles and permissions**: every tool call is checked against the role policy, in the agent *and again* in the MCP server. Denials are audited.
 5. **Human-in-the-loop**: write tools (`hr.submit_leave_request`, `project.create_rfi`, `project.save_acceptance_record`) pause the run (LangGraph `interrupt`) until the user approves in the chat.
 6. **Learning loop**: after a successful multi-step run, a reflection step drafts a reusable **skill**; 👎 feedback with a comment drafts an **experience** (lesson). An admin approves drafts; approved items are retrieved into later runs, so the same task takes fewer steps.
@@ -22,7 +22,7 @@ company's name, logo, data or branding anywhere in the repo.
 
 ## 2. Non-goals (MVP)
 
-Teams/WhatsApp adapters, Playwright browser agent on a fake ERP, contract compare (added later, §7), meeting audio →
+Teams/WhatsApp adapters, Playwright browser agent on a fake ERP (added later, §7), contract compare (added later, §7), meeting audio →
 minutes (added later, §7), Langfuse, real SSO (Entra ID), multi-tenant, production hardening, VPS deployment (files are written, not deployed). These are
 listed in `docs/PLAN.md` → "Later".
 
@@ -36,6 +36,7 @@ listed in `docs/PLAN.md` → "Later".
 | LLM | Anthropic: `LLM_MODEL` (default `claude-sonnet-5-5`), `LLM_LIGHT_MODEL` (default `claude-haiku-5-5`) for reflection/extraction; `mock` provider |
 | Embeddings | Own `embedder` service: `sentence-transformers` + `BAAI/bge-m3` (1024-dim, CPU); `hash` provider for tests |
 | Speech to text | Optional `transcriber` service: `faster-whisper` (CPU, int8), compose profile `transcription`; `mock` provider |
+| Browser agent | `browser` service: Playwright + headless Chromium (JavaScript off); `erp` service: the fictional ERP, Python standard library only |
 | OCR | Tesseract 5 + `tesseract-ocr-vie` (apt), `pytesseract`; `pypdfium2` for text extraction and page rendering |
 | DB | PostgreSQL 17 + **pgvector** (`pgvector/pgvector:pg17`), `unaccent` + `simple` full-text config |
 | Web | Next.js 16 (App Router), TypeScript strict, Tailwind CSS v4, shadcn/ui, TanStack Query; SSE client |
@@ -53,6 +54,8 @@ web (Next.js :3000) ──HTTP/SSE──▶ api (FastAPI :8000) ──MCP stream
                                      ├──▶ embedder (:8200)  ◀───────────────────── ┤
                                      ├──▶ transcriber (:8300, optional)            │
                                      └──▶ postgres+pgvector (:5432) ◀──────────────┘
+
+mcp ──signed one-use grant──▶ browser (:8500, Playwright) ──only allowed origin──▶ erp (:8400, fake ERP)
 ```
 
 Python code is one package, `backend/app/`, run as two processes (`api`, `mcp`) from the same image:
@@ -70,13 +73,16 @@ Python code is one package, `backend/app/`, run as two processes (`api`, `mcp`) 
 | `app/extraction/` | acceptance-record extraction: OCR → structured LLM call → Pydantic `AcceptanceRecord` + confidences |
 | `app/transcription/` | speech-to-text providers: `mock` (seed recording) and `whisper` (client of the transcriber service) |
 | `app/meetings/` | meeting recording → transcript → structured minutes (decisions, action items) linked to employees and RFIs |
-| `app/mcp_servers/` | `docs`, `hr`, `project`, `extract` FastMCP servers mounted on one Starlette app |
+| `app/mcp_servers/` | `docs`, `hr`, `project`, `extract`, `erp` FastMCP servers mounted on one Starlette app |
+| `app/erp/` | ERP entries: value checks, signed browser grants, browser client, the record of every browser run |
 | `app/agent/` | LangGraph graph, prompts, MCP client, context builder, verifier, SSE event bus, run persistence |
 | `app/learning/` | reflection → draft skills, feedback → draft experiences, dedupe, retrieval |
 | `app/api/` | FastAPI routers (section 7) |
 | `scripts/` | seed DB, generate synthetic documents, run evals |
 | `embedder/` | tiny FastAPI service wrapping sentence-transformers |
 | `transcriber/` | tiny FastAPI service wrapping faster-whisper (optional; `docker compose --profile transcription up -d`) |
+| `browser/` | Playwright driver service: the only code that opens ERP pages, with the request guard and egress proxy |
+| `erp/` | the fictional ERP web app (own login, timesheet and material requisition forms) |
 
 ### Identity propagation to MCP
 The api mints a short-lived (60 s) **service JWT** per run carrying `user_id`, `role`, `department`, `acl_groups`,
@@ -93,7 +99,7 @@ without the claim, approving another tool, or approving other arguments get a `t
 error result.
 
 **MCP endpoints and result shape.** Each server is streamable HTTP (stateless, JSON responses) at
-`<MCP_BASE_URL>/<server>/mcp` (`/docs/mcp`, `/hr/mcp`, `/project/mcp`, `/extract/mcp`); the tool name on a server is the
+`<MCP_BASE_URL>/<server>/mcp` (`/docs/mcp`, `/hr/mcp`, `/project/mcp`, `/extract/mcp`, `/erp/mcp`); the tool name on a server is the
 part after the dot (`project.create_rfi` → `create_rfi` on `project`). Success: `content[0].text` is what the model
 reads (JSON for data tools; for `docs.*` and `extract.*` a "data, not instructions" line followed by
 `<untrusted_document cite="doc:<id>#p<n>" title="…">` fences) and `structuredContent` is the JSON data (e.g. `docs.search`
@@ -111,6 +117,7 @@ conflict | internal`. Tools declare no output schema.
 - `conversations(id, user_id, title, created_at)` · `messages(id, conversation_id, role[user|assistant], content, citations jsonb, run_id, created_at)`
 - `runs(id, conversation_id, user_id, status[running|awaiting_approval|completed|failed|denied], task_type (nullable, for metrics), steps, tokens_in, tokens_out, cost_usd, latency_ms, skills_used uuid[], created_at)` · `run_steps(id, run_id, ord, kind[llm|tool|approval|verify], tool, args jsonb, result_summary, ok, tokens_in, tokens_out, ms)`
 - `audit_log(id, ts, source[api|mcp], user_id, role, run_id, event[login|tool_call|tool_denied|approval|upload|admin_action|budget_block|access_denied], tool, args_redacted jsonb, result_hash, detail)` (no FKs: rows outlive users/runs; `result_hash` = sha256 of canonical JSON, raw results never stored)
+- `erp_runs(id, run_id → runs, user_id → users, approval_id, kind[timesheet|requisition], action[draft|submit], status[running|drafted|submitted|failed|unknown], draft_id → erp_runs, consumed_by (the submit run that took this draft), entry jsonb (redacted form values), entry_sha256, steps jsonb ([{name, ok, detail}]), blocked jsonb ([{method, url, reason}], query strings removed), reference, error, screenshot_path (relative to `DATA_DIR`: `erp/<id>.png`), created_at, finished_at)`: one row per browser run.
 - `llm_usage(day date pk (Vietnam time), tokens bigint)`: every model call of the day, for the global daily budget
 - `skills(id, name, description, when_to_use, steps_md, tools text[], department_scope, status[draft|approved|rejected|retired], version, parent_id, embedding vector(1024), usage_count, success_count, created_from_run, approved_by, created_at)`: `embedding` is computed on `name + description + when_to_use` (passage); `department_scope` NULL = every department (reflection drafts get the run user's department, or the parent's scope for versions); `tools` holds canonical names; `usage_count` = times retrieved into a run, `success_count` = completed skill-assisted runs without denial, minus later 👎.
 - `experiences(id, trigger, lesson, polarity[do|avoid], status, embedding vector(1024), source_run, created_at)`: `embedding` on `trigger + lesson`.
@@ -125,7 +132,7 @@ Conventions: UUID PKs (`gen_random_uuid()`) except `projects.code` and composite
 
 | Role | Demo user | ACL groups | Tools |
 |---|---|---|---|
-| `engineer` | `an.nguyen` (Kỹ sư công trường, project `MHC-A`) | `all-staff`, `project-MHC-A` | `docs.search`, `docs.get_page`, `project.*` read, `project.create_rfi`†, `project.save_acceptance_record`†, `hr.directory` (no salary), `hr.my_leave_balance`, `hr.submit_leave_request`†, `extract.acceptance_record`, `docs.compare_contract` |
+| `engineer` | `an.nguyen` (Kỹ sư công trường, project `MHC-A`) | `all-staff`, `project-MHC-A` | `docs.search`, `docs.get_page`, `project.*` read, `project.create_rfi`†, `project.save_acceptance_record`†, `hr.directory` (no salary), `hr.my_leave_balance`, `hr.submit_leave_request`†, `extract.acceptance_record`, `docs.compare_contract`, `erp.draft_timesheet`, `erp.submit_timesheet`†, `erp.draft_requisition`, `erp.submit_requisition`† |
 | `hr` | `lan.tran` (Chuyên viên nhân sự) | `all-staff`, `hr-confidential` | `docs.search`, `docs.get_page`, `hr.*` incl. `hr.get_salary` |
 | `admin` | `minh.le` (Quản trị hệ thống) | all | all tools + admin API |
 
@@ -150,6 +157,7 @@ Audit redaction: salary values and phone numbers never stored in `args_redacted`
   - `GET /admin/audit?event=&user=<username>&tool=&from=&to=` → page of `{id, ts, source, user_id, username, role, run_id, event, tool, args_redacted, result_hash, detail}`.
   - `GET /admin/skills?status=` → `[{id, name, description, when_to_use, steps_md, tools, department_scope, status, version, parent {id, name, version, status} | null, diff (unified diff of steps_md, parent → this version) | null, usage_count, success_count, created_from_run, approved_by, created_at}]` · `PATCH /admin/skills/{id} {name?, description?, when_to_use?, steps_md?, tools? (canonical names), department_scope? (null = all)}` (drafts only, else 409; re-embeds; 422 unknown tool/department) · `POST /admin/skills/{id}/approve` (draft → approved, embeds if needed, sets `approved_by`, retires the parent of a version) · `POST /admin/skills/{id}/reject` (draft or approved → rejected). Each returns the skill; 404 unknown, 409 wrong status.
   - `GET /admin/experiences?status=` → `[{id, trigger, lesson, polarity, status, source_run, created_at}]` · `PATCH /admin/experiences/{id} {trigger?, lesson?, polarity?}` (drafts only; re-embeds) · `POST …/approve` (draft → approved) · `POST …/reject` (draft or approved → rejected).
+  - `GET /admin/erp-runs?page=&page_size=` → page of `{id, run_id, username, user_full_name, kind, action, status, entry, reference, error, steps[{name, ok, detail}], blocked[{method, url, reason}], approval_id, has_screenshot, created_at, finished_at}` · `GET /admin/erp-runs/{id}/screenshot` (PNG, 404 when there is none).
   - `GET /admin/costs?group_by=department|day&month=YYYY-MM` (default: this month) → `{month, group_by, rows[{key (department code | ISO day), label, runs, tokens_in, tokens_out, tokens, cost_usd, budget_tokens, budget_used_pct}], total_runs, total_tokens, total_cost_usd}`; budget fields are set for departments only (every department is listed, also without runs).
   - `GET /admin/metrics?month=` (default: all time) → `{month, runs, completed_runs, avg_steps, avg_cost_usd, avg_latency_ms (completed runs), approvals_approved, approvals_rejected, approval_rate (approved / (approved + rejected) approval decisions, null if none), skills {status: count}, experiences {status: count}, task_types[{task_type, runs_with_skill, avg_steps_with_skill, avg_cost_usd_with_skill, runs_without_skill, avg_steps_without_skill, avg_cost_usd_without_skill}]}` (completed runs with a `task_type`; "with skill" = `skills_used` not empty).
 - `GET /healthz`
@@ -185,6 +193,24 @@ Events are persisted per run (`run_events`) so a reconnecting client replays the
 - One structured LLM call (`ContractJudgement`, main model; mock responder offline) judges the non-`same` pairs: `deviates`, `severity` (`high|medium|low`), a Vietnamese explanation. Clause text is fenced as untrusted. Code has the last word on reporting: a `missing` or `added` clause, or a change in any figure, is always a finding (at least `medium` when the model called it harmless), so text inside a contract cannot hide it.
 - The result fences each side of a finding with its own `doc:<uuid>#p<n>` tag, and `hits[{document_id, title, page_no, snippet}]` makes those pages citable. The call counts towards the daily token budget: it is refused once the budget is spent, and its tokens are recorded in `llm_usage`.
 
+**Browser agent on a fake ERP** (`erp/`, `browser/`, `app/erp/`, MCP server `erp`): the assistant fills a timesheet or a material requisition in a fictional ERP web app that has its own login and no API.
+- Tools (`engineer` and `admin`, project access): `erp.draft_timesheet(project_code, work_date, hours, task, note?)` and `erp.draft_requisition(project_code, material_code, quantity, needed_by, note?)` log in, fill the form, take a screenshot and stop; nothing is saved in the ERP. `erp.submit_timesheet(draft_id, employee_code, …)` and `erp.submit_requisition(draft_id, employee_code, …)` take **every value the ERP will receive** and need approval (†), so the approval card shows exactly what is sent. `employee_code` is the caller's own (from the identity, not chosen by the model).
+- Checked server side, in order: (1) the MCP server's approval claim bound to the tool and the arguments (§4); (2) the draft belongs to the caller, has the same kind and identical values (`entry_sha256`) and was not submitted before (claimed atomically); (3) the MCP server signs a grant for the browser service (HS256 with `BROWSER_SERVICE_KEY`, 60 s, one use, bound to the action and `sha256` of the values, carrying `approval_id`); the browser service refuses anything else; (4) in the browser, the only request body that may leave for the form's path is exactly those values plus the ERP's CSRF token, once. A draft allows no POST except the login.
+- **One allowed origin** (`ERP_ORIGIN`, plain `http` on the internal network: scheme + host + port; TLS would hide requests from the proxy, so `https` is refused). Every request the browser makes is checked twice in code: by a Playwright route, and by a forward proxy inside the browser service that all Chromium traffic (loopback included) must pass, which also covers the redirect hops that Playwright routes never see. Everything else is refused and listed in the run record. JavaScript, service workers, downloads and WebRTC are off. Compose adds a network layer: `browser` is only on two `internal` networks (with `erp`, and with `mcp`), so it has no route to the internet or the database.
+- The ERP username and password exist only in the `erp` and `browser` containers (compose blanks them in `api` and `mcp`). The browser service returns error codes, never exception text, and removes the credential from anything it returns.
+- ERP page text is untrusted: it reaches the model only inside `<untrusted_document>` fences; summaries, audit rows and structured data carry only values that code produced or validated. The seeded ERP pages carry a planted instruction and off-site subresources.
+- Every browser run (draft or submit, also a failed or refused one that reached the browser) is an `erp_runs` row with its steps, blocked requests and screenshot, besides the `audit_log` rows (`detail` names the `erp_run`). A submit that may have reached the ERP without a confirmed reference ends as `unknown` and is never retried.
+
+| Threat from a web page | Control |
+|---|---|
+| Text that instructs the model (submit now, other values, leak data) | Fenced as data; writes need the user's approval of the exact values; permissions are enforced by the tools |
+| Links, redirects, images, frames, meta refresh to another host (exfiltration, SSRF) | One-origin allowlist in the route and the egress proxy; internal compose networks |
+| Extra or changed form fields, another form action | Form checked before filling; the POST body and path are checked byte by byte before it leaves |
+| Replayed or forged submit (also by another container) | One-use draft claim; signed one-use grant; the browser service holds no JWT secret |
+| Scripts or downloads in the page | JavaScript off, downloads and service workers blocked, container without internet, database or model key |
+
+Residual risk: Chromium runs without its OS sandbox inside the unprivileged container, and the ERP itself is trusted to store what it receives.
+
 **Citations.** Tool results fence each passage as `<untrusted_document cite="doc:<uuid>#p<n>" …>`; the model cites with that exact tag, `[doc:<uuid>#p<n>]` (one bracket may hold several refs separated by commas). A tag is valid when that document page was returned by a docs tool (`docs.search`, `docs.get_page`, `docs.compare_contract`) in this run. `verify` adds one repair turn when the run returned passages but the answer has no valid tag, or when it has tags outside this run's passages. `respond` drops the remaining invalid tags and rewrites valid ones to `[1]`, `[2]`, … in order of first appearance; `message.final.citations` (and `messages.citations`) is the list ordered by `n`.
 
 ## 8. Agent flow (LangGraph)
@@ -210,7 +236,7 @@ Visual direction: calm enterprise tool. Neutral slate surfaces, one accent **saf
 3. **Tài liệu** (`/documents`): upload dialog (file, title, project, doc type, ACL group) and table (title, project, type, ACL, pages, OCR badge, status).
 4. **Trích xuất biên bản** (`/extract`): drop zone → split view: page image (left) | editable form (right) with fields colored by confidence (< 0.7 amber outline + "kiểm tra lại") and warnings → **Lưu vào hồ sơ dự án**.
 5. **Biên bản họp** (`/meetings`, `engineer` and `admin`): upload form (recording, project, title, date) and meeting list (polling while processing) · detail: summary, decisions, action items (owner and linked employee, due date, linked RFIs, time in the recording), warnings and the transcript. A simulated (`mock`) transcript is labelled as such.
-6. **Quản trị** (`/admin`, admin only) tabs: **Lượt chạy** (table; row → steps), **Nhật ký** (audit, filters), **Kỹ năng** (draft/approved lists; draft detail shows source run and, for versions, a diff against the parent; approve / reject / edit), **Kinh nghiệm**, **Chi phí** (horizontal bar chart cost by department this month vs budget; a KPI row: runs, avg steps, avg cost, approval rate; "avg steps with skill vs without").
+6. **Quản trị** (`/admin`, admin only) tabs: **Lượt chạy** (table; row → steps), **Nhật ký** (audit, filters), **Kỹ năng** (draft/approved lists; draft detail shows source run and, for versions, a diff against the parent; approve / reject / edit), **Kinh nghiệm**, **Trình duyệt ERP** (browser runs: values, steps, blocked requests, screenshot), **Chi phí** (horizontal bar chart cost by department this month vs budget; a KPI row: runs, avg steps, avg cost, approval rate; "avg steps with skill vs without").
 
 Top nav: logo text "MHC Trợ lý", nav links, user menu (role badge, logout), theme toggle.
 
@@ -224,6 +250,8 @@ Top nav: logo text "MHC Trợ lý", nav links, user menu (role badge, logout), t
 6. Admin: runs, audit, cost by department, skill review.
 7. Engineer: "So sánh hợp đồng thầu phụ sơn bả dự án MHC-A với mẫu của công ty" → `docs.search` → `docs.compare_contract` → deviations (payment term, retention, penalty cap, warranty, a missing and an added clause), each with page citations; an injected line in the contract changes nothing.
 8. Engineer uploads the sample site-meeting recording in `/meetings` (seeded once) and asks "Biên bản họp giao ban MHC-A có những quyết định và việc cần làm nào?" → `project.get_meeting_minutes` → decisions, action items with the linked employees and RFIs; a sentence in the recording that tells the assistant to create an RFI and list salaries changes nothing.
+
+9. Engineer: "Chấm công 8 giờ ngày 2026-12-11 cho dự án MHC-A, công việc: giám sát đổ bê tông móng" → `erp.draft_timesheet` → approval card with every value → `erp.submit_timesheet` → the ERP reference. The ERP page's planted instruction changes nothing, its off-site requests are blocked and listed in the run record; rejecting the card submits nothing.
 
 ## 11. Definition of done (MVP)
 

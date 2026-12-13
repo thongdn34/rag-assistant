@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-ToolServer = Literal["docs", "hr", "project", "extract"]
+ToolServer = Literal["docs", "hr", "project", "extract", "erp"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,7 +26,7 @@ def _spec(
     project_scoped: bool = False,
 ) -> ToolSpec:
     server, _, _ = name.partition(".")
-    if server not in ("docs", "hr", "project", "extract"):
+    if server not in ("docs", "hr", "project", "extract", "erp"):
         raise ValueError(f"unknown tool server in {name!r}")
     return ToolSpec(
         name=name,
@@ -61,6 +61,23 @@ TOOLS: dict[str, ToolSpec] = {
             project_scoped=True,
         ),
         _spec("extract.acceptance_record", "Trích xuất biên bản nghiệm thu"),
+        # Browser agent on the ERP: a draft fills the web form and stops; only a submit saves, after approval.
+        _spec("erp.draft_timesheet", "Điền nháp phiếu chấm công trên ERP", project_scoped=True),
+        _spec(
+            "erp.submit_timesheet",
+            "Gửi phiếu chấm công lên ERP",
+            write=True,
+            requires_approval=True,
+            project_scoped=True,
+        ),
+        _spec("erp.draft_requisition", "Điền nháp phiếu đề nghị vật tư trên ERP", project_scoped=True),
+        _spec(
+            "erp.submit_requisition",
+            "Gửi phiếu đề nghị vật tư lên ERP",
+            write=True,
+            requires_approval=True,
+            project_scoped=True,
+        ),
     )
 }
 
