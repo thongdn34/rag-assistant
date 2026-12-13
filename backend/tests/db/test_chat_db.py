@@ -15,6 +15,7 @@ from app.agent.checkpoint import open_checkpointer
 from app.agent.graph import BUDGET_BLOCKED, MAX_TOOL_STEPS
 from app.agent.prompts import REJECTED_TOOL_MESSAGE
 from app.agent.service import RUN_INTERRUPTED, AgentService, _config
+from app.core.errors import Conflict
 from app.core.security import args_sha256, create_service_token
 from app.learning import RetrievedContext, RetrievedSkill
 from app.llm.mock_chat import MockVariant
@@ -592,3 +593,23 @@ async def test_api_approval_streams_live_events(
     assert (
         await session.scalar(select(func.count()).select_from(Feedback).where(Feedback.run_id == run_id)) == 0
     )
+
+
+async def test_two_messages_at_once_start_one_run(
+    make_service: ServiceFactory, users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    service, ctx = make_service(), users["an.nguyen"]
+    for _ in range(5):
+        conversation = Conversation(id=uuid.uuid4(), user_id=ctx.user_id, title="Hai tin nhắn cùng lúc")
+        session.add(conversation)
+        await session.commit()
+        results = await asyncio.gather(
+            service.start_run(ctx, Q_RFI, conversation.id),
+            service.start_run(ctx, Q_RFI, conversation.id),
+            return_exceptions=True,
+        )
+        await asyncio.gather(*list(service._runs.values()))  # pyright: ignore[reportPrivateUsage]
+        refused = [r for r in results if isinstance(r, BaseException)]
+        assert [type(r) for r in refused] == [Conflict], results
+        started = select(func.count()).select_from(Run).where(Run.conversation_id == conversation.id)
+        assert await session.scalar(started) == 1

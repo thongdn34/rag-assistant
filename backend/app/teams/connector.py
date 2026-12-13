@@ -10,7 +10,8 @@ from typing import Any, Protocol
 from urllib.parse import quote
 
 import httpx
-from microsoft_teams.api import ActivityParams
+import httpx2  # the Teams SDK's HTTP client
+from microsoft_teams.api import ActivityParams, TypingActivityInput
 from microsoft_teams.api.auth.cloud_environment import PUBLIC
 from microsoft_teams.api.clients.conversation.activity import ConversationActivityClient
 from microsoft_teams.common.http import Client, ClientOptions
@@ -18,10 +19,21 @@ from pydantic import SecretStr
 
 TIMEOUT_SECONDS = 15.0
 _RENEW_EARLY_SECONDS = 300
+SEND_ATTEMPTS = 3
+MAX_RETRY_SECONDS = 10.0
+_RETRY_STATUSES = frozenset({429, 502, 503, 504})
+"""Throttled or briefly unavailable. Not every 5xx: posting an activity twice shows it twice."""
 
 
 class ConnectorError(Exception):
     """A message could not be sent. Carries no secret or response body."""
+
+
+def _retry_delay(response: httpx2.Response, attempt: int) -> float:
+    """`Retry-After` in seconds (capped) when the service sends it, else 1 s, 2 s…"""
+    header = response.headers.get("retry-after", "").strip()
+    seconds = float(header) if header.isdigit() else float(2 ** (attempt - 1))
+    return min(seconds, MAX_RETRY_SECONDS)
 
 
 class Connector(Protocol):
@@ -72,4 +84,13 @@ class BotConnector:
     async def send(self, service_url: str, conversation_id: str, activity: ActivityParams) -> None:
         client = ConversationActivityClient(service_url, self._http)
         # The SDK puts the id into the path as it is: encode anything that could change the path.
-        await client.create(quote(conversation_id, safe=":@;=-_."), activity)
+        path_id = quote(conversation_id, safe=":@;=-_.")
+        attempts = 1 if isinstance(activity, TypingActivityInput) else SEND_ATTEMPTS
+        for attempt in range(1, attempts + 1):
+            try:
+                await client.create(path_id, activity)
+                return
+            except httpx2.HTTPStatusError as exc:
+                if attempt == attempts or exc.response.status_code not in _RETRY_STATUSES:
+                    raise
+                await asyncio.sleep(_retry_delay(exc.response, attempt))

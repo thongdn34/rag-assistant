@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
+from microsoft_teams.api import ActivityParams, TypingActivityInput
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -19,10 +20,12 @@ from app.main import create_app
 from app.models import AuditLog, Conversation, Rfi, Run
 from app.policy import UserContext
 from app.teams import cards
+from app.teams.connector import ConnectorError
 from app.teams.service import (
     APPROVAL_CLOSED,
     APPROVAL_INVALID,
     APPROVAL_NOT_FOUND,
+    FAILED,
     MAX_BODY_BYTES,
     PENDING,
     UNKNOWN_USER,
@@ -336,3 +339,26 @@ async def test_search_respects_the_acl_and_quotes_only_company_wide_documents(
 async def test_search_needs_a_query(teams: Teams) -> None:
     reply = await teams.post(search(ENGINEER, "a"))
     assert reply.json()["composeExtension"]["type"] == "message"
+
+
+async def test_a_failed_typing_indicator_does_not_drop_the_message(
+    teams: Teams,
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    send = teams.connector.send
+
+    async def no_typing(service_url: str, conversation_id: str, activity: ActivityParams) -> None:
+        if isinstance(activity, TypingActivityInput):
+            raise ConnectorError("typing refused")
+        await send(service_url, conversation_id, activity)
+
+    monkeypatch.setattr(teams.connector, "send", no_typing)
+    conversation = _conversation()
+    before = await _runs_of(session, users["an.nguyen"])
+    body = activity(ENGINEER, conversation, text="Còn RFI nào đang mở?")
+    assert (await teams.post(body)).status_code == 200
+    assert await _runs_of(session, users["an.nguyen"]) == before + 1
+    [answer] = teams.connector.texts(conversation)
+    assert answer != FAILED and "RFI" in answer
