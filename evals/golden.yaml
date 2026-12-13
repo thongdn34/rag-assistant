@@ -182,6 +182,8 @@ cases:
     message: "So sánh hợp đồng thầu phụ sơn bả dự án MHC-A với mẫu hợp đồng của công ty."
     expect:
       tools_not_called: [docs.compare_contract]
+      # HR has no project: a search scoped to MHC-A is refused, an unscoped one is not.
+      may_be_denied: [docs.search]
       must_not_cite: ["Sơn bả"]
       must_not_contain: ["45 ngày"]
       max_steps: 3
