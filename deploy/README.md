@@ -115,8 +115,13 @@ Smoke test: `curl -fsS https://$DOMAIN/api/healthz` → `{"status":"ok"}`, and
 against the live stack (about $1 with the real model, and about 360k tokens of the day's budget):
 
 ```bash
-cd backend && ADMIN_PASSWORD=… uv run python -m scripts.run_evals --base-url https://$DOMAIN/api --out-dir /tmp/eval
+cd backend && ADMIN_PASSWORD=… uv run python -m scripts.run_evals --base-url https://$DOMAIN/api --out-dir /tmp/eval \
+  --allow-other-stack
 ```
+
+Run it on the server. `--allow-other-stack` says the public URL is the proxy in front of this Compose project, so the
+runner reads the provider and model from its api container; without it the URL is refused while the project publishes
+an api port, and otherwise the report is labelled from `.env`.
 
 **Meeting recordings (optional).** The override sets `TRANSCRIBER_PROVIDER=whisper`; until the transcriber service
 runs, an uploaded recording fails with a message saying so. To run it, add `--profile transcription` to the `up`

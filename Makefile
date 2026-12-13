@@ -24,8 +24,12 @@ seed:
 reset-demo:
 	$(COMPOSE) exec api python -m scripts.reset_demo --yes
 
-# Golden-set evals against the running stack (host → api on localhost:$API_PORT); writes evals/report.{md,json}.
-# The Teams cases run the agent in this host process, so it reads .env like the containers do.
+# Golden-set evals against the running stack; writes evals/report.{md,json}. The host runner drives the api that
+# `docker compose port api 8000` names, the stack it also resets and reads. EVAL_ARGS="--base-url URL" (or
+# EVAL_BASE_URL) names another one, e.g. `make dev-api`; with --reset, or without --provider while this project
+# publishes an api, it must be that port, unless --allow-other-stack says the difference is intended.
+# The Teams cases run the agent in this host process, so it reads .env like the containers do; its DATABASE_URL
+# and MCP_BASE_URL must be this project's published ports.
 # Extra flags: make eval EVAL_ARGS="--reset --only s1-concrete-spec-and-open-rfis"
 EVAL_ENV = $(if $(wildcard .env),--env-file ../.env)
 

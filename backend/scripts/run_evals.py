@@ -14,6 +14,14 @@ Works with any provider: with `LLM_PROVIDER=mock` (offline, deterministic) and w
 
 `make eval` wraps it. Exit code 1 when any case fails (2 for a setup error).
 
+The runner resets and reads the provider through `docker compose`, so it drives that same stack: without
+`--base-url` or `EVAL_BASE_URL`, the URL is what `docker compose port api 8000` answers. If this Compose
+project publishes no api, it stops; if Docker cannot be reached at all, it falls back to
+`http://localhost:$API_PORT` (8000) and takes the report's provider and model from `.env`. A URL you name
+that is not that port is refused when `--reset`, `--write-baseline` or a read of the api container would
+touch the Compose stack, and Teams cases are refused when `DATABASE_URL` or `MCP_BASE_URL` are not its
+Postgres and MCP. `--allow-other-stack` accepts the difference (a proxy in front of the same stack).
+
 Demo sign-on only: the cases log in as demo accounts. Run it against a local demo stack, not an SSO one.
 """
 
@@ -30,9 +38,11 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, get_args
+from urllib.parse import urlsplit
 
 import httpx
 
+from app.core.settings import get_settings
 from app.evals import baseline as baselines
 from app.evals.cases import (
     TERMINAL,
@@ -202,21 +212,125 @@ async def run_case(base_url: str, case: Case, limit_s: float) -> Observed:
 
 
 def _dotenv(name: str) -> str | None:
+    """The value in the repo `.env`; the last one of a repeated name, as Compose takes it."""
     env_file = REPO_ROOT / ".env"
     if not env_file.is_file():
         return None
+    found = None
     for line in env_file.read_text(encoding="utf-8").splitlines():
         key, sep, value = line.strip().partition("=")
         if sep and key == name and not line.lstrip().startswith("#"):
-            return value.strip().strip("'\"") or None
+            found = value.strip().strip("'\"") or None
+    return found
+
+
+def compose_address(service: str, port: int) -> tuple[str, int] | None:
+    """`(host, port)` on which this Compose project publishes a service's port; None when it says none."""
+    command = ["docker", "compose", "port", service, str(port)]
+    try:
+        out = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    host, _, published = out.stdout.strip().rpartition(":")
+    if out.returncode != 0 or not host or not published.isdigit() or published == "0":
+        return None
+    host = host.strip("[]")
+    return {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host), int(published)
+
+
+def docker_reachable() -> bool:
+    try:
+        return subprocess.run(["docker", "ps", "-q"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _url(address: tuple[str, int]) -> str:
+    host, port = address
+    return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+
+
+def _same_address(url: str, address: tuple[str, int]) -> bool:
+    host, port = address
+    names = {host, "localhost"} if host in ("127.0.0.1", "::1") else {host}
+    try:
+        parts = urlsplit(url)
+        named = parts.port or (5432 if parts.scheme.startswith("postgres") else 80)
+    except ValueError:
+        return False
+    return parts.hostname in names and named == port
+
+
+class StackRefused(Exception):
+    """The options would drive one stack and inspect or reset another."""
+
+
+@dataclass(frozen=True)
+class Target:
+    base_url: str
+    read_container: bool
+    """Whether this Compose project's api container says what the driven stack runs."""
+    note: str | None = None
+
+
+def resolve_target(args: argparse.Namespace) -> Target:
+    """The URL to drive, never a different one from the stack that is reset or read unless asked for."""
+    named = args.base_url or os.environ.get("EVAL_BASE_URL")
+    published = compose_address("api", 8000)
+    writes = args.reset or args.write_baseline
+    if not named:
+        if published:
+            return Target(_url(published), read_container=True)
+        if docker_reachable():
+            raise StackRefused(
+                "this Compose project publishes no api port (is the stack up? `make up`). For an api that "
+                "runs outside Compose (`make dev-api`), name it: --base-url http://localhost:8000"
+            )
+        url = f"http://localhost:{os.environ.get('API_PORT') or _dotenv('API_PORT') or '8000'}"
+        if writes:
+            raise StackRefused("Docker cannot be reached, so there is no stack to reset or to read")
+        return Target(
+            url,
+            read_container=False,
+            note=f"Docker cannot be reached: driving {url}; provider and model are read from .env",
+        )
+    if args.allow_other_stack:
+        return Target(named, read_container=True)
+    if published and _same_address(named, published):
+        parts = urlsplit(named)
+        # Another scheme or a path is something in front of it, or something else.
+        if parts.scheme == "http" and parts.path in ("", "/"):
+            return Target(named, read_container=True)
+    if writes or (published and not args.provider):
+        here = f"publishes the api at {_url(published)}" if published else "publishes no api port"
+        raise StackRefused(
+            f"{named} is not the stack that would be reset or read: this Compose project {here}. Drop "
+            "--base-url/EVAL_BASE_URL; or, without --reset and --write-baseline, label the run with "
+            "--provider and --model; or pass --allow-other-stack if the difference is intended"
+        )
+    note = None if args.provider else f"no api port to match {named}: provider and model are read from .env"
+    return Target(named, read_container=False, note=note)
+
+
+def teams_refusal() -> str | None:
+    """Teams cases run in this process on its own settings: they must name this Compose project's services,
+    where it publishes them."""
+    settings = get_settings()
+    for name, url, service, port in (
+        ("DATABASE_URL", settings.database_url, "postgres", 5432),
+        ("DATABASE_URL_SYNC", settings.database_url_sync, "postgres", 5432),
+        ("MCP_BASE_URL", settings.mcp_base_url, "mcp", 8100),
+    ):
+        if url and (address := compose_address(service, port)) and not _same_address(url, address):
+            return (
+                f"Teams cases run in this process, and {name} is not this Compose project's {service} "
+                f"({address[0]}:{address[1]}): fix .env, or pass --allow-other-stack if that is intended"
+            )
     return None
 
 
-def default_base_url() -> str:
-    if os.environ.get("EVAL_BASE_URL"):
-        return os.environ["EVAL_BASE_URL"]
-    port = os.environ.get("API_PORT") or _dotenv("API_PORT") or "8000"
-    return f"http://localhost:{port}"
+def env_model() -> tuple[str, str]:
+    return _dotenv("LLM_PROVIDER") or "unknown", _dotenv("LLM_MODEL") or "unknown"
 
 
 def detect_model() -> tuple[str, str]:
@@ -229,7 +343,7 @@ def detect_model() -> tuple[str, str]:
             return parts[0], "MockChatModel (scripted)" if parts[0] == "mock" else parts[1]
     except (OSError, subprocess.SubprocessError):
         pass
-    return _dotenv("LLM_PROVIDER") or "unknown", _dotenv("LLM_MODEL") or "unknown"
+    return env_model()
 
 
 def reset_demo() -> None:
@@ -452,10 +566,22 @@ async def main(args: argparse.Namespace) -> int:
         print(refusal, file=sys.stderr)
         return 2
     try:
-        async with httpx.AsyncClient(base_url=args.base_url, timeout=10) as client:
+        target = resolve_target(args)
+    except StackRefused as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    has_teams = any(case.channel == "teams" for case in cases)
+    if has_teams and not args.allow_other_stack and (refusal := teams_refusal()):
+        print(refusal, file=sys.stderr)
+        return 2
+    base_url = target.base_url
+    if target.note:
+        print(target.note, file=sys.stderr)
+    try:
+        async with httpx.AsyncClient(base_url=base_url, timeout=10) as client:
             (await client.get("/healthz")).raise_for_status()
     except httpx.HTTPError as exc:
-        print(f"api not reachable at {args.base_url}: {exc} (is the stack up? `make up`)", file=sys.stderr)
+        print(f"api not reachable at {base_url}: {exc} (is the stack up? `make up`)", file=sys.stderr)
         return 2
     stack: tuple[str, str, str] | None = None
     if args.write_baseline:
@@ -465,10 +591,17 @@ async def main(args: argparse.Namespace) -> int:
             print(f"no baseline: {exc}", file=sys.stderr)
             return 2
     if args.reset:
-        reset_demo()
-    provider, model = (args.provider, args.model) if args.provider else detect_model()
+        try:
+            reset_demo()
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"the reset failed, so no case was run: {exc}", file=sys.stderr)
+            return 2
+    if args.provider:
+        provider, model = args.provider, args.model
+    else:
+        provider, model = detect_model() if target.read_container else env_model()
     started_at = datetime.now(UTC).isoformat(timespec="seconds")
-    print(f"{len(cases)} cases · provider={provider} model={model} · {args.base_url}", flush=True)
+    print(f"{len(cases)} cases · provider={provider} model={model} · {base_url}", flush=True)
 
     results: list[CaseResult] = []
 
@@ -484,7 +617,7 @@ async def main(args: argparse.Namespace) -> int:
 
     for case in cases:
         if case.channel != "teams":
-            grade(case, await _run_web(args.base_url, case, args.timeout))
+            grade(case, await _run_web(base_url, case, args.timeout))
     if teams_cases := [case for case in cases if case.channel == "teams"]:
         from scripts.eval_teams import TeamsSetupError, open_teams_runner
 
@@ -502,7 +635,7 @@ async def main(args: argparse.Namespace) -> int:
     meta = {
         "provider": provider,
         "model": model,
-        "base_url": args.base_url,
+        "base_url": base_url,
         "started_at": started_at,
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "case_files": [str(p.relative_to(REPO_ROOT) if p.is_relative_to(REPO_ROOT) else p) for p in paths],
@@ -531,7 +664,13 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "--base-url", default=default_base_url(), help="api URL (default: localhost:$API_PORT)"
+        "--base-url", help="api URL (default: EVAL_BASE_URL, else `docker compose port api 8000`)"
+    )
+    parser.add_argument(
+        "--allow-other-stack",
+        action="store_true",
+        help="the URL (or the Teams settings) is not what this Compose project publishes, on purpose: "
+        "--reset and the provider/model read still go to this project's api container",
     )
     parser.add_argument("--only", action="append", help="case id(s) to run, comma-separated; repeatable")
     parser.add_argument(
