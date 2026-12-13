@@ -62,13 +62,19 @@ trace-eval:
 retention:
 	$(COMPOSE) exec api python -m scripts.retention
 
-# The quarterly access review and audit check → reviews/<quarter>.md (not in git: it holds names). On a server set
+# The quarterly access review and audit check → reviews/<quarter>.md (not in git: it holds names). It never
+# replaces a report that is there, and leaves none behind when the script gives none. On a server set
 # COMPOSE to the deployment's -f files: make review QUARTER=2027-Q1 COMPOSE="docker compose -f … -f …"
 review:
 	@test -n "$(QUARTER)" || { echo "usage: make review QUARTER=YYYY-Qn"; exit 2; }
+	@test ! -e "reviews/$(QUARTER).md" || \
+		{ echo "reviews/$(QUARTER).md exists and may be signed: move it away to make a new one"; exit 2; }
 	mkdir -p reviews
-	umask 077 && $(COMPOSE) exec -T api python -m scripts.quarterly_review --quarter "$(QUARTER)" $(REVIEW_ARGS) \
-		>"reviews/$(QUARTER).md"
+	umask 077 && out=$$(mktemp reviews/.review.XXXXXX) && { rc=0; \
+		$(COMPOSE) exec -T api python -m scripts.quarterly_review --quarter "$(QUARTER)" $(REVIEW_ARGS) \
+			>"$$out" || rc=$$?; \
+		if [ "$$rc" -le 1 ] && [ -s "$$out" ]; then mv "$$out" "reviews/$(QUARTER).md"; \
+		else rm -f "$$out"; echo "no report was written"; [ "$$rc" -ne 0 ] || rc=2; fi; exit "$$rc"; }
 
 # Regenerate the synthetic seed documents in data/seed (scripts and app are mounted, so no image rebuild needed).
 .PHONY: gen-docs

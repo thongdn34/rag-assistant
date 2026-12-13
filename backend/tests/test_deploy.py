@@ -185,6 +185,9 @@ case "$*" in
   *scripts.retention*) exit "${STUB_RETENTION_EXIT:-0}" ;;
   *scripts.trace_eval*) exit "${STUB_TRACE_EXIT:-0}" ;;
   *pg_restore*) cat >/dev/null; exit "${STUB_RESTORE_EXIT:-0}" ;;
+  *manage_users*) exit "${STUB_REVOKE_EXIT:-0}" ;;
+  *disabled_at*) echo "${STUB_DISABLED:-}" ;;
+  *quarterly_review*) printf '%s' "${STUB_REPORT-}"; exit "${STUB_REVIEW_EXIT:-0}" ;;
 esac
 """
 
@@ -385,6 +388,79 @@ def test_restore_swaps_the_new_database_in_and_restarts(tmp_path: Path) -> None:
     assert deploy.calls("stop api mcp") == 1
     assert deploy.calls("ALTER DATABASE mhc_restore RENAME TO mhc") == 1
     assert deploy.calls("start api mcp") == 1
+
+
+def test_restore_ends_every_sign_in_and_names_who_was_disabled(tmp_path: Path) -> None:
+    """The backup brings back sessions, Teams freshness and accounts disabled since it was made."""
+    deploy = _restore(tmp_path)
+    result = deploy.run(
+        "--yes", "db.dump.age", "mhc.key", AGE=str(tmp_path / "age-ok"), STUB_DISABLED="left.company"
+    )
+    assert result.returncode == 0, result.stderr
+    lines = deploy.log.read_text().splitlines()
+
+    def first(needle: str) -> int:
+        return next(number for number, line in enumerate(lines) if needle in line)
+
+    # Who is disabled now is read before the swap; sessions end after it and before anything serves.
+    assert first("disabled_at") < first("RENAME")
+    assert first("RENAME") < first("manage_users revoke --all") < first("start api mcp")
+    assert "alembic upgrade head" in lines[first("manage_users revoke --all")]
+    assert "left.company" in result.stdout and "disable" in result.stdout
+
+
+def test_restore_keeps_the_api_stopped_when_it_cannot_end_the_sessions(tmp_path: Path) -> None:
+    deploy = _restore(tmp_path)
+    result = deploy.run("--yes", "db.dump.age", "mhc.key", AGE=str(tmp_path / "age-ok"), STUB_REVOKE_EXIT="1")
+    assert result.returncode != 0
+    assert deploy.calls("start api mcp") == 0
+    assert "revoke --all" in result.stderr
+
+
+# --- make review ------------------------------------------------------------------------------------
+
+SIGNED = "# Access review 2027-Q1\nSigned: a person\n"
+
+
+def _make_review(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    make = shutil.which("make")
+    if make is None:
+        pytest.skip("make is not installed")
+    shutil.copy(_REPO / "Makefile", tmp_path / "Makefile")
+    stub = _executable(tmp_path / "compose-stub", _COMPOSE_STUB)
+    command = [make, "-C", str(tmp_path), "review", "QUARTER=2027-Q1", f"COMPOSE={stub}"]
+    return subprocess.run(
+        command, env=_env(STUB_LOG=str(tmp_path / "compose.log"), **env), capture_output=True, text=True
+    )
+
+
+@pytest.mark.parametrize(("status", "report"), [("0", "report\n"), ("2", ""), ("1", "")])
+def test_make_review_never_replaces_a_report(tmp_path: Path, status: str, report: str) -> None:
+    (tmp_path / "reviews").mkdir()
+    signed = tmp_path / "reviews" / "2027-Q1.md"
+    signed.write_text(SIGNED, encoding="utf-8")
+    result = _make_review(tmp_path, STUB_REPORT=report, STUB_REVIEW_EXIT=status)
+    assert result.returncode != 0
+    assert signed.read_text(encoding="utf-8") == SIGNED
+    assert "2027-Q1.md" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("status", "report", "written"),
+    [("0", "report", True), ("1", "report with a failed check", True), ("2", "", False), ("1", "", False)],
+)
+def test_make_review_writes_a_report_only_when_there_is_one(
+    tmp_path: Path, status: str, report: str, written: bool
+) -> None:
+    result = _make_review(tmp_path, STUB_REPORT=report, STUB_REVIEW_EXIT=status)
+    assert (result.returncode == 0) == (status == "0"), result.stderr
+    path = tmp_path / "reviews" / "2027-Q1.md"
+    assert path.exists() == written
+    if written:
+        assert path.read_text(encoding="utf-8") == report
+        assert path.stat().st_mode & 0o077 == 0
+    # No half-written file stays behind.
+    assert [p.name for p in (tmp_path / "reviews").iterdir()] == (["2027-Q1.md"] if written else [])
 
 
 # --- docker-compose.secrets.yml and deploy/secrets.sh ---
