@@ -155,6 +155,17 @@ def test_rotating_the_database_password_changes_it_in_postgres_before_the_servic
     assert _printed(result, old, new) == []
 
 
+def test_rotating_the_database_password_changes_the_applications_role(tmp_path: Path) -> None:
+    """After deploy/db-role.sh the superuser has no password; the rotation must not give it one."""
+    secrets = _secrets(tmp_path)
+    assert secrets.run("init").returncode == 0
+    (tmp_path / ".env").write_text("APP_DB_USER=mhc_app\n")
+    result = secrets.run("rotate", "postgres_password")
+    assert result.returncode == 0, result.stderr
+    new = secrets.read("postgres_password")
+    assert f"  sql: ALTER ROLE mhc_app PASSWORD '{new}';" in secrets.lines()
+
+
 def test_a_database_that_refuses_the_password_keeps_the_old_one(tmp_path: Path) -> None:
     secrets = _initialised(tmp_path)
     before = secrets.files()

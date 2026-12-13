@@ -252,15 +252,22 @@ in_postgres() {
 }
 
 rotate_database_password() {
-  local old new
+  local old new role
   echo "SELECT 1" | in_postgres >/dev/null || fail "the postgres service does not answer; nothing changed"
+  # The role the application logs in as: that of deploy/db-role.sh when there is one (the superuser then has no
+  # password and is to keep none), else the database's own user, which this session is.
+  role=${APP_DB_USER:-}
+  if [ -z "$role" ] && [ -f .env ]; then
+    role=$(sed -nE "s/^APP_DB_USER=[\"']?([a-z0-9_]*)[\"']?[[:space:]]*\$/\1/p" .env | tail -n 1)
+  fi
+  case $role in *[!a-z0-9_]*) fail "APP_DB_USER must be lower-case letters, digits and _; nothing changed" ;; esac
   old=$(value_of postgres_password)
   new=$(random 24)
   put postgres_password "$new"
   # Stored first: if this stops half way, running the rotation again sets whatever it stores then. The server is told
   # not to log the statement, which carries the password.
-  if ! printf "SET log_statement = 'none';\nSET log_min_error_statement = 'panic';\nALTER ROLE CURRENT_USER PASSWORD '%s';\n" \
-    "$new" | in_postgres; then
+  if ! printf "SET log_statement = 'none';\nSET log_min_error_statement = 'panic';\nALTER ROLE %s PASSWORD '%s';\n" \
+    "${role:-CURRENT_USER}" "$new" | in_postgres; then
     put postgres_password "$old"
     fail "the database refused the new password; the stored one is the old one again"
   fi
