@@ -2,6 +2,7 @@
 without touching this process."""
 
 import asyncio
+import errno
 import io
 import json
 import sys
@@ -9,10 +10,12 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+import pytesseract  # pyright: ignore[reportMissingTypeStubs]
 import pytest
+from PIL import Image
 
 from app.core.settings import Settings
-from app.ingestion import sandbox
+from app.ingestion import sandbox, worker
 from app.ingestion.extract import extract_pages_sync
 from app.ingestion.sandbox import SandboxError, count_pdf_pages, extract_pages
 
@@ -110,6 +113,55 @@ async def test_failures_carry_a_vietnamese_message(tmp_path: Path, monkeypatch: 
     with pytest.raises(SandboxError) as killed:
         await extract_pages(TEXT_PDF, tmp_path / "pages")
     assert killed.value.user_message == sandbox.OUT_OF_MEMORY
+
+
+async def test_a_failure_of_the_system_is_not_blamed_on_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan = tmp_path / "scan.png"  # needs OCR
+    Image.new("RGB", (60, 20), "white").save(scan)
+    monkeypatch.setenv("PATH", str(tmp_path))  # no tesseract to be found
+    with pytest.raises(SandboxError, match="TesseractNotFoundError") as missing:
+        await extract_pages(scan, tmp_path / "pages")
+    assert missing.value.user_message not in sandbox.FILE_ERRORS
+    assert "tải lại sau" in missing.value.user_message
+    # A worker that ends without saying why, and was not killed: a full disk, a broken installation.
+    _fake_worker(monkeypatch, "raise SystemExit(1)")
+    with pytest.raises(SandboxError) as silent:
+        await extract_pages(scan, tmp_path / "pages")
+    assert silent.value.user_message == missing.value.user_message
+
+
+@pytest.mark.parametrize(
+    ("failure", "exit_code"),
+    [
+        (OSError(errno.ENOSPC, "No space left on device"), 3),
+        (pytesseract.TesseractError(-9, "killed"), 3),
+        (MemoryError(), 4),
+        (OSError("image file is truncated"), 1),  # Pillow: no errno, so it is about the file
+        (ValueError("bad file"), 1),
+    ],
+)
+def test_the_worker_says_whose_fault_it_was_even_when_it_cannot_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception, exit_code: int
+) -> None:
+    def fail(source: Path, image_dir: Path) -> None:
+        raise failure
+
+    monkeypatch.setattr(worker, "_limit_memory", lambda limit: None)  # not for the test process
+    monkeypatch.setattr(worker, "extract_pages_sync", fail)
+    unwritable = tmp_path / "gone"  # as on a full disk, no report can be left
+    assert worker.main(["0", "pages", str(TEXT_PDF), str(unwritable)]) == exit_code
+
+
+@pytest.mark.parametrize("name", ["scan.jpg", "scan.png"])
+async def test_a_damaged_image_is_the_files_fault(tmp_path: Path, name: str) -> None:
+    path = tmp_path / name
+    Image.new("RGB", (400, 400), "white").save(path)
+    path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+    with pytest.raises(SandboxError) as damaged:
+        await extract_pages(path, tmp_path / "pages")
+    assert damaged.value.user_message == sandbox.UNREADABLE
 
 
 async def test_a_broken_file_reports_why(tmp_path: Path) -> None:

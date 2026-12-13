@@ -37,6 +37,8 @@ from app.models import Document, DocumentPage
 log = structlog.get_logger(__name__)
 
 ERROR_MAX_CHARS = 500
+MAX_FILENAME_BYTES = 200
+"""A file system limits a name in bytes (255 on Linux), and a Vietnamese letter takes up to 3 of them."""
 _UNSAFE_FILENAME_CHARS = str.maketrans({c: "_" for c in '/\\:*?"<>|\x00'})
 
 
@@ -49,12 +51,17 @@ def sha256_file(path: Path) -> str:
 
 
 def safe_filename(filename: str) -> str:
-    """Basename only, no path separators or control characters; never empty or a dot-name."""
+    """Basename only, no path separators or control characters; never empty or a dot-name; at most
+    `MAX_FILENAME_BYTES` in UTF-8, keeping the extension."""
     name = nfc(Path(filename.replace("\\", "/")).name).translate(_UNSAFE_FILENAME_CHARS).strip()
     name = "".join(ch for ch in name if ch.isprintable())
     if not name or name.startswith("."):
         name = f"upload{Path(name).suffix}" if name else "upload"
-    return name[:200]
+    suffix = Path(name).suffix
+    if len(suffix.encode()) > 20:
+        suffix = ""  # not an extension
+    stem = name.removesuffix(suffix).encode()[: MAX_FILENAME_BYTES - len(suffix.encode())]
+    return stem.decode(errors="ignore") + suffix  # "ignore" drops a letter cut in half
 
 
 def data_dir() -> Path:

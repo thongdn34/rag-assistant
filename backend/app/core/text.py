@@ -9,21 +9,32 @@ _SPACES_RE = re.compile(r"[ \t  -​  　]+")
 _HYPHEN_BREAK_RE = re.compile(r"(?<=[^\W\d_])[-‐­]\n(?=[^\W\d_])")
 _MANY_NEWLINES_RE = re.compile(r"\n{3,}")
 _WORD_RE = re.compile(r"[^\W_]+(?:[.,][0-9]+)*", re.UNICODE)
+_UNSTORABLE_RE = re.compile(r"[\x00\ud800-\udfff]")
+MAX_JSON_DEPTH = 32
+"""Far more than any request body or tool argument of ours nests."""
 
 
 def nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
-def without_nul(value: Any) -> Any:
-    """`value` (a string, or JSON-like data) without NUL characters: Postgres stores none in text or jsonb."""
+def storable(value: Any, depth: int = 0) -> Any:
+    """`value` (a string, or JSON-like data) as the database can take it.
+
+    NUL characters and lone surrogates are removed from strings: Postgres stores no NUL, and a surrogate (JSON
+    can spell one, `"\\ud800"`) cannot be encoded as UTF-8. Lists and objects nested more than
+    `MAX_JSON_DEPTH` deep become None, so that neither this walk nor a later one runs out of stack.
+    """
     if isinstance(value, str):
-        return value.replace("\x00", "")
+        return _UNSTORABLE_RE.sub("", value)
+    if not isinstance(value, dict | list | tuple):
+        return value
+    if depth >= MAX_JSON_DEPTH:
+        return None
     if isinstance(value, dict):
-        return {without_nul(k): without_nul(v) for k, v in cast(dict[Any, Any], value).items()}
-    if isinstance(value, list | tuple):
-        return [without_nul(item) for item in cast(list[Any], value)]
-    return value
+        items = cast(dict[Any, Any], value).items()
+        return {storable(k, depth + 1): storable(v, depth + 1) for k, v in items}
+    return [storable(item, depth + 1) for item in cast(list[Any], value)]
 
 
 def one_line(text: str) -> str:

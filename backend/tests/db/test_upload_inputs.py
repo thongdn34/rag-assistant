@@ -9,9 +9,10 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent.service import AgentService
 from app.api.chat import ApprovalDecision, FeedbackIn, RunCreate
 from app.core.settings import get_settings
-from app.ingestion import PageContent, pipeline, register_document, sandbox
+from app.ingestion import PageContent, pipeline, register_document, safe_filename, sandbox
 from app.models import Document
 from tests.db.agent_harness import _auth  # pyright: ignore[reportPrivateUsage]
 from tests.test_extract_limits import _pdf_with_images  # pyright: ignore[reportPrivateUsage]
@@ -35,6 +36,47 @@ def test_nul_is_removed_from_request_bodies() -> None:
     assert FeedbackIn.model_validate({"rating": "down", "comment": "sai\x00"}).comment == "sai"
     with pytest.raises(ValueError, match="at least 1 character"):
         RunCreate.model_validate({"message": "\x00"})
+
+
+def test_lone_surrogates_are_removed_from_request_bodies() -> None:
+    assert RunCreate.model_validate({"message": "chào \ud800 bạn 😀"}).message == "chào  bạn 😀"
+    decision = {"approval_id": "a", "approve": True, "comment": "không\udfff gửi"}
+    assert ApprovalDecision.model_validate(decision).comment == "không gửi"
+
+
+async def test_lone_surrogates_in_a_json_body_are_not_a_server_error(
+    api: tuple[AsyncClient, AgentService],
+) -> None:
+    client = api[0]
+    json_body = {"content-type": "application/json"}
+    content = '{"username": "an.nguyen\\ud800"}'  # valid JSON that is not valid text
+    login = await client.post("/auth/demo-login", content=content, headers=json_body)
+    assert login.status_code == 200, login.text
+    engineer = await _auth(client, "an.nguyen")
+    run = await client.post("/chat/runs", content='{"message": "\\ud800"}', headers={**engineer, **json_body})
+    assert run.status_code == 422, run.text
+
+
+@pytest.mark.parametrize("depth", [200, 1000, 5000])
+async def test_a_deeply_nested_json_body_is_not_a_server_error(client: AsyncClient, depth: int) -> None:
+    deep = "[" * depth + "]" * depth
+    for content, expected in (
+        (f'{{"username": "an.nguyen", "x": {deep}}}', 200),  # an ignored key
+        (f'{{"username": {deep}}}', 422),  # the refusal quotes the value back
+        (f'{{"x": {deep}}}', 422),  # and here the whole body
+    ):
+        response = await client.post(
+            "/auth/demo-login", content=content, headers={"content-type": "application/json"}
+        )
+        assert response.status_code == expected, response.text[:200]
+
+
+@pytest.mark.parametrize("filename", ["ệ" * 100 + ".pdf", "a." + "ệ" * 150, "😀" * 80 + ".jpeg"])
+def test_a_long_filename_fits_the_file_system(tmp_path: Path, filename: str) -> None:
+    name = safe_filename(filename)
+    assert len(name.encode()) <= 200 and name.startswith(filename[:1])
+    assert Path(name).suffix == Path(filename).suffix or len(Path(filename).suffix.encode()) > 20
+    (tmp_path / name).write_bytes(b"x")  # Linux allows 255 bytes, not characters
 
 
 async def test_nul_in_login_and_admin_filters_is_not_a_server_error(client: AsyncClient) -> None:

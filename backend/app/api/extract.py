@@ -38,7 +38,13 @@ from app.extraction.service import (
     extract_acceptance_record,
     save_acceptance_record,
 )
-from app.ingestion import FILE_ERRORS, process_document, register_document, safe_filename
+from app.ingestion import (
+    FILE_ERRORS,
+    SYSTEM_FAILURE,
+    process_document,
+    register_document,
+    safe_filename,
+)
 from app.llm.structured import LLMError
 from app.models import Project
 from app.policy import (
@@ -185,8 +191,9 @@ async def upload_and_extract(
     if registration.created:
         document = await process_document(session, document.id)
     if document.status == "failed":
-        # Say why when the file itself is the reason; other errors are not for the user.
-        reason = document.error if document.error in FILE_ERRORS else "Không đọc được nội dung tệp tải lên."
+        # Say why when the reason is one written for the user; other errors are not.
+        known = document.error in FILE_ERRORS or document.error == SYSTEM_FAILURE
+        reason = document.error if known else "Không đọc được nội dung tệp tải lên."
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason)
     if document.status != "ready":
         raise HTTPException(status.HTTP_409_CONFLICT, "Tài liệu đang được xử lý; vui lòng thử lại sau.")

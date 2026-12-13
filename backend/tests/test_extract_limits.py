@@ -2,16 +2,18 @@
 
 import io
 import struct
+import sys
 import weakref
 import zlib
 from pathlib import Path
+from typing import cast
 
 import pypdfium2 as pdfium  # pyright: ignore[reportMissingTypeStubs]
 import pytest
 from PIL import Image
 
 from app.core.settings import Settings
-from app.ingestion import extract
+from app.ingestion import extract, sandbox
 from app.ingestion.extract import (
     MAX_OCR_PX,
     MAX_VIEW_PX,
@@ -128,11 +130,39 @@ def test_image_uploads_are_bounded_for_ocr(
         assert max(view.size) == MAX_VIEW_PX
 
 
-def _pdf_with_images(path: Path, images: list[tuple[int, int]]) -> Path:
-    """A one-page PDF drawing images that *declare* these sizes (their data is a few bytes)."""
+def _zeros(size: int) -> bytes:
+    compressor = zlib.compressobj(1)
+    block = bytes(1 << 20)
+    parts = [compressor.compress(block[: min(size - at, len(block))]) for at in range(0, size, len(block))]
+    return b"".join([*parts, compressor.flush()])
+
+
+def _image_cell(n: int) -> tuple[int, int]:
+    """Bottom left corner, in points, of the 30-point square where the n-th image is drawn."""
+    return 20 + (n % 16) * 35, 20 + (n // 16) * 35
+
+
+def _pdf_with_images(path: Path, images: list[tuple[int, int]], *, deep: bool | None = None) -> Path:
+    """A one-page PDF drawing images that *declare* these sizes (their data is a few bytes).
+
+    With `deep` set they carry real data for one size: black RGB pictures, and for `deep=True` 16 bits a
+    channel with an opaque 16-bit soft mask, the costliest kind to draw that was measured.
+    """
     data = zlib.compress(b"\0" * 16)
-    names = b" ".join(b"/Im%d %d 0 R" % (n, 5 + n) for n in range(len(images)))
-    content = b"".join(b"q 100 0 0 100 50 50 cm /Im%d Do Q\n" % n for n in range(len(images)))
+    per_image = 2 if deep else 1
+    color, bits, mask = b"/DeviceGray", 8, b""
+    if deep is not None:
+        [(width, height)] = set(images)
+        color, bits = b"/DeviceRGB", 16 if deep else 8
+        data = _zeros(width * height * 3 * bits // 8)
+        if deep:
+            compressor = zlib.compressobj(1)
+            rows = [compressor.compress(b"\xff" * (width * 2)) for _ in range(height)]
+            mask = b"".join([*rows, compressor.flush()])
+    names = b" ".join(b"/Im%d %d 0 R" % (n, 5 + n * per_image) for n in range(len(images)))
+    content = b"".join(
+        b"q 30 0 0 30 %d %d cm /Im%d Do Q\n" % (*_image_cell(n), n) for n in range(len(images))
+    )
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -141,11 +171,19 @@ def _pdf_with_images(path: Path, images: list[tuple[int, int]]) -> Path:
         b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
     ]
     for width, height in images:
+        soft = b"/SMask %d 0 R " % (len(objects) + 2) if mask else b""
         head = (
-            b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray "
-            b"/BitsPerComponent 8 /Filter /FlateDecode /Length %d >>" % (width, height, len(data))
+            b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s "
+            b"/BitsPerComponent %d %s/Filter /FlateDecode /Length %d >>"
+            % (width, height, color, bits, soft, len(data))
         )
         objects.append(head + b"\nstream\n" + data + b"\nendstream")
+        if mask:
+            head = (
+                b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray "
+                b"/BitsPerComponent 16 /Filter /FlateDecode /Length %d >>" % (width, height, len(mask))
+            )
+            objects.append(head + b"\nstream\n" + mask + b"\nendstream")
     out = io.BytesIO()
     out.write(b"%PDF-1.7\n")
     offsets: list[int] = []
@@ -169,6 +207,7 @@ def _no_ocr(images: list[Image.Image]) -> OcrResults:
     [
         [(30000, 30000)],  # pdfium drops this one without an error: the page came out blank
         [(11000, 11000), (11000, 11000)],  # each fits, together they are over the page's budget
+        [(4400, 4400)] * 48,  # 929 million pixels in pictures of ordinary size: 22 of them were left out
     ],
 )
 def test_a_pdf_with_images_too_large_to_decode_is_refused(
@@ -179,10 +218,35 @@ def test_a_pdf_with_images_too_large_to_decode_is_refused(
         extract_pdf_pages(path, ocr=_no_ocr)
 
 
-@pytest.mark.parametrize("images", [[(9933, 14043)], [(2000, 2000)] * 120])  # an A0 scan at 300 dpi; tiles
+@pytest.mark.parametrize("images", [[(9933, 14043)], [(1000, 1000)] * 150])  # an A0 scan at 300 dpi; tiles
 def test_ordinary_embedded_images_are_accepted(tmp_path: Path, images: list[tuple[int, int]]) -> None:
     path = _pdf_with_images(tmp_path / "ok.pdf", images)
     assert len(extract_pdf_pages(path, ocr=_no_ocr)) == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the memory limit is enforced on Linux only")
+@pytest.mark.parametrize(
+    ("count", "deep", "may_refuse"),
+    [
+        (48, False, True),  # over the budget: pdfium had drawn 26 of these and reported nothing
+        (10, True, False),  # within the budget, in the costliest format: it has to fit
+    ],
+)
+async def test_the_images_of_a_page_are_all_drawn_or_the_file_is_refused(
+    tmp_path: Path, count: int, deep: bool, may_refuse: bool
+) -> None:
+    path = _pdf_with_images(tmp_path / "many.pdf", [(4400, 4400)] * count, deep=deep)
+    try:
+        await sandbox.extract_pages(path, tmp_path / "pages")
+    except sandbox.SandboxError as exc:
+        assert may_refuse and exc.user_message == sandbox.IMAGE_TOO_LARGE, exc
+        return
+    with Image.open(tmp_path / "pages" / "1.png") as opened:
+        view = opened.convert("L")
+    scale = view.height / 842
+    centres = [(x + 15, y + 15) for x, y in (_image_cell(n) for n in range(count))]
+    drawn = sum(cast(int, view.getpixel((int(x * scale), int((842 - y) * scale)))) < 128 for x, y in centres)
+    assert drawn == count
 
 
 def test_page_images_are_written_as_they_are_rendered(

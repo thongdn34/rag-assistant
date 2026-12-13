@@ -14,7 +14,7 @@
 - `backend/app/core/settings.py` — pydantic-settings `Settings`, cached `get_settings()`
 - `backend/app/core/logging.py` — structlog JSON config
 - `backend/app/core/db.py` — lazy async engine, session factory, `get_session`, `ping_db`
-- `backend/app/api/inputs.py` — `RequestBody` / `QueryText`: NUL removed from what callers type
+- `backend/app/api/inputs.py` — `RequestBody` / `QueryText`: NUL and lone surrogates removed from what callers type, JSON nesting cut at 32 (`core/text.storable`)
 - `backend/app/api/health.py` — `/healthz` router (`get_db_ping` dependency for tests)
 - `backend/app/api/deps.py` — FastAPI deps: `get_db`, `get_session_factory` (background tasks), `current_user` (401), `require_role(*roles)` (403), `load_user_context`
 - `backend/app/api/auth.py` — `POST /auth/demo-login` (admin password in a public demo), `GET /auth/demo-config`, `GET /me` (`UserOut`)
@@ -39,7 +39,7 @@
 - `backend/app/audit/cost.py` — price table, `cost_usd`, monthly department token budget (`department_tokens_used`, `is_over_budget`)
 - `backend/app/core/text.py` — NFC + whitespace/hyphenation tidy (`tidy_text`), length-preserving `fold_diacritics`, `words`
 - `backend/app/embeddings/` — `Embeddings` protocol (`base.py`), `BgeEmbeddings` http client (`bge.py`: batching, timeout, retry ×2), `HashEmbeddings` (`hashing.py`: signed feature hashing, offline), `get_embeddings()` (`factory.py`, `EMBEDDINGS_PROVIDER`)
-- `backend/app/ingestion/sandbox.py` / `worker.py` — `extract_pages` / `count_pdf_pages`: every uploaded file is parsed in a child process (`python -m app.ingestion.worker`) with a memory limit (Linux) and a time limit, one at a time, with an allow list of environment variables; page PNGs come back as files; `SandboxError.user_message` / `FILE_ERRORS` are the Vietnamese `documents.error` values
+- `backend/app/ingestion/sandbox.py` / `worker.py` — `extract_pages` / `count_pdf_pages`: every uploaded file is parsed in a child process (`python -m app.ingestion.worker`) with a memory limit (Linux) and a time limit, one at a time, with an allow list of environment variables; page PNGs come back as files; `SandboxError.user_message` is the Vietnamese `documents.error` value: one of `FILE_ERRORS`, or `SYSTEM_FAILURE` (retried), decided by the worker's exit code
 - `backend/app/ingestion/extract.py` — `extract_pages_sync` (runs in that child): pypdfium2 text layer per page, Tesseract `vie+eng` OCR for pages with < 30 chars (300 dpi, mean confidence), 150 dpi viewer PNGs, PNG/JPEG uploads; pixel caps per page/image (`MAX_VIEW_PX`, `MAX_OCR_PX`, `MAX_IMAGE_PIXELS`), a cap on images embedded in PDFs (`MAX_EMBEDDED_IMAGE_PIXELS`), a text cap (`MAX_TEXT_CHARS`) and a disk cap on page PNGs (`MAX_IMAGES_BYTES`); `sniff_mime`
 - `backend/app/ingestion/chunking.py` — `chunk_pages` (~1,800 chars / ~200 overlap, per page, heading/paragraph-aware), `embedding_text` (title prefix for vectors only)
 - `backend/app/ingestion/pipeline.py` — `register_document` (sha256 dedupe, original under `DATA_DIR/uploads`, commits `processing` row), `process_document` (pages + chunks + `ready` in one transaction, else `failed` + `error`), `ingest_document`
@@ -90,7 +90,7 @@
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
 - `backend/tests/test_policy.py` / `test_redact.py` / `test_security.py` / `test_cost.py` — pure unit tests (role × tool matrix, redaction, JWT, cost)
 - `backend/tests/test_extract_limits.py` — page/image pixel caps, text cap and OCR batching
-- `backend/tests/db/test_upload_inputs.py` — NUL and control characters in uploads and messages, no stray files after a failed commit, Vietnamese failure reasons, no re-parsing of unreadable files in a public demo
+- `backend/tests/db/test_upload_inputs.py` — NUL, surrogates, deep JSON and long filenames in uploads and messages, no stray files after a failed commit, Vietnamese failure reasons, no re-parsing of unreadable files in a public demo
 - `backend/tests/test_sandbox.py` — the parsing child: same result as in-process, errors, time and memory limits (memory: Linux only), one at a time
 - `backend/tests/test_policy_documents.py` / `test_chunking.py` / `test_embeddings.py` / `test_fusion.py` / `test_extract.py` — document policy, chunking + text tidy, hash/bge embeddings, RRF + snippets, extraction/OCR routing (real OCR skipped without `tesseract`)
 - `backend/tests/db/` — `db`-marked integration tests on a throwaway `mhc_test` DB (`TEST_DATABASE_URL`): the daily budget inside a run and on failed calls (`test_demo_budget.py`), migrations, seed, auth API, audit, budget, documents (`test_documents_db.py`: ingestion, search ACL, documents API; OCR cases need `tesseract`), MCP tools through a real MCP client (`test_mcp_tools_db.py`), extraction + `/extract` API (`test_extraction_db.py`), the agent end to end with the mock model + Postgres checkpointer + chat API (`test_chat_db.py`), the learning loop + admin API (`test_learning_db.py`: scenario 3 5 → 3 steps, versioning, eligibility, experiences, reflection failure, admin-only); `conftest.py` has the shared `data_dir`, `offline_env`, `mcp_app` fixtures and registers the agent fixtures of `agent_harness.py` (`users`, `chat_docs`, `checkpointer`, `make_service`, `api` + run helpers)

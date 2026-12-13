@@ -4,18 +4,18 @@ from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, model_validator
 
-from app.core.text import without_nul
+from app.core.text import storable
 
 
 class RequestBody(BaseModel):
-    """A JSON body with NUL characters removed from every string, nested ones too: Postgres stores none, so
-    one would end the request (or the run that gets the text later) in a database error."""
+    """A JSON body cleaned by `storable`: a NUL, a lone surrogate or very deep nesting would end the request,
+    or the run that gets the text later, in a server error."""
 
     @model_validator(mode="before")
     @classmethod
-    def _strip_nul(cls, data: Any) -> Any:
-        return without_nul(data)
+    def _clean(cls, data: Any) -> Any:
+        return storable(data)
 
 
-QueryText = Annotated[str | None, AfterValidator(without_nul)]
+QueryText = Annotated[str | None, AfterValidator(storable)]
 """A free-text query parameter."""

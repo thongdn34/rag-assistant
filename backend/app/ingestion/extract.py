@@ -12,8 +12,8 @@ written there as they are rendered (at most `MAX_IMAGES_BYTES` of them) instead 
 
 What the decoders allocate while reading a file (compressed streams, embedded images) is bounded by the child
 process's memory limit. pdfium reports no error when it cannot allocate for an embedded image: it leaves the
-image out, and the page reads as if it were blank there. So a PDF whose images declare more than
-`MAX_EMBEDDED_IMAGE_PIXELS` is refused before it is rendered.
+image out, and the page reads as if it were blank there. So a PDF with a page whose images declare more than
+`MAX_EMBEDDED_IMAGE_PIXELS` together is refused before that page is rendered.
 """
 
 import io
@@ -48,12 +48,10 @@ MAX_IMAGE_PIXELS = 50_000_000
 MAX_TEXT_CHARS = 5_000_000
 """Most text-layer characters one PDF may carry (over 1000 dense pages): all of it is chunked and embedded."""
 MAX_EMBEDDED_IMAGE_PIXELS = 200_000_000
-"""Largest image inside a PDF, and the most the large images of one page may add up to (an A0 drawing scanned
-at 300 dpi is 139 million pixels). Such images are drawn within the worker's memory limit with a wide margin;
-from about 900 million pixels of colour they are silently left out."""
-LARGE_IMAGE_PIXELS = 20_000_000
-"""Images of a page above this count towards its total; smaller ones (tiles, repeated logos) cannot add up to
-a problem, as pdfium decodes them one at a time."""
+"""Most pixels the images of one PDF page may add up to, whatever their sizes; each placement counts (an A0
+drawing scanned at 300 dpi is 139 million). pdfium keeps them decoded until the page is done and silently
+leaves out those it has no memory for: under the worker's limit that starts at about 500 million pixels of
+ordinary RGB, and at about 250 million for 16-bit RGB with a 16-bit soft mask, the costliest kind measured."""
 MAX_IMAGES_BYTES = 2 * 1024 * 1024 * 1024
 """Disk bound on the page PNGs of one document: a small file can declare thousands of picture pages."""
 _PDFIUM_LOCK = threading.Lock()
@@ -254,19 +252,17 @@ def extract_pdf_pages(
 def _check_images(page: pdfium.PdfPage) -> None:
     """Refuse a page whose images pdfium might drop. Reads the declared sizes only (nothing is decoded),
     images inside form XObjects included."""
-    large = 0
+    total = 0
     objects = cast(Callable[..., Any], page.get_objects)  # pyright: ignore[reportUnknownMemberType]
     for image in objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
         try:
             width, height = cast(pdfium.PdfImage, image).get_px_size()
         except pdfium.PdfiumError:
             continue  # no readable size: nothing to decode either
-        pixels = width * height
-        if pixels >= LARGE_IMAGE_PIXELS:
-            large += pixels
-        if large > MAX_EMBEDDED_IMAGE_PIXELS:
+        total += width * height
+        if total > MAX_EMBEDDED_IMAGE_PIXELS:
             raise EmbeddedImageTooLargeError(
-                f"a page holds images of {large} pixels (limit {MAX_EMBEDDED_IMAGE_PIXELS})"
+                f"a page holds images of {total} pixels (limit {MAX_EMBEDDED_IMAGE_PIXELS})"
             )
 
 
