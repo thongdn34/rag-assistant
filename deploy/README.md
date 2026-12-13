@@ -223,6 +223,20 @@ succeeded, so a wrong key or a damaged dump leaves the live database as it was (
 copy). `api` and `mcp` are stopped for the swap. A backup taken before a schema upgrade is migrated when the api starts.
 The files archive is unpacked over the current files.
 
+**A restore also brings back who had access when the backup was made.** Before `api` and `mcp` start again the script
+upgrades the schema and runs `manage_users revoke --all`, so every company user signs in again (if that step fails,
+both stay stopped). It cannot know the rest: **an account disabled after the backup is enabled again.** The script
+prints who was disabled just before the restore. Disable each of them again, and anyone else your leaver record
+(Entra) names since the backup date:
+
+```bash
+dcp exec api python -m scripts.manage_users list
+dcp exec api python -m scripts.manage_users disable <username>
+```
+
+An account that did not exist yet when the backup was made cannot be disabled here until it signs in again: disable
+it in Entra.
+
 Uptime: set the repository variable `DEMO_URL` (`gh variable set DEMO_URL --body https://agent.example.com`);
 `.github/workflows/uptime.yml` then checks `/api/healthz` every 15 minutes and GitHub emails you when it fails.
 
@@ -358,7 +372,7 @@ periods are in `docs/governance/pii-retention-policy.md`, a draft: get them appr
 |---|---|
 | `RETENTION_CHAT_DAYS` | idle conversations: messages, run steps, run events, feedback, checkpoints |
 | `RETENTION_CHECKPOINT_DAYS` | agent checkpoints of older runs |
-| `RETENTION_MEETING_DAYS` | meetings with their recordings and transcripts |
+| `RETENTION_MEETING_DAYS` | meetings: transcripts and minutes (recordings are never kept) |
 | `RETENTION_ERP_SCREENSHOT_DAYS` | screenshots of ERP entries |
 | `RETENTION_AUDIT_DAYS` | audit rows and ERP entry records (0 or at least 90) |
 
@@ -375,7 +389,8 @@ In the first weeks of a quarter, for the quarter before:
 make review QUARTER=2027-Q1 COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
 ```
 
-It writes `reviews/2027-Q1.md` (not committed: it holds names) from the database: accounts and their flags, what each
+It writes `reviews/2027-Q1.md` (not committed: it holds names), and refuses when that file is there already, so a
+signed report is never written over: move it away to make a new one. The report is made from the database: accounts and their flags, what each
 role may do, checks that no write ran without its approval, audit counts and a sample, learned skills, settings in
 force. Read it, decide on every flag, sign it and keep it in the company's records. `make` reports an error when a
 check failed (the file is still written). A report marked `INCOMPLETE` does not cover the whole quarter and is not a
@@ -492,6 +507,10 @@ from the role and the projects. The department and project codes must exist in t
 dcp up -d --build
 dcp exec api python -m scripts.seed        # departments, projects and the fictional seed data
 ```
+
+Use an empty database. The api refuses to start with company sign-on on one that demo accounts have used and no
+company user has signed in to (`docker compose logs api` says so); the public demo's database is such a one until
+it is reset.
 
 The seed also adds the three demo user rows; they cannot sign in here. It is fictional data: a deployment with a
 company's own departments and projects needs its own way to create them, which this repository does not have.
