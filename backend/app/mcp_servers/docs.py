@@ -11,8 +11,9 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult
 from pydantic import Field
 
-from app.contracts.service import citable_hits, compare_contract, findings_data, render_text
-from app.core.errors import AccessDenied, InvalidInput, NotFound
+from app.audit import record
+from app.contracts.service import BudgetSpent, citable_hits, compare_contract, findings_data, render_text
+from app.core.errors import AccessDenied, Conflict, InvalidInput, NotFound
 from app.core.fencing import UNTRUSTED_NOTICE, fence_document
 from app.extraction.service import readable_document
 from app.mcp_servers.common import McpContext, ToolCall, ToolOutput, ToolRunner, new_server
@@ -173,12 +174,25 @@ def build_docs_server(runner: ToolRunner) -> FastMCP:
 
         async def handler(call: ToolCall) -> ToolOutput:
             template = (template_id or "").strip()
-            comparison = await compare_contract(
-                call.session,
-                call.ctx,
-                _uuid(document_id, "document_id"),
-                _uuid(template, "template_id") if template else None,
-            )
+            try:
+                comparison = await compare_contract(
+                    call.session,
+                    call.ctx,
+                    _uuid(document_id, "document_id"),
+                    _uuid(template, "template_id") if template else None,
+                )
+            except BudgetSpent as exc:
+                await record(
+                    call.session,
+                    source="mcp",
+                    ctx=call.ctx,
+                    event="budget_block",
+                    tool="docs.compare_contract",
+                    run_id=call.run_id,
+                    detail="daily budget",
+                )
+                await call.session.commit()  # the runner rolls back when the handler raises
+                raise Conflict(exc.message) from exc
             data: dict[str, Any] = {
                 "contract_id": str(comparison.contract.id),
                 "template_id": str(comparison.template.id),

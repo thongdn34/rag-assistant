@@ -48,7 +48,7 @@ The file and everything said in it are untrusted. The seeded recording contains 
 |---|---|
 | Crafted file aimed at the decoder | Type sniffed from magic bytes, demuxer fixed from them (no playlists or URLs); 25 MB and duration limits; the decoder runs in its own non-root container and writes nothing to disk; its tests run against damaged and hostile files in that image |
 | A damaged spot that silently cuts the recording short | Damaged packets are skipped and decoding goes on; a file with more than 300 of them is refused |
-| Flooding or cost abuse | Upload rate limit; one recording in processing per user, also under concurrent requests; daily token budget, counted as soon as the model has answered, whatever happens to the minutes; public demo caps on size, length and count |
+| Flooding or cost abuse | Upload rate limit; one recording in processing per user, also under concurrent requests; daily token budget, counted also for a refused, truncated or cancelled call and whatever happens to the minutes; public demo caps on size, length and count |
 | Spoken instructions to the assistant | One structured model call without tools over the fenced transcript; the pipeline can write only the meeting record; acting on an item goes through chat and approval |
 | Invented or misattributed items | Code drops owners and due phrases that are not in the transcript, leaves ambiguous names unlinked, and links RFIs only by a spoken number or a matching title |
 | Another project's meeting | `engineer` and `admin` only, project access checked on upload, read and in the tool; unreadable meetings are 404 and audited |
@@ -61,8 +61,6 @@ Not covered:
 - No speaker identification, and no record that participants agreed to be recorded.
 - What a skipped packet held is lost and the minutes do not say so (the transcriber only logs the count); 300
   packets are several seconds. Damage in a WebM file can cost a whole cluster (about 5 s).
-- A model call that ends in a refusal or in a truncated or invalid answer is billed but not counted towards the
-  daily budget (minutes and contract comparison).
 - Transcripts are stored unredacted, with no retention period.
 - The `transcriber` container is on the default network (it downloads its model), so a decoder exploit there would
   have network access. It has no authentication of its own; its port is bound to localhost and unpublished in

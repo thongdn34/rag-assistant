@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.audit import daily_budget_spent, record_usage
+from app.audit import DAILY_BUDGET_BLOCKED, daily_budget_spent, usage_counter
 from app.contracts.mock import mock_contract_judgement
 from app.contracts.schema import ClauseJudgement, ContractJudgement, Severity
 from app.contracts.segment import (
@@ -54,7 +54,6 @@ SNIPPET_CHARS = 240
 MAX_UNCHECKED_LINES = 12
 NO_TEMPLATE = "Chưa có mẫu hợp đồng thầu phụ của công ty mà bạn được xem."
 NO_CLAUSES = "Không tách được điều khoản (cần tiêu đề dạng “Điều N. …”) trong tài liệu “{title}”."
-BUDGET_SPENT = "Đã hết ngân sách token trong ngày; vui lòng so sánh hợp đồng vào ngày mai."
 JUDGE_FAILED = "Không đánh giá được sai lệch lúc này; vui lòng thử lại sau."
 UNJUDGED = "Chưa có nhận định tự động; hãy đối chiếu thủ công."
 TOO_LONG = "Điều khoản quá dài để đánh giá tự động; hãy đối chiếu thủ công."
@@ -82,6 +81,14 @@ MAX_PASSAGE_CHARS = 8_000
 CUT_NOTE = "\n[… đã lược bớt; mở trang được trích dẫn để đọc đầy đủ]"
 NOTE_PREFIX = "Nhận định so sánh:"
 _SEVERITY_ORDER: dict[Severity, int] = {"high": 0, "medium": 1, "low": 2}
+
+
+class BudgetSpent(Conflict):
+    """The daily token budget leaves no model call; the tool audits it as `budget_block`."""
+
+    def __init__(self) -> None:
+        super().__init__(DAILY_BUDGET_BLOCKED)
+
 
 SYSTEM = """\
 You review a Vietnamese construction subcontract (hợp đồng thầu phụ) against the company's standard \
@@ -279,7 +286,7 @@ async def compare_contract(
     judged: dict[str, ClauseJudgement] = {}
     if sent:
         if await daily_budget_spent(session):
-            raise Conflict(BUDGET_SPENT)
+            raise BudgetSpent
         await session.commit()  # nothing held open during the model call
         try:
             result = await generate_structured(
@@ -289,11 +296,11 @@ async def compare_contract(
                 schema=ContractJudgement,
                 context={"items": _mock_items(sent)},
                 llm=llm,
+                # Counted apart from `session`: a failed call rolls that back, and it was billed all the same.
+                on_usage=usage_counter(lambda: AsyncSession(session.bind)),
             )
         except LLMError as exc:
             raise Conflict(JUDGE_FAILED) from exc
-        await record_usage(session, result.tokens_in + result.tokens_out)
-        await session.commit()  # billed
         judged = {j.key: j for j in result.value.judgements if j.key in sent}
 
     findings = [
