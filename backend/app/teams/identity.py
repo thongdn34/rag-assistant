@@ -49,16 +49,18 @@ def directory_sender(issuer: str, max_age: timedelta) -> SenderLookup:
         if object_id:
             row = (
                 await session.execute(
-                    select(User.id, User.directory_synced_at).where(
+                    select(User.id, User.disabled_at, User.directory_synced_at).where(
                         User.external_issuer == issuer, User.external_id == object_id
                     )
                 )
             ).one_or_none()
-        ctx = None if row is None else await load_user_context(session, row[0])
-        if row is None or ctx is None:
+        if row is None:
             return Lookup(None, "no active user")
-        if not directory_fresh(row[1], now=datetime.now(UTC), max_age=max_age):
+        user_id, disabled_at, synced_at = row
+        # Never read, or read too long ago (also after `revoke`, or `disable` then `enable`): sign in again.
+        if disabled_at is None and not directory_fresh(synced_at, now=datetime.now(UTC), max_age=max_age):
             return Lookup(None, "web sign-in too old", stale=True)
-        return Lookup(ctx)
+        ctx = await load_user_context(session, user_id)
+        return Lookup(ctx) if ctx else Lookup(None, "no active user")
 
     return lookup

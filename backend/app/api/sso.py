@@ -2,7 +2,8 @@
 the api, then an opaque session cookie.
 
 Failures send the browser back to the portal's login page with one of a fixed set of codes; nothing the
-identity provider or the query string says is repeated.
+identity provider or the query string says is repeated. A refused callback is logged and audited with a fixed
+reason of ours.
 """
 
 import hmac
@@ -16,11 +17,13 @@ from pydantic import BaseModel
 
 from app.api import cookies
 from app.api.deps import DbSession, require_same_origin
-from app.api.limits import limit_login
+from app.api.limits import client_address, over_login_limit
+from app.audit import record
 from app.auth.oidc import OidcClient, OidcError, OidcUnavailable
-from app.auth.provision import SignInRefused, identity_from_claims, sign_in
+from app.auth.provision import REFUSALS_PER_MINUTE, SignInRefused, identity_from_claims, sign_in
 from app.auth.sessions import create_session, delete_session
 from app.core.logging import get_logger
+from app.core.ratelimit import limiter
 from app.core.security import FLOW_TTL, LoginFlow, TokenError, create_flow_token, decode_flow_token
 from app.core.settings import get_settings
 from app.policy import DirectoryMap, grants_from_claims
@@ -29,7 +32,7 @@ log = get_logger(__name__)
 
 router = APIRouter(tags=["auth"])
 
-LoginError = Literal["failed", "no_role", "disabled", "unavailable"]
+LoginError = Literal["failed", "no_role", "disabled", "unavailable", "busy"]
 MAX_PARAMETER_CHARS = 4096
 
 
@@ -66,8 +69,21 @@ def _failed(error: LoginError) -> RedirectResponse:
     return response
 
 
-@router.get("/auth/oidc/login", dependencies=[Depends(limit_login)])
-async def oidc_login(oidc: Oidc) -> RedirectResponse:
+async def _refused(session: DbSession, request: Request, reason: str) -> RedirectResponse:
+    """A callback that cannot be trusted. Nobody is identified yet, so the audit rows are capped per client
+    address; `reason` is one of our own strings, never a value that was sent."""
+    log.warning("oidc_callback_refused", reason=reason)
+    if limiter.hit(f"sso-callback-refused:{client_address(request)}", REFUSALS_PER_MINUTE) is None:
+        detail = f"oidc callback: {reason}"
+        await record(session, source="api", ctx=None, event="access_denied", detail=detail)
+        await session.commit()
+    return _failed("failed")
+
+
+@router.get("/auth/oidc/login")
+async def oidc_login(request: Request, oidc: Oidc) -> RedirectResponse:
+    if over_login_limit(request, "sso-login"):
+        return _failed("busy")
     flow = LoginFlow(
         state=secrets.token_urlsafe(32), nonce=secrets.token_urlsafe(32), verifier=secrets.token_urlsafe(64)
     )
@@ -82,10 +98,12 @@ async def oidc_login(oidc: Oidc) -> RedirectResponse:
     return response
 
 
-@router.get("/auth/oidc/callback", dependencies=[Depends(limit_login)])
+@router.get("/auth/oidc/callback")
 async def oidc_callback(
     request: Request, session: DbSession, oidc: Oidc, directory: Directory
 ) -> RedirectResponse:
+    if over_login_limit(request, "sso-callback"):
+        return _failed("busy")
     settings = get_settings()
     # Read by hand: a validation error would repeat the value in the response.
     state = request.query_params.get("state", "")
@@ -93,13 +111,11 @@ async def oidc_callback(
     try:
         flow = decode_flow_token(cookies.read_flow(request, settings))
     except TokenError:
-        return _failed("failed")
+        return await _refused(session, request, "no sign-in in progress")
     if not hmac.compare_digest(state.encode(), flow.state.encode()):
-        log.warning("oidc_callback_refused", reason="state")
-        return _failed("failed")
+        return await _refused(session, request, "state")
     if not code or len(code) > MAX_PARAMETER_CHARS:
-        log.warning("oidc_callback_refused", reason="no code")
-        return _failed("failed")
+        return await _refused(session, request, "no code")
     try:
         token = await oidc.exchange_code(code, flow.verifier)
         claims = await oidc.validate_id_token(token, nonce=flow.nonce)
@@ -107,8 +123,7 @@ async def oidc_callback(
         log.warning("oidc_unavailable", reason=str(exc))
         return _failed("unavailable")
     except OidcError as exc:
-        log.warning("oidc_callback_refused", reason=str(exc))
-        return _failed("failed")
+        return await _refused(session, request, str(exc))
     identity = identity_from_claims(oidc.issuer, claims, settings.oidc_employee_claim)
     try:
         ctx = await sign_in(session, identity, grants_from_claims(claims, directory))

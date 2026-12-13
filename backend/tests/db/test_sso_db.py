@@ -7,7 +7,7 @@ The module has its own database (SSO users must not leak into the other modules'
 import asyncio
 import os
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -38,7 +38,7 @@ from app.core.ratelimit import limiter
 from app.core.security import FLOW_AUDIENCE, create_service_token, create_user_token
 from app.core.settings import get_settings
 from app.main import check_database_fits_sign_on, create_app
-from app.models import AuditLog, AuthSession, Document, Employee, Message, Rfi, Run, User
+from app.models import AuditLog, AuthSession, Conversation, Document, Employee, Message, Rfi, Run, User
 from app.policy import UserContext
 from app.teams.identity import directory_sender
 from app.teams.service import SIGN_IN_AGAIN, UNKNOWN_USER, TeamsAdapter
@@ -733,13 +733,9 @@ async def test_the_mcp_servers_refuse_the_token_of_a_closed_account(
     assert refused.isError
 
 
-async def test_teams_knows_only_the_directory_users_who_signed_in_recently(
-    sso: Sso, make_service: ServiceFactory, session: AsyncSession
-) -> None:
-    async with sso.signed_in("engineer"):
-        pass
-    oid = sso.idp.users["engineer"]["oid"]
-    service = make_service()
+def _teams(sso: Sso, service: AgentService) -> Callable[[str], Awaitable[str]]:
+    """A Teams adapter with SSO lookup; the returned function sends one message as `sender`'s object id and
+    gives back what the bot posted."""
     connector = FakeConnector()
     tenant = sso.idp.tenant_id
     sso.app.dependency_overrides[get_agent_service] = lambda: service
@@ -763,6 +759,17 @@ async def test_teams_knows_only_the_directory_users_who_signed_in_recently(
         await asyncio.gather(*list(service._runs.values()))
         return "\n".join(connector.texts(chat))
 
+    return say
+
+
+async def test_teams_knows_only_the_directory_users_who_signed_in_recently(
+    sso: Sso, make_service: ServiceFactory, session: AsyncSession
+) -> None:
+    async with sso.signed_in("engineer"):
+        pass
+    oid = sso.idp.users["engineer"]["oid"]
+    say = _teams(sso, make_service())
+
     answered = await say(oid)
     assert answered and UNKNOWN_USER not in answered and SIGN_IN_AGAIN not in answered
     # An SSO deployment has no user map: a demo account or a stranger's object id gets nothing.
@@ -779,3 +786,99 @@ async def test_teams_knows_only_the_directory_users_who_signed_in_recently(
         pass
     await manage_users.disable(session, "an.nguyen@mhc.example")
     assert await say(oid) == UNKNOWN_USER
+
+
+# --- what the review of the sign-on found ----------------------------------------------------------
+
+
+async def test_disable_then_enable_needs_a_new_web_sign_in_before_teams(
+    sso: Sso, make_service: ServiceFactory, session: AsyncSession
+) -> None:
+    async with sso.signed_in("engineer"):
+        pass
+    say = _teams(sso, make_service())
+    oid = sso.idp.users["engineer"]["oid"]
+    await manage_users.disable(session, "an.nguyen@mhc.example")
+    await manage_users.enable(session, "an.nguyen@mhc.example")
+    assert await say(oid) == SIGN_IN_AGAIN
+    async with sso.signed_in("engineer"):
+        pass
+    answered = await say(oid)
+    assert answered and answered not in (SIGN_IN_AGAIN, UNKNOWN_USER)
+
+
+async def test_a_sign_in_over_the_rate_limit_goes_back_to_the_login_page(
+    sso: Sso, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RATE_LIMIT_LOGIN", "1")
+    get_settings.cache_clear()
+    limiter.reset()
+    async with sso.browser() as client:
+        # Starting and finishing a sign-in are counted apart: one of each fits a limit of one.
+        path = await sso.authorize(client, "engineer")
+        assert (await client.get(path)).headers["location"] == f"{PORTAL}/chat"
+        for route in ("/auth/oidc/login", path):
+            response = await client.get(route)
+            assert response.status_code == 302, response.text
+            assert response.headers["location"] == f"{PORTAL}/login?error=busy"
+            assert response.headers["cache-control"] == "no-store"
+
+
+async def test_a_refused_callback_leaves_an_audit_row_without_what_was_sent(
+    sso: Sso, session: AsyncSession
+) -> None:
+    await session.execute(delete(AuditLog).where(AuditLog.detail.like("oidc callback:%")))
+    await session.commit()
+    async with sso.browser() as client:
+        await client.get("/auth/oidc/login")
+        forged = {"state": "forged-state-marker", "code": "forged-code-marker"}
+        await client.get("/auth/oidc/callback", params=forged)
+        for tamper in ({"aud": "another-app"}, {"nonce": "replayed"}, {"tid": str(uuid.uuid4())}):
+            sso.idp.tamper = tamper
+            await sso.sign_in(client, "admin")
+    rows = await _audit(session, "access_denied", "oidc callback:")
+    details = [row.detail or "" for row in rows]
+    assert len(details) == 4, details
+    for reason in ("state", "InvalidAudienceError", "nonce does not match", "another tenant"):
+        assert any(reason in detail for detail in details), (reason, details)
+    assert not [detail for detail in details if "marker" in detail]
+    assert all(row.user_id is None and row.args_redacted is None for row in rows)
+
+    # One address cannot fill the log: the rows are capped, the answers are not changed.
+    async with sso.browser() as client:
+        for _ in range(8):
+            response = await client.get("/auth/oidc/callback", params={"state": "s", "code": "c"})
+            assert response.headers["location"] == f"{PORTAL}/login?error=failed"
+    assert len(await _audit(session, "access_denied", "oidc callback:")) == 5
+
+
+@pytest.mark.parametrize("activity_of", ["conversation", "run", "document"])
+async def test_company_sign_on_does_not_start_on_a_used_demo_database(
+    sso: Sso, session: AsyncSession, activity_of: str
+) -> None:
+    settings = get_settings()
+    await check_database_fits_sign_on(settings, sso.sessionmaker)  # seeded and unused is fine
+    visitor = await session.scalar(select(User.id).where(User.username == "an.nguyen"))
+    assert visitor is not None
+    row: Conversation | Run | Document
+    if activity_of == "conversation":
+        row = Conversation(user_id=visitor, title="a visitor's question")
+    elif activity_of == "run":
+        row = Run(user_id=visitor, status="completed")
+    else:
+        row = Document(
+            title="a visitor's file", filename="a.pdf", mime="application/pdf", doc_type="spec",
+            acl_group="all-staff", uploaded_by=visitor,
+        )  # fmt: skip
+    session.add(row)
+    await session.commit()
+    try:
+        with pytest.raises(RuntimeError, match="demo"):
+            await check_database_fits_sign_on(settings, sso.sessionmaker)
+        # A database that company users already work in is not a demo's: a stray row does not stop it.
+        async with sso.signed_in("hr"):
+            pass
+        await check_database_fits_sign_on(settings, sso.sessionmaker)
+    finally:
+        await session.delete(row)
+        await session.commit()
