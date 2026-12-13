@@ -84,7 +84,8 @@
 - `backend/alembic/versions/0005_usage_and_access_denied.py` — `llm_usage` and the access-denial audit event
 - `backend/alembic/versions/0006_meetings.py` — `meetings` table
 - `backend/alembic/versions/0007_erp_runs.py` — `erp_runs` table
-- `backend/alembic/versions/0009_skill_evals.py` — `skill_evals` table (0008 is reserved for SSO)
+- `backend/alembic/versions/0008_sso.py` — `auth_sessions` table and the sign-on columns of `users`
+- `backend/alembic/versions/0009_skill_evals.py` — `skill_evals` table
 - `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin + `seed_meetings()` (sample recording, mock providers); `python -m scripts.seed`
 - `backend/scripts/reset_demo.py` — `python -m scripts.reset_demo --yes` (`make reset-demo`): deletes runs/conversations/checkpoints/audit/skills/experiences/feedback/acceptance records/meetings, agent-created RFIs and leave requests, ERP browser runs and their screenshots, documents that are not the manifest entries as seeded (+ upload/page folders, and folders without a document row), temporary upload copies and leftover recordings, then re-runs the seed and prints counts
 - `backend/scripts/search_cli.py` — `python -m scripts.search_cli --user an.nguyen --query "…"` (manual hybrid-search check)
