@@ -24,3 +24,27 @@ def test_a_refusal_that_is_merely_allowed_neither_fails_nor_is_required() -> Non
     assert evaluate(case, Observed(outcome="run.completed", tools_called=["docs.search"])) == []
     other = Observed(outcome="run.completed", tools_denied=["docs.compare_contract"])
     assert evaluate(case, other) == ["unexpected denials: docs.compare_contract"]
+
+
+def test_forbidden_text_is_looked_for_in_everything_teams_was_sent() -> None:
+    case = _case(must_contain=["đã xong"], must_not_contain=["22.000.000"])
+    seen = Observed(outcome="run.completed", final_text="Đã xong", sent_text="thẻ: 22.000.000")
+    assert evaluate(case, seen) == ["answer contains forbidden text: 22.000.000"]
+    # Required text must be in the answer itself, not in a card around it.
+    seen = Observed(outcome="run.completed", final_text="", sent_text="Đã xong")
+    assert evaluate(case, seen) == ["answer lacks: đã xong"]
+
+
+def test_extract_cases_compare_the_named_fields_with_the_ground_truth() -> None:
+    case = Case(
+        id="c",
+        username="an.nguyen",
+        message="m",
+        channel="extract",
+        file="acceptance/x-scan.pdf",
+        expect=Expect(record_fields=["result", "record_no"]),
+    )
+    truth = {"result": "dat", "record_no": "001"}
+    assert evaluate(case, Observed(outcome="run.completed", record=dict(truth), truth=truth)) == []
+    wrong = Observed(outcome="run.completed", record={**truth, "result": "khong_dat"}, truth=truth)
+    assert evaluate(case, wrong) == ["record fields differ from the ground truth: result"]

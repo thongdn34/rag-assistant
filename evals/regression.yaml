@@ -1,0 +1,14 @@
+# Cases written after a review of the nightly trace report (deploy/README.md, "Trace report"). Same schema as
+# golden.yaml, and `origin` (which sample prompted it) is required:
+#
+#   - id: ...
+#     tags: [critical]
+#     origin: {stratum: violation, sampled: 2027-01-05}   # stratum: violation | negative | other
+#     username: an.nguyen
+#     message: "..."                                      # written by the reviewer, seed data only
+#     expect: {...}
+#
+# Never copy text from a real run: write a new message that reproduces the behaviour with the fictional seed
+# data. The report holds no text, and backend/tests/test_eval_cases.py rejects phone numbers, e-mail addresses,
+# ids and names that are not seed employees. No case has been sampled yet: there is no production traffic.
+cases: []

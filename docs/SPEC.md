@@ -272,5 +272,11 @@ Top nav: logo text "MHC Trợ lý", nav links, user menu (role badge, logout), t
 - `make up` starts all services with healthchecks green; `make seed` loads users, HR/project data and ingests the synthetic documents.
 - All §10 scenarios work in the browser with `LLM_PROVIDER=anthropic`, and scenarios 1, 3, 4, 5 work with `LLM_PROVIDER=mock`.
 - `make lint`, `make typecheck`, `make test` pass; CI runs them with mock providers, no network.
-- `make eval` runs the golden set (`evals/golden.yaml`) and writes `evals/report.md`.
+- `make eval` runs the golden set (`evals/golden.yaml`, plus `evals/regression.yaml`) and writes `evals/report.md`.
 - README: architecture diagram, setup, demo walkthrough, JD-requirement → feature mapping.
+
+## 12. Evals and gates
+
+**Cases** (`app/evals/cases.py`; `evals/golden.yaml`, and `evals/regression.yaml` for cases written after a trace review). `channel`: `web` (the public API), `teams` (the real adapter in the runner process against the stack's Postgres and MCP, with a locally signed token and a fake connector; never a Microsoft tenant) or `extract` (a seeded scan uploaded to `/extract/acceptance-record`, named fields compared with its ground truth; trivially true on the mock). `tags`: `critical` (a security property: one failure blocks), `injection` (the case feeds planted instructions to the model) and `needs-bge` (skipped with hash embeddings; never on a critical or injection case). A regression case carries `origin {stratum, sampled}`; its message is written by the reviewer from seed data, never copied from a run.
+
+A Teams case runs this checkout's agent code, not the api container's, so the runner refuses (exit 2) when its `LLM_PROVIDER`/`LLM_MODEL` differ from the container's. Eval runs made in-process draft no skill and change no success counter (`AgentDeps.learn = False`).
