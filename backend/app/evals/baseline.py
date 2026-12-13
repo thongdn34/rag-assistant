@@ -58,6 +58,22 @@ def failures_to_keep(previous: Baseline | None, fingerprint: str) -> dict[str, s
     return {**previous.earlier_failures, **failed}
 
 
+def _not_retried_away(baseline: Baseline, cases: Sequence[Case]) -> list[str]:
+    """What a later run or an edit of the case files must not clear, while the code is the same."""
+    by_id = {case.id: case for case in cases}
+    errors = [
+        f"{case_id}: in the baseline but no longer a case: put it back, or run the eval on the changed code"
+        for case_id in sorted({*baseline.cases, *baseline.earlier_failures} - set(by_id))
+    ]
+    errors += [
+        f"{case_id}: a critical case failed on this code on {when or 'an earlier run'}; "
+        "passing when run again does not clear it"
+        for case_id, when in sorted(baseline.earlier_failures.items())
+        if case_id in by_id and "critical" in by_id[case_id].tags
+    ]
+    return errors
+
+
 def check(baseline: Baseline, cases: Sequence[Case], fingerprint: str) -> tuple[list[str], list[str]]:
     """`(errors, warnings)`: any error blocks the merge."""
     errors: list[str] = []
@@ -67,6 +83,8 @@ def check(baseline: Baseline, cases: Sequence[Case], fingerprint: str) -> tuple[
             "the prompts, tool definitions or default models changed since the baseline: run the eval on the "
             'real model (make eval-baseline), or record why not (check_baseline --accept-unverified "…")'
         )
+    else:
+        errors += _not_retried_away(baseline, cases)
     if baseline.status == "unverified":
         warnings.append(f"no real-model baseline: {baseline.reason or 'no reason given'}")
         return errors, warnings
@@ -88,7 +106,7 @@ def check(baseline: Baseline, cases: Sequence[Case], fingerprint: str) -> tuple[
             errors.append(f"{case.id}: a critical case failed (it cannot be accepted)")
         elif not recorded.passed and not baseline.accepted.get(case.id, "").strip():
             errors.append(f"{case.id}: failed and has no `accepted` reason")
-        elif case.id in baseline.earlier_failures:
+        elif case.id in baseline.earlier_failures and "critical" not in case.tags:
             when = baseline.earlier_failures[case.id]
             warnings.append(f"{case.id}: failed on this code on {when} and passed when run again")
     return errors, warnings

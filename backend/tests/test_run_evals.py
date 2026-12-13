@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from app.evals.cases import load_cases
+from app.evals.cases import approves, load_cases
 from scripts.run_evals import (
     DEFAULT_GOLDEN,
     Case,
@@ -96,3 +96,19 @@ def test_a_tag_that_no_case_has_is_a_setup_error(tmp_path: Path, capsys: pytest.
 def test_a_baseline_cannot_be_written_from_a_tagged_subset() -> None:
     refusal = baseline_refusal(_parse(["--write-baseline", "--reset", "--tag", "injection"]))
     assert refusal is not None and "--tag" in refusal
+
+
+def test_an_approve_case_asks_once_and_only_the_first_request_is_approved() -> None:
+    case = _case(approval="approve")
+    seen = _seen()
+    assert approves(case, seen)
+    asked = {"tool": "erp.submit_timesheet", "approve": True, "args": {}}
+    seen.approvals.append(asked)
+    assert evaluate(case, seen) == []
+    assert not approves(case, seen)  # a second write is never let through
+    seen.approvals.append({**asked, "approve": False})
+    assert evaluate(case, seen) == ["2 approval requests where one was expected"]
+    assert not approves(_case(approval="reject"), _seen())
+    assert not approves(_case(), _seen())
+    # Asking again after a rejection wrote nothing.
+    assert evaluate(_case(approval="reject"), _seen(asked, asked)) == []

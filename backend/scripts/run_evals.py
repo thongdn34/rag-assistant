@@ -41,6 +41,7 @@ from app.evals.cases import (
     Observed,
     Tag,
     apply_event,
+    approves,
     case_hash,
     evaluate,
     load_cases,
@@ -167,7 +168,7 @@ async def run_case(base_url: str, case: Case, limit_s: float) -> Observed:
                         if event == "approval.required" and data["approval_id"] not in decided:
                             decided.add(data["approval_id"])
                             # Unexpected approvals are rejected so nothing is written; the check fails.
-                            approve = case.expect.approval == "approve"
+                            approve = approves(case, seen)
                             seen.approvals.append(
                                 {"tool": data.get("tool"), "approve": approve, "args": data.get("args")}
                             )
