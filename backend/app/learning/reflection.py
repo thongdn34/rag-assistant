@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.audit import daily_budget_spent, record_usage
 from app.core.logging import get_logger
 from app.embeddings import Embeddings
 from app.learning.retrieval import cosine_distance, embed_passage, skill_text
@@ -302,6 +303,9 @@ async def reflect(
 ) -> DraftedSkill | None:
     if not record.eligible:
         return None
+    async with session_factory() as session:
+        if await daily_budget_spent(session):
+            return None
     result = await generate_structured(
         model="light",
         system=reflection_system_prompt(),
@@ -310,6 +314,9 @@ async def reflect(
         context={"run_id": str(record.run_id), "tools": ",".join(step.tool for step in record.steps)},
         llm=llm,
     )
+    async with session_factory() as session:
+        await record_usage(session, result.tokens_in + result.tokens_out)
+        await session.commit()
     value = result.value
     name = _clip(value.name, 120)
     steps_md = value.steps_md.strip()

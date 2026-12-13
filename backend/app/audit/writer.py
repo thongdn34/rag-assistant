@@ -12,7 +12,7 @@ from app.policy import UserContext, redact, redact_text
 
 AuditSource = Literal["api", "mcp"]
 AuditEvent = Literal[
-    "login", "tool_call", "tool_denied", "approval", "upload", "admin_action", "budget_block"
+    "login", "tool_call", "tool_denied", "approval", "upload", "admin_action", "budget_block", "access_denied"
 ]
 
 

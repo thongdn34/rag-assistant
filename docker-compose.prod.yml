@@ -10,6 +10,9 @@ x-prod-backend-env: &prod-backend-env
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
   JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
   CORS_ORIGINS: https://${DOMAIN:?set DOMAIN in .env}
+  # Safe defaults for a public host: set PUBLIC_DEMO=false only behind a VPN or identity-aware proxy.
+  PUBLIC_DEMO: ${PUBLIC_DEMO:-true}
+  DAILY_TOKEN_BUDGET: ${DAILY_TOKEN_BUDGET:-500000}
 
 services:
   postgres:

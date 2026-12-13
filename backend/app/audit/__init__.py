@@ -9,6 +9,7 @@ from app.audit.cost import (
     department_tokens_used,
     is_over_budget,
 )
+from app.audit.usage import daily_budget_spent, record_usage
 from app.audit.writer import AuditEvent, AuditSource, canonical_json, record, result_hash
 
 __all__ = [
@@ -20,8 +21,10 @@ __all__ = [
     "budget_status",
     "canonical_json",
     "cost_usd",
+    "daily_budget_spent",
     "department_tokens_used",
     "is_over_budget",
     "record",
+    "record_usage",
     "result_hash",
 ]

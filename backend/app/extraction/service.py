@@ -21,6 +21,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit import record_usage
 from app.core.errors import AccessDenied, Conflict, InvalidInput, NotFound
 from app.core.fencing import UNTRUSTED_NOTICE, fence_document
 from app.core.logging import get_logger
@@ -193,6 +194,7 @@ async def extract_acceptance_record(
             else "Không tìm thấy ngày nghiệm thu."
         )
 
+    await record_usage(session, result.tokens_in + result.tokens_out)
     haystack = normalize(full_text)
     for name in confidences:
         if not _field_found(name, reading, parsed_date, haystack):

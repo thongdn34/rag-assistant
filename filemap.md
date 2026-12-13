@@ -16,7 +16,7 @@
 - `backend/app/core/db.py` — lazy async engine, session factory, `get_session`, `ping_db`
 - `backend/app/api/health.py` — `/healthz` router (`get_db_ping` dependency for tests)
 - `backend/app/api/deps.py` — FastAPI deps: `get_db`, `get_session_factory` (background tasks), `current_user` (401), `require_role(*roles)` (403), `load_user_context`
-- `backend/app/api/auth.py` — `POST /auth/demo-login`, `GET /me` (`UserOut`)
+- `backend/app/api/auth.py` — `POST /auth/demo-login` (admin password in a public demo), `GET /auth/demo-config`, `GET /me` (`UserOut`)
 - `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`, optional approval claim `approved_tool` + `approval_id` + `approved_args_sha256`); `args_sha256` (canonical JSON digest)
 - `backend/app/core/ratelimit.py` — in-memory sliding-window `limiter`; `backend/app/api/limits.py` — `limit_login` (per IP), `limit_chat`, `limit_upload` (per user) dependencies → 429
 - `backend/app/core/errors.py` — domain errors (`AccessDenied`, `NotFound`, `InvalidInput`, `Conflict`) mapped to REST statuses / MCP error codes
@@ -97,7 +97,8 @@
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
 - `web/next.config.ts` — standalone output, `cacheComponents: false` (client-rendered portal), Tailwind turbopack loader
 - `web/src/app/` — `layout.tsx` (Inter + vi subset, `lang="vi"`), `providers.tsx` (next-themes, QueryClient, AuthProvider, Tooltip, sonner Toaster), `globals.css` (design tokens light/dark incl. `--warning`/`--chart-bar`, focus ring, `.markdown`), `page.tsx` (redirect to `/chat`)
-- `web/src/app/login/page.tsx` — demo login: three hardcoded user cards → `POST /auth/demo-login`
+- `web/src/app/login/page.tsx` — demo login: three hardcoded user cards → `POST /auth/demo-login` (admin password form in a public demo)
+- `web/src/components/app-shell/public-demo-notice.tsx`, `web/src/lib/auth/demo-config.ts` — public demo warning banner and `GET /auth/demo-config` hook
 - `web/src/app/(portal)/` — authenticated shell (`layout.tsx`: `RequireAuth` + `TopBar`); `chat/layout.tsx` hosts `ChatWorkspace` (pages `chat/page.tsx`, `chat/[conversationId]/page.tsx` render nothing), `documents/`, `extract/` (`ExtractPage`) and `admin/` (`AdminConsole` in Suspense; redirects non-admins to `/chat`)
 - `web/src/components/app-shell/` — `top-bar.tsx` (logo, nav, active underline), `user-menu.tsx`, `theme-toggle.tsx`, `require-auth.tsx` (client guard → `/login`)
 - `web/src/components/chat/` — `chat-workspace.tsx` (3 columns ≥1280 px, Sheets below; send, approvals, selection), `use-run-streams.ts` (SSE run views keyed by run id), `turns.ts` (messages → turns, phases), `assistant-turn.tsx` (bubbles, streamed text, status line, citation chips), `markdown.tsx` (react-markdown + GFM, no raw HTML, `[n]` → superscript buttons), `approval-card.tsx`, `trace-panel.tsx`, `feedback-bar.tsx`, `conversation-list.tsx`, `composer.tsx`, `empty-state.tsx` (role suggestions), `chat-context.tsx`
@@ -126,7 +127,10 @@
 - `.github/dependabot.yml` — weekly uv, npm, actions and Docker updates; `.gitleaksignore` — test-only secrets the scan skips
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
-- `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, seed, updates, backups, JWT rotation)
+- `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
+- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (and restore check), nightly backup + demo reset
+- `.github/workflows/uptime.yml` — health check of the hosted demo when the `DEMO_URL` repository variable is set
+- `backend/app/audit/usage.py` — global daily token budget (`llm_usage` table) and 50/80/100 % alerts
 - `README.md` — project overview, architecture, JD → feature map, quick start, demo walkthrough, screenshots
 - `docs/ROADMAP.md` — AI agent rollout roadmap for a construction company (one page)
 - `docs/screenshots/` — README screenshots (login, chat + trace, citation sheet, approval, extract, admin)

@@ -4,11 +4,12 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.audit import record
 from app.core.db import get_session, get_sessionmaker
 from app.core.security import TokenError, decode_user_token
 from app.models import Department, User
@@ -90,12 +91,15 @@ async def current_user(
 CurrentUser = Annotated[UserContext, Depends(current_user)]
 
 
-def require_role(*roles: Role) -> Callable[[UserContext], Awaitable[UserContext]]:
+def require_role(*roles: Role) -> Callable[..., Awaitable[UserContext]]:
     """Dependency factory: 403 unless the current user has one of `roles`."""
     allowed = frozenset(roles)
 
-    async def _guard(ctx: CurrentUser) -> UserContext:
+    async def _guard(request: Request, ctx: CurrentUser, session: DbSession) -> UserContext:
         if ctx.role not in allowed:
+            route = f"{request.method} {request.url.path}"
+            await record(session, source="api", ctx=ctx, event="access_denied", detail=route)
+            await session.commit()
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Bạn không có quyền thực hiện thao tác này.",

@@ -117,6 +117,7 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   upload: "Tải lên",
   admin_action: "Quản trị",
   budget_block: "Chặn ngân sách",
+  access_denied: "Chặn truy cập",
 };
 
 export const auditEventLabel = (event: string) => AUDIT_EVENT_LABELS[event] ?? event;

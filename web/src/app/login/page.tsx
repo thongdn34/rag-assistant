@@ -2,12 +2,17 @@
 
 import { Loader2Icon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import { PublicDemoNotice } from "@/components/app-shell/public-demo-notice";
 import { RoleBadge } from "@/components/common/role-badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { ApiError } from "@/lib/api/client";
 import type { Role } from "@/lib/api/types";
+import { useDemoConfig } from "@/lib/auth/demo-config";
 import { useAuth } from "@/lib/auth/session";
 import { initials } from "@/lib/format";
 import { departmentLabel } from "@/lib/labels";
@@ -51,20 +56,33 @@ export default function LoginPage() {
   const { ready, session, login } = useAuth();
   const router = useRouter();
   const [pending, setPending] = useState<string | null>(null);
+  const [passwordFor, setPasswordFor] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const adminLogin = useDemoConfig()?.admin_login;
 
   useEffect(() => {
     if (ready && session) router.replace("/chat");
   }, [ready, session, router]);
 
-  async function signIn(username: string) {
+  async function signIn(username: string, secret?: string) {
     setPending(username);
     try {
-      await login(username);
+      await login(username, secret);
       router.replace("/chat");
     } catch (error) {
       toast.error(error instanceof ApiError ? error.message : "Đăng nhập thất bại.");
       setPending(null);
     }
+  }
+
+  function choose(username: string, role: Role) {
+    if (role === "admin" && adminLogin === "password") setPasswordFor(username);
+    else void signIn(username);
+  }
+
+  function submitPassword(event: FormEvent) {
+    event.preventDefault();
+    if (passwordFor && password) void signIn(passwordFor, password);
   }
 
   return (
@@ -76,15 +94,16 @@ export default function LoginPage() {
         <p className="mt-2 text-muted-foreground">
           Bản demo nền tảng AI Agent nội bộ cho doanh nghiệp xây dựng — dữ liệu hoàn toàn hư cấu
         </p>
+        <PublicDemoNotice className="mt-4 rounded-md" />
         <ul className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3" aria-label="Chọn tài khoản demo">
           {DEMO_USERS.map((user) => (
             <li key={user.username} className="flex">
               <button
                 type="button"
-                onClick={() => signIn(user.username)}
-                disabled={pending !== null}
+                onClick={() => choose(user.username, user.role)}
+                disabled={pending !== null || (user.role === "admin" && adminLogin === "disabled")}
                 aria-label={`Đăng nhập với ${user.fullName} (${user.title})`}
-                className="flex w-full flex-col items-start gap-4 rounded-lg border bg-card p-4 text-left transition-colors hover:border-primary focus-visible:border-primary disabled:cursor-wait disabled:opacity-70"
+                className="flex w-full flex-col items-start gap-4 rounded-lg border bg-card p-4 text-left transition-colors hover:border-primary focus-visible:border-primary disabled:cursor-not-allowed disabled:opacity-70"
               >
                 <span className="flex w-full items-center gap-3">
                   <span
@@ -105,11 +124,32 @@ export default function LoginPage() {
                   <RoleBadge role={user.role} />
                   <span>{departmentLabel(user.department)}</span>
                   <span>Dự án: {user.projects.length > 0 ? user.projects.join(", ") : "—"}</span>
+                  {user.role === "admin" && adminLogin === "disabled" && (
+                    <span>Không mở trong bản demo công khai</span>
+                  )}
                 </span>
               </button>
             </li>
           ))}
         </ul>
+        {passwordFor && (
+          <form onSubmit={submitPassword} className="mt-4 flex max-w-sm flex-col gap-2">
+            <Label htmlFor="admin-password">Mật khẩu quản trị cho {passwordFor}</Label>
+            <div className="flex gap-2">
+              <Input
+                id="admin-password"
+                type="password"
+                autoComplete="current-password"
+                autoFocus
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+              <Button type="submit" disabled={!password || pending !== null}>
+                Đăng nhập
+              </Button>
+            </div>
+          </form>
+        )}
       </div>
     </main>
   );

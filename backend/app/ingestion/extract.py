@@ -8,6 +8,7 @@ parallel.
 import asyncio
 import io
 import os
+import threading
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +30,8 @@ OCR_LANG = "vie+eng"
 OCR_WORKERS = 4
 MAX_VIEW_PX = 2000
 """Longest side of the stored viewer PNG for image uploads."""
+_PDFIUM_LOCK = threading.Lock()
+"""pdfium is not thread-safe, so every use of it holds this lock."""
 
 PDF_MIME = "application/pdf"
 PNG_MIME = "image/png"
@@ -129,12 +132,31 @@ def _render(page: pdfium.PdfPage, dpi: int, *, grayscale: bool = False) -> Image
 OcrMany = Callable[[list[Image.Image]], list[tuple[str, float | None]]]
 
 
+def count_pages(path: Path, mime: str) -> int:
+    """Number of pages of a PDF; an image is one page."""
+    if mime != PDF_MIME:
+        return 1
+    with _PDFIUM_LOCK:
+        pdf = pdfium.PdfDocument(str(path))
+        try:
+            return len(pdf)
+        finally:
+            pdf.close()
+
+
 def extract_pdf_pages(path: Path, ocr: OcrMany = _ocr_many) -> list[PageContent]:
+    texts: list[str] = []
+    views: list[bytes] = []
+    ocr_inputs: dict[int, Image.Image] = {}
+    with _PDFIUM_LOCK:
+        _read_pdf(path, texts, views, ocr_inputs)
+
+    return _with_ocr(texts, views, ocr_inputs, ocr)
+
+
+def _read_pdf(path: Path, texts: list[str], views: list[bytes], ocr_inputs: dict[int, Image.Image]) -> None:
     pdf = pdfium.PdfDocument(str(path))
     try:
-        texts: list[str] = []
-        views: list[bytes] = []
-        ocr_inputs: dict[int, Image.Image] = {}
         for index in range(len(pdf)):
             page = pdf[index]
             try:
@@ -152,6 +174,10 @@ def extract_pdf_pages(path: Path, ocr: OcrMany = _ocr_many) -> list[PageContent]
     finally:
         pdf.close()
 
+
+def _with_ocr(
+    texts: list[str], views: list[bytes], ocr_inputs: dict[int, Image.Image], ocr: OcrMany
+) -> list[PageContent]:
     ocr_results = dict(zip(ocr_inputs, ocr(list(ocr_inputs.values())), strict=True))
     pages: list[PageContent] = []
     for index, text in enumerate(texts):

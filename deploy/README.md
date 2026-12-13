@@ -23,6 +23,8 @@ Internet ──443──▶ caddy ──/api/*──▶ api:8000 ──▶ mcp:8
   ```
 
 - Firewall: allow 22, 80 and 443 only (`sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw allow 443/udp && sudo ufw enable`).
+- SSH keys only: after checking that your key works, set `PasswordAuthentication no` and `PermitRootLogin no` in
+  `/etc/ssh/sshd_config.d/hardening.conf`, then `sudo systemctl reload ssh` (keep the session open and test a new one).
 
 ## 2. DNS
 
@@ -45,6 +47,16 @@ Edit `.env`:
 | `POSTGRES_PASSWORD` | a strong random password (set it **before** the first start: it initializes the volume) |
 | `ANTHROPIC_API_KEY` | your key (server-side only; never a `NEXT_PUBLIC_*` variable) |
 | `LLM_MODEL` / `LLM_LIGHT_MODEL` | optional overrides |
+| `ADMIN_PASSWORD` | at least 12 characters (`openssl rand -base64 18`); unset = the admin account cannot log in |
+| `DAILY_TOKEN_BUDGET` | model tokens a day across all users, default 500000 in production |
+| `ALERT_WEBHOOK_URL` | optional: receives the 50/80/100 % budget alerts (Slack-compatible `{"text": …}`) |
+
+The production override runs a **public demo** (`PUBLIC_DEMO=true`): engineer and HR accounts are one click, admin
+needs the password, uploads are limited (5 MB, 10 pages, 20 documents) and the interactive API docs are off.
+
+**Cap the spend at the source too:** in the Anthropic console, give this deployment its own workspace and key and set
+a monthly spend limit and email alerts on it. The daily token budget is the app's brake; the console limit is the one
+that still holds if the app is wrong or the key leaks.
 
 `DATABASE_URL`, `EMBEDDER_URL`, `MCP_BASE_URL` and `DATA_DIR` are set by compose for the containers; leave the host
 defaults alone. `chmod 600 .env`.
@@ -61,10 +73,10 @@ The first start downloads bge-m3 (~2.3 GB) into the `hf_cache` volume; the embed
 Open `https://$DOMAIN`, log in as one of the demo users. Tip: `alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml'`.
 
 Smoke test: `curl -fsS https://$DOMAIN/api/healthz` → `{"status":"ok"}`; then the golden set against the live stack
-(costs a few cents with the real model):
+(about $1 with the real model, and about 360k tokens of the day's budget):
 
 ```bash
-cd backend && uv run python -m scripts.run_evals --base-url https://$DOMAIN/api --out-dir /tmp/eval
+cd backend && ADMIN_PASSWORD=… uv run python -m scripts.run_evals --base-url https://$DOMAIN/api --out-dir /tmp/eval
 ```
 
 ## 5. Updates
@@ -75,23 +87,36 @@ dcp up -d --build          # migrations run automatically when the api starts (a
 docker image prune -f
 ```
 
-## 6. Backups
+## 6. Backups and the nightly reset
 
 All state lives in named volumes: `pg_data` (database), `app_data` (uploads, page images), `caddy_data`
-(certificates), `hf_cache` (model, re-downloadable). Back up the database daily and copy it off the server:
+(certificates), `hf_cache` (model, re-downloadable). `deploy/backup.sh` dumps the database and the uploaded files,
+encrypts both with [age](https://age-encryption.org) and copies them off the server with [rclone](https://rclone.org).
+`deploy/nightly.sh` runs it and then resets the public demo to its seed data (`NIGHTLY_RESET=false` keeps the data);
+if the backup fails, nothing is reset.
+
+1. On the server: `sudo apt install age rclone`, then `rclone config` to add a remote at another provider.
+2. On **your** machine: `age-keygen -o mhc-backup.key`. Keep that file there, not on the server.
+3. On the server, create `deploy/backup.env`:
+
+   ```bash
+   BACKUP_AGE_RECIPIENT=age1...        # the public key age-keygen printed
+   BACKUP_REMOTE=offsite:mhc-backups   # the rclone remote and folder
+   ```
+
+4. Run `deploy/backup.sh` once by hand, then add the cron line (`crontab -e`):
+   `15 2 * * * cd /srv/construction-agent-demo && deploy/nightly.sh >>nightly.log 2>&1`
+
+Test a restore regularly (it uses a scratch database and leaves the live one alone). The private key is needed, so
+copy a backup to a machine that has it, or bring the key to the server only for the test:
 
 ```bash
-# logical dump (consistent, restorable on any Postgres 17 + pgvector)
-dcp exec -T postgres pg_dump -U mhc -d mhc -Fc > backups/mhc-$(date +%F).dump
-# uploaded files
-docker run --rm -v construction-agent-demo_app_data:/data -v "$PWD/backups":/out alpine \
-  tar czf /out/app_data-$(date +%F).tgz -C /data .
+deploy/restore.sh --check backups/db-<stamp>.dump.age mhc-backup.key
+deploy/restore.sh --yes   backups/db-<stamp>.dump.age mhc-backup.key backups/files-<stamp>.tgz.age   # overwrites
 ```
 
-Restore: `dcp exec -T postgres pg_restore -U mhc -d mhc --clean --if-exists < backups/mhc-YYYY-MM-DD.dump` and untar
-the `app_data` archive into the volume. Example cron (`crontab -e`):
-`15 2 * * * cd /srv/construction-agent-demo && dcp exec -T postgres pg_dump -U mhc -d mhc -Fc > backups/mhc-$(date +\%F).dump`
-(define `dcp` inside the cron command or use the full `docker compose -f … -f …` form).
+Uptime: set the repository variable `DEMO_URL` (`gh variable set DEMO_URL --body https://agent.example.com`);
+`.github/workflows/uptime.yml` then checks `/api/healthz` every 15 minutes and GitHub emails you when it fails.
 
 ## 7. Rotating the JWT secret
 
@@ -111,4 +136,11 @@ Rotate immediately if the secret may have leaked, and whenever someone with serv
   `run.failed` instead of calling the model.
 - Reset the demo data: `make reset-demo` (deletes all runs, learning, audit and uploads, then re-seeds).
 - Not covered here (out of scope for the demo): SSO (the login is a demo user picker — put the site behind your
-  identity-aware proxy or VPN before exposing real data), off-site backup rotation, monitoring/alerting.
+  identity-aware proxy or VPN before exposing real data) and rotating old backups on the remote.
+
+## 9. Gate check after the first deploy
+
+From another machine: TLS grade (`testssl.sh $DOMAIN`), open ports (`nmap -Pn $DOMAIN` shows 22, 80, 443 only) and
+`docker run --rm -t ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t https://$DOMAIN`. Then, as a guest, try the
+admin login, a salary question and another project's data: all must fail and appear in **Quản trị → Nhật ký** as
+`access_denied` or `tool_denied`. Finish with `deploy/restore.sh --check`.
