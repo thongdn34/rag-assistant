@@ -17,7 +17,8 @@ log = get_logger(__name__)
 
 KEYS_TTL_SECONDS = 24 * 3600
 KEYS_RETRY_SECONDS = 300
-"""An unknown key id (or a failed refresh) triggers at most one download in this time."""
+"""An unknown key id (or a failed refresh) triggers at most one download in this time, unless the caller
+says otherwise."""
 KEYS_FIRST_LOAD_RETRY_SECONDS = 10
 """Shorter while no key was ever loaded: nothing can be verified until then."""
 
@@ -32,12 +33,15 @@ class KeyCache[K]:
         parse: Callable[[Mapping[str, Any]], K | None],
         *,
         clock: Callable[[], float] = time.monotonic,
+        retry_seconds: float = KEYS_RETRY_SECONDS,
         unavailable_event: str = "signing_keys_unavailable",
     ) -> None:
-        """`parse` turns one RSA key of the set into what the caller keeps, or None to leave it out."""
+        """`parse` turns one RSA key of the set into what the caller keeps, or None to leave it out.
+        `retry_seconds` may be short only where outsiders cannot choose the key id that is looked up."""
         self._fetch = fetch
         self._parse = parse
         self._clock = clock
+        self._retry = retry_seconds
         self._event = unavailable_event
         self._keys: dict[str, K] = {}
         self._loaded_at: float | None = None
@@ -48,7 +52,7 @@ class KeyCache[K]:
         async with self._lock:
             now = self._clock()
             stale = self._loaded_at is None or now - self._loaded_at >= KEYS_TTL_SECONDS
-            wait = KEYS_RETRY_SECONDS if self._keys else KEYS_FIRST_LOAD_RETRY_SECONDS
+            wait = self._retry if self._keys else KEYS_FIRST_LOAD_RETRY_SECONDS
             may_try = self._tried_at is None or now - self._tried_at >= wait
             if (stale or kid not in self._keys) and may_try:
                 self._tried_at = now

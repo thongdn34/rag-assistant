@@ -21,6 +21,10 @@ from app.core.jwks import KeyCache
 
 CLOCK_SKEW_SECONDS = 60
 METADATA_TTL_SECONDS = 24 * 3600
+KEYS_ROTATED_RETRY_SECONDS = 10
+"""A provider may sign with a new key as soon as it publishes it (Keycloak does when a key is rotated), so an
+unknown key id downloads the keys again soon. The ID token comes from the token endpoint over our own
+authenticated request: nobody outside chooses its `kid`."""
 MAX_TOKEN_CHARS = 32 * 1024
 """A token carrying a couple of hundred group ids is far smaller."""
 SCOPE = "openid profile"
@@ -77,7 +81,11 @@ class OidcClient:
         self._metadata: ProviderMetadata | None = None
         self._metadata_at = 0.0
         self._keys = KeyCache(
-            self._fetch_keys, _signing_key, clock=clock, unavailable_event="oidc_keys_unavailable"
+            self._fetch_keys,
+            _signing_key,
+            clock=clock,
+            retry_seconds=KEYS_ROTATED_RETRY_SECONDS,
+            unavailable_event="oidc_keys_unavailable",
         )
 
     async def metadata(self) -> ProviderMetadata:
