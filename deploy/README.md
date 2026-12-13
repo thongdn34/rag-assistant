@@ -104,6 +104,9 @@ runs, an uploaded recording fails with a message saying so. To run it, add `--pr
 command (also on updates): about 1 GB more memory and a ~500 MB model download on first start. Public-demo recordings
 are limited to 5 MB and 180 seconds.
 
+**Microsoft Teams (optional, off by default).** A bot and a search message extension over the same agent, policy and
+approvals: app registration, bot resource, `.env` values and the app package are in [`teams/README.md`](teams/README.md).
+
 ## 5. Updates
 
 ```bash

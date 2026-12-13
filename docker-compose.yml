@@ -157,6 +157,9 @@ services:
     environment:
       <<: *backend-env
       BROWSER_SERVICE_KEY: ${BROWSER_SERVICE_KEY:-demo-only-browser-key-change-me-0123456789}
+      # The Teams bot runs in the api only: mcp never sees its secret.
+      TEAMS_ENABLED: "false"
+      TEAMS_APP_PASSWORD: ""
     networks: [default, browser_net]
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${MCP_PORT:-8100}:8100"

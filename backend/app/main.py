@@ -1,8 +1,9 @@
 """FastAPI app factory for the **api** process (`uvicorn app.main:app`).
 
 The lifespan opens the LangGraph checkpointer (`langgraph` schema, `setup()`), builds the
-`AgentService` (`app.state.agent`) and fails runs orphaned by a previous process. Tests that do not run
-the lifespan override `get_agent_service` instead.
+`AgentService` (`app.state.agent`), with `TEAMS_ENABLED` the Teams adapter (`app.state.teams`), and fails
+runs orphaned by a previous process. Tests that do not run the lifespan override `get_agent_service` (and
+`get_teams_adapter`) instead.
 """
 
 from collections.abc import AsyncGenerator
@@ -23,6 +24,7 @@ from app.api.documents import router as documents_router
 from app.api.extract import router as extract_router
 from app.api.health import router as health_router
 from app.api.meetings import router as meetings_router
+from app.api.teams import router as teams_router
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.logging import configure_logging
 from app.core.settings import get_settings
@@ -30,6 +32,7 @@ from app.ingestion import fail_interrupted_documents
 from app.llm.chat import create_chat_model
 from app.llm.tracing import shutdown_tracing, tracing_callbacks
 from app.meetings.service import fail_interrupted_meetings
+from app.teams.factory import build_teams_adapter
 
 
 @asynccontextmanager
@@ -50,11 +53,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             await fail_interrupted_documents(session)
             await fail_interrupted_meetings(session)
         app.state.agent = service
+        if settings.teams_enabled:
+            app.state.teams = build_teams_adapter(settings, service)
         try:
             yield
         finally:
             await service.aclose()
             app.state.agent = None
+            app.state.teams = None
             shutdown_tracing(settings)
     await dispose_engine()
 
@@ -85,6 +91,8 @@ def create_app() -> FastAPI:
     app.include_router(meetings_router)
     app.include_router(chat_router)
     app.include_router(admin_router)
+    if settings.teams_enabled:
+        app.include_router(teams_router)
     return app
 
 

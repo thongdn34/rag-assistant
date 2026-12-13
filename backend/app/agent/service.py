@@ -126,8 +126,12 @@ class AgentService:
         approval_id: str,
         approve: bool,
         comment: str | None = None,
+        channel: str | None = None,
     ) -> None:
-        """Record the user's decision on the pending approval and continue the run."""
+        """Record the user's decision on the pending approval and continue the run.
+
+        `channel` names where the decision was made when it was not the web (recorded in the audit detail).
+        """
         comment = (comment or "").strip() or None
         async with self.session_factory() as session:
             run = await session.get(Run, run_id)
@@ -159,6 +163,8 @@ class AgentService:
             detail = f"approval_id={pending['approval_id']}; approve={'true' if approve else 'false'}"
             if comment:
                 detail += f"; comment={comment[:200]}"
+            if channel:
+                detail += f"; channel={channel}"
             await record(
                 session,
                 source="api",

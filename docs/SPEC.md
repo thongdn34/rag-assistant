@@ -22,7 +22,7 @@ company's name, logo, data or branding anywhere in the repo.
 
 ## 2. Non-goals (MVP)
 
-Teams/WhatsApp adapters, Playwright browser agent on a fake ERP (added later, §7), contract compare (added later, §7), meeting audio →
+Microsoft Teams adapter (added later, §7), WhatsApp adapter, Playwright browser agent on a fake ERP (added later, §7), contract compare (added later, §7), meeting audio →
 minutes (added later, §7), Langfuse, real SSO (Entra ID), multi-tenant, production hardening, VPS deployment (files are written, not deployed). These are
 listed in `docs/PLAN.md` → "Later".
 
@@ -40,6 +40,7 @@ listed in `docs/PLAN.md` → "Later".
 | OCR | Tesseract 5 + `tesseract-ocr-vie` (apt), `pytesseract`; `pypdfium2` for text extraction and page rendering |
 | DB | PostgreSQL 17 + **pgvector** (`pgvector/pgvector:pg17`), `unaccent` + `simple` full-text config |
 | Web | Next.js 16 (App Router), TypeScript strict, Tailwind CSS v4, shadcn/ui, TanStack Query; SSE client |
+| Teams (optional) | Microsoft Teams SDK for Python, packages `microsoft-teams-api`/`-cards`/`-common` (activity models, cards, connector client) and `msal` (outbound token); inbound tokens checked with PyJWT |
 | Ops | Docker Compose (dev), Caddy + `docker-compose.prod.yml` (prod files), GitHub Actions CI |
 | Quality | ruff, pyright (strict on `app/`), pytest + pytest-asyncio; ESLint, `tsc --noEmit`, Vitest |
 
@@ -78,6 +79,7 @@ Python code is one package, `backend/app/`, run as two processes (`api`, `mcp`) 
 | `app/agent/` | LangGraph graph, prompts, MCP client, context builder, verifier, SSE event bus, run persistence |
 | `app/learning/` | reflection → draft skills, feedback → draft experiences, dedupe, retrieval |
 | `app/api/` | FastAPI routers (section 7) |
+| `app/teams/` | Microsoft Teams adapter (off by default): inbound token checks, user mapping, cards, outbound connector |
 | `scripts/` | seed DB, generate synthetic documents, run evals |
 | `embedder/` | tiny FastAPI service wrapping sentence-transformers |
 | `transcriber/` | tiny FastAPI service wrapping faster-whisper (optional; `docker compose --profile transcription up -d`) |
@@ -163,6 +165,16 @@ Audit redaction: salary values and phone numbers never stored in `args_redacted`
 - `GET /healthz`
 
 **Public demo** (`PUBLIC_DEMO=true`). Engineer and HR accounts stay one click; admin needs `ADMIN_PASSWORD` (≥ 12 characters, else the api refuses to start). Uploads are limited to `DEMO_MAX_UPLOAD_MB` (413), `DEMO_MAX_PAGES` pages (422) and `DEMO_MAX_UPLOADS` documents uploaded by non-admins at once (429; concurrent uploads are counted one at a time, and only an upload that would store a new document counts, so re-uploading a stored file still returns it). Because such a re-upload is not counted, a document that failed because of the file itself is returned as it is instead of being parsed again (other failures, such as a restart, a full disk or a Tesseract error, are retried). The parsing queue is not bounded otherwise: an upload can wait behind the other stored uploads, at most 3 minutes each. The nightly reset keeps only the manifest documents as the seed stores them (same bytes, ACL group and project, uploaded by an admin), and also deletes upload and page folders that belong to no document. The interactive API docs are off. Visitors share the demo accounts, so the portal says that what they enter is visible to others, that the demo data is deleted nightly and that encrypted backups may be kept longer. The nightly reset is `deploy/nightly.sh` (cron, required for a public demo): it backs up, then resets with `api` and `mcp` stopped; in a public demo it resets even when the backup failed. A failure is posted to `ALERT_WEBHOOK_URL`, and so is, every night, a public demo with `NIGHTLY_RESET=false`.
+
+**Microsoft Teams adapter** (`app/teams/`, off by default: `TEAMS_ENABLED=false`): a bot (1:1 chat) and a search message extension in front of the same `AgentService`, tools, policy, approvals and audit as the web. It runs in the api process; setup steps and the app manifest are in `deploy/teams/`.
+- `POST /teams/messages` is the bot's messaging endpoint (behind Caddy: `https://$DOMAIN/api/teams/messages`). The route exists only when the adapter is enabled, and the api refuses to start with it enabled but without `TEAMS_APP_ID`, `TEAMS_TENANT_ID` (both GUIDs), `TEAMS_APP_PASSWORD` and a non-empty `TEAMS_USER_MAP`.
+- **Inbound checks, in this order, before anything else happens.** (1) `Authorization: Bearer` Bot Framework token: RS256 signature with a key from Microsoft's published Bot Framework key set, `iss` = `https://api.botframework.com`, `aud` = `TEAMS_APP_ID`, `exp` present and not passed (5 min clock skew). No body is read before this passes. (2) The body (≤ 256 KB) has `channelId` = `msteams`, the signing key is endorsed for `msteams`, and the token's `serviceurl` claim equals the activity's `serviceUrl`. (3) That URL is `https` on a host in `TEAMS_SERVICE_URL_HOSTS`, because the bot's own token is sent there. A failure of (1)–(3) is 401 and is logged, with no reply. (4) The activity's tenant is `TEAMS_TENANT_ID` (403). Entra-issued inbound tokens (Bot Framework Emulator, Agent ID bots) carry no signed `serviceurl` and are refused.
+- **Identity.** `TEAMS_USER_MAP` (`<Entra object id>=<app username>`, comma separated) is the only way in: names, e-mail addresses and anything typed are never used to pick an account. An unmapped sender gets a Vietnamese refusal, nothing runs, and an `access_denied` row records the object id. Role, projects and ACL groups come from the app user in the database, as on the web.
+- **Personal chats only.** In a group chat or channel every member would see the answer, so the bot only says to message it privately (policy `check_teams_conversation`).
+- **Chat.** A text message (≤ 4000 characters) starts a run; the endpoint answers 200 at once and the bot sends the result when it is ready: the answer as plain text (no Markdown rendering, so no auto-loaded images) with its numbered sources, the failure message, or an approval card. Each Teams user has one app conversation per Teams chat (visible in the web portal). While a run is active a new message is refused, and a pending approval's card is sent again. The chat rate limit and the token budgets apply. A redelivered activity id is ignored.
+- **Approvals.** The Adaptive Card shows the summary and every argument, as literal text, with an optional comment and two `Action.Execute` buttons carrying `run_id` and `approval_id`. A click (`adaptiveCard/action`) goes through the same `resume_run` as `POST /chat/runs/{id}/approval`: the sender must own the run, the `approval_id` must be the pending one, the decision is audited as `approval` (`detail` ends in `channel=teams`), and the card is replaced by one without buttons. Arguments too long to show in full give a card without buttons that points to the web portal. A run answered on the web instead continues there.
+- **Message extension** (command `searchDocuments`): `docs.search` over MCP with the sender's service token, so the same policy check, ACL filter and audit apply. The result list is seen only by the searcher. The card that gets inserted into a chat can be read by people without the sender's access, so it quotes text only from company-wide documents (`all-staff`, no project); for any other it carries the title and page only (policy `can_quote_outside`).
+- Answers, approval values and search results pass through Microsoft's Bot Connector and are stored in Teams.
 
 **Meeting minutes** (`app/meetings/`, `app/transcription/`): a meeting recording becomes a transcript, then minutes with decisions and action items.
 - `POST /meetings` (multipart: `file, project_code, title?, meeting_date?` (`YYYY-MM-DD`, default today in Vietnam time); WAV/MP3/M4A/OGG/WebM ≤ 25 MB) → 202 + meeting (`processing`); 200 + the existing meeting for the same bytes in the same project (a `failed` one is processed again). `engineer` and `admin` only, and the project must be accessible (403, audited `access_denied`); 404/422 unknown project or bad field, 413/415 bad file, 429 while the user has another recording in `processing`, when the daily token budget is spent (audited `budget_block`) or over the upload rate limit.

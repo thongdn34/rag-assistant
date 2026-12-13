@@ -95,6 +95,9 @@
 - `backend/tests/test_run_evals.py` — the golden-set `approval_args` check
 - `backend/app/transcription/` — speech to text behind `TRANSCRIBER_PROVIDER`: `base.py` (`Transcriber`, `Transcript`, error messages), `mock.py` (seed sample → its script, else a placeholder line), `whisper.py` (HTTP client of the `transcriber` service), `audio.py` (magic-byte sniffing, WAV duration)
 - `backend/app/meetings/` — meeting minutes: `service.py` (access, register, background processing: transcribe → delete audio → budget → one structured call → code checks; minutes text for the tool), `linking.py` (pure: owner → employee, task → RFI, due date), `schema.py`, `mock.py` (mock minutes responder)
+- `backend/app/teams/` — Microsoft Teams adapter (off unless `TEAMS_ENABLED`): `auth.py` (Bot Framework token, key set cache, `serviceUrl` checks), `service.py` (`TeamsAdapter`: user map, chat runs, approval buttons, message extension), `cards.py` (Adaptive Cards), `connector.py` (bot token + outbound activities through the Teams SDK client), `factory.py` (built from settings)
+- `backend/app/api/teams.py` — `POST /teams/messages` (mounted only when enabled; body cap)
+- `backend/tests/teams_helpers.py`, `backend/tests/test_teams.py`, `backend/tests/db/test_teams_db.py` — locally signed tokens and fake connector; token/settings/connector/card units; chat, approval ownership, ACL and search through the endpoint
 - `backend/app/api/meetings.py` — `POST/GET /meetings`, `GET /meetings/{id}` (SPEC §7): upload limits, public demo limits, daily budget, access-denial audit
 - `backend/scripts/make_meeting_audio.py` — regenerates the sample recording from its script (macOS `say`, run on a Mac)
 - `backend/tests/test_meeting_linking.py` / `test_transcription.py` / `backend/tests/db/test_meetings_db.py` — linking and due dates; providers and sniffing; upload, roles, limits, budget, failures, the agent ignoring a spoken instruction
@@ -152,6 +155,7 @@
 - `.github/workflows/ci.yml` — CI (PRs, main, weekly): backend (Postgres service, tesseract, ruff, pyright, pytest), web (lint, typecheck, test, build), security (gitleaks, pip-audit, pnpm audit), image builds + Trivy scan
 - `.github/dependabot.yml` — weekly uv, npm, actions and Docker updates; `.gitleaksignore` — test-only secrets the scan skips
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
+- `deploy/teams/` — Teams app package (`manifest.json` with `${TEAMS_APP_ID}`/`${DOMAIN}`, `color.png`, `outline.png`) and the owner's setup steps (`README.md`)
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
 - `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
