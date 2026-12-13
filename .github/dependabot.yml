@@ -21,3 +21,7 @@ updates:
     directories: ["/backend", "/embedder", "/web"]
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
+    # The runtime versions are chosen by the project (Python 3.12, Node 24 LTS), so only patch bumps come in.
+    ignore:
+      - { dependency-name: "python", update-types: ["version-update:semver-major", "version-update:semver-minor"] }
+      - { dependency-name: "node", update-types: ["version-update:semver-major"] }
