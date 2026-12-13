@@ -32,6 +32,16 @@ documents:
   project_code: null
   doc_type: notice
   acl_group: all-staff
+- file: subcontract-template.pdf
+  title: Mẫu hợp đồng thầu phụ thi công xây dựng
+  project_code: null
+  doc_type: contract_template
+  acl_group: all-staff
+- file: subcontract-mhc-a-painting.pdf
+  title: 'Hợp đồng thầu phụ: Sơn bả và hoàn thiện – Dự án MHC-A'
+  project_code: MHC-A
+  doc_type: contract
+  acl_group: project-MHC-A
 acceptance:
 - file: acceptance/bbnt-mhc-a-001-scan.pdf
   ground_truth: acceptance/bbnt-mhc-a-001.json

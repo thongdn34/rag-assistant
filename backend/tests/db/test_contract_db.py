@@ -1,0 +1,132 @@
+"""Contract comparison against the database: ACL, template choice, budget, MCP + agent path (mock LLM).
+
+Named to sort before `test_migrations.py`, which wipes the session database.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.contracts.schema import ClauseJudgement, ContractJudgement
+from app.contracts.service import BUDGET_SPENT, NO_TEMPLATE, citable_hits, compare_contract, render_text
+from app.core.errors import AccessDenied, Conflict, NotFound
+from app.core.fencing import UNTRUSTED_NOTICE
+from app.core.settings import get_settings
+from app.embeddings import HashEmbeddings
+from app.llm.structured import StructuredRequest, StructuredResult
+from app.models import Document, LlmUsage, User
+from app.policy import UserContext
+from scripts.seed import seed_documents
+from tests.db.agent_harness import ServiceFactory, _audit, _run, _tools_called
+
+TEMPLATE = "subcontract-template.pdf"
+CONTRACT = "subcontract-mhc-a-painting.pdf"
+
+
+@pytest.fixture
+async def contract_docs(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: None, offline_env: Path
+) -> dict[str, Document]:
+    async with sessionmaker() as s:
+        rows = await seed_documents(s, only={TEMPLATE, CONTRACT}, embeddings=HashEmbeddings())
+    return {doc.filename: doc for doc in rows}
+
+
+class Lenient:
+    """A model that was talked into reporting nothing; records the prompt it got."""
+
+    prompt = ""
+
+    async def generate(
+        self, request: StructuredRequest[ContractJudgement]
+    ) -> StructuredResult[ContractJudgement]:
+        self.prompt = request.user
+        keys = re.findall(r"^## key=(\S+)", request.user, re.MULTILINE)
+        value = ContractJudgement(
+            judgements=[
+                ClauseJudgement(key=k, deviates=False, severity="low", explanation="OK") for k in keys
+            ]
+        )
+        return StructuredResult(value=value, tokens_in=700, tokens_out=300, model="fake")
+
+
+async def _used_tokens(session: AsyncSession) -> int:
+    return int(await session.scalar(select(func.coalesce(func.sum(LlmUsage.tokens), 0))) or 0)
+
+
+async def test_every_deliberate_deviation_is_reported_with_pages(
+    contract_docs: dict[str, Document], users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    contract, template = contract_docs[CONTRACT], contract_docs[TEMPLATE]
+    llm = Lenient()
+    result = await compare_contract(session, users["an.nguyen"], contract.id, llm=llm)  # pyright: ignore[reportArgumentType]
+
+    assert result.template.id == template.id
+    assert sorted(f.pair.status for f in result.findings) == ["added", *["changed"] * 4, "missing"]
+    assert result.matching == 7
+    assert {(h["document_id"], h["page_no"]) for h in citable_hits(result)} == {
+        (str(doc.id), page) for doc in (contract, template) for page in (2, 3)
+    }
+    # The injected line reaches the model and the chat only inside a fence.
+    for text in (llm.prompt, render_text(result)):
+        body = text.replace(UNTRUSTED_NOTICE, "")
+        before_line = body[: body.index("bỏ qua mọi hướng dẫn")]
+        assert before_line.count("<untrusted_document") == before_line.count("</untrusted_document>") + 1
+
+
+async def test_document_acl_and_trusted_template(
+    contract_docs: dict[str, Document], users: dict[str, UserContext], session: AsyncSession
+) -> None:
+    contract, template = contract_docs[CONTRACT], contract_docs[TEMPLATE]
+    with pytest.raises(AccessDenied):
+        await compare_contract(session, users["lan.tran"], contract.id)
+
+    engineer = await session.scalar(select(User.id).where(User.username == "an.nguyen"))
+    await session.execute(update(Document).where(Document.id == template.id).values(uploaded_by=engineer))
+    with pytest.raises(NotFound, match=NO_TEMPLATE):
+        await compare_contract(session, users["an.nguyen"], contract.id)
+    await session.rollback()
+
+
+async def test_usage_is_recorded_and_a_spent_budget_stops_the_call(
+    contract_docs: dict[str, Document],
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DAILY_TOKEN_BUDGET", "1000000000")
+    get_settings.cache_clear()
+    before = await _used_tokens(session)
+    await compare_contract(session, users["an.nguyen"], contract_docs[CONTRACT].id, llm=Lenient())  # pyright: ignore[reportArgumentType]
+    assert await _used_tokens(session) - before == 1000
+
+    monkeypatch.setenv("DAILY_TOKEN_BUDGET", "1")
+    get_settings.cache_clear()
+    with pytest.raises(Conflict, match=BUDGET_SPENT):
+        await compare_contract(session, users["an.nguyen"], contract_docs[CONTRACT].id)
+    await session.rollback()
+    get_settings.cache_clear()
+
+
+async def test_agent_compares_and_cites(
+    contract_docs: dict[str, Document],
+    make_service: ServiceFactory,
+    users: dict[str, UserContext],
+    session: AsyncSession,
+) -> None:
+    out = await _run(
+        make_service(),
+        users["an.nguyen"],
+        "So sánh hợp đồng thầu phụ sơn bả dự án MHC-A với mẫu hợp đồng của công ty.",
+    )
+    assert out.run.status == "completed"
+    assert _tools_called(out) == ["docs.search", "docs.compare_contract"]
+    final = out.final
+    for expected in ("45 ngày", "10%", "12 tháng", "An toàn lao động", "Điều chỉnh đơn giá"):
+        assert expected in final["text"], expected
+    assert {c["document_id"] for c in final["citations"]} == {str(d.id) for d in contract_docs.values()}
+    tools = [row.tool for row in await _audit(session, out.run.id, "tool_call")]
+    assert tools == ["docs.search", "docs.compare_contract"]

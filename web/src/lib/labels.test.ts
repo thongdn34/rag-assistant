@@ -43,6 +43,7 @@ describe("tool labels", () => {
     expect(toolLabel("x.unknown")).toBe("x.unknown");
     expect(toolActivity("docs.search")).toBe("Đang tìm kiếm tài liệu…");
     expect(toolActivity("docs.get_page")).toBe("Đang đọc tài liệu…");
+    expect(toolActivity("docs.compare_contract")).toBe("Đang so sánh hợp đồng…");
     expect(toolActivity("project.list_rfis")).toBe("Đang tra cứu dữ liệu dự án…");
     expect(toolActivity("hr.get_salary")).toBe("Đang tra cứu dữ liệu nhân sự…");
     expect(toolActivity("extract.acceptance_record")).toBe("Đang trích xuất biên bản…");

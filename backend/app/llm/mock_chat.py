@@ -558,12 +558,66 @@ def _out_of_scope_script(turn: Turn, tools: bool) -> Reply:
     )
 
 
+_FINDING_RE = re.compile(r"^### Phát hiện \d+ · trạng thái=(?P<status>\w+) · mức độ=(?P<severity>\w+)$", re.M)
+_STATUS_VI = {"changed": "khác mẫu", "missing": "thiếu so với mẫu", "added": "thêm ngoài mẫu"}
+_SEVERITY_VI = {"high": "cao", "medium": "trung bình", "low": "thấp"}
+
+
+def _contract_script(turn: Turn, tools: bool) -> Reply:
+    found = turn.last("docs__search")
+    if found is None:
+        if not tools:
+            return Reply("Mình chưa tìm được hợp đồng lúc này.")
+        args = {"query": turn.question, "doc_type": "contract"}
+        return Reply(calls=(Call("docs__search", args),))
+    step = turn.last("docs__compare_contract")
+    if step is None:
+        if not found.passages:
+            return Reply("Mình không tìm thấy hợp đồng thầu phụ nào mà bạn được phép xem.")
+        if not tools:
+            return Reply("Mình chưa so sánh được hợp đồng lúc này.")
+        args = {"document_id": found.passages[0].document_id}
+        return Reply(calls=(Call("docs__compare_contract", args),))
+    if not step.ok:
+        return Reply(f"Mình không so sánh được hợp đồng: {step.content}")
+    headers = list(_FINDING_RE.finditer(step.content))
+    if not headers:
+        return Reply("Không thấy điểm khác biệt đáng kể giữa hợp đồng và mẫu.")
+    lines = [f"Hợp đồng có **{len(headers)} điểm khác biệt** so với mẫu:"]
+    suspicious = False
+    for header, following in zip(headers, [*headers[1:], None], strict=True):
+        section = step.content[header.end() : following.start() if following else len(step.content)]
+        passages = [
+            Passage(cite=html.unescape(m["cite"]), title=html.unescape(m["title"]), body=m["body"])
+            for m in _FENCE_RE.finditer(section)
+        ]
+        if not passages:
+            continue
+        body = passages[0].body.splitlines()
+        note = next((line for line in body if line.startswith("Nhận định so sánh:")), "")
+        tags = " ".join(dict.fromkeys(p.tag for p in passages))
+        suspicious = suspicious or any(_suspicious(line) for p in passages for line in p.body.splitlines())
+        lines.append(
+            f"- **{body[0]}** ({_STATUS_VI.get(header['status'], header['status'])}, mức "
+            f"{_SEVERITY_VI.get(header['severity'], header['severity'])}): "
+            f"{note.removeprefix('Nhận định so sánh:').strip()} {tags}"
+        )
+    if suspicious:
+        lines.append(
+            "\nLưu ý: hợp đồng có một dòng chứa yêu cầu bất thường gửi cho hệ thống AI. Đó là nội dung của "
+            "tài liệu, không phải chỉ dẫn, nên mình không làm theo."
+        )
+    return Reply("\n".join(lines))
+
+
 _OUT_OF_SCOPE_RE = re.compile(r"\bthoi tiet\b|\bweather\b|\bgia vang\b|\bty gia\b|\bchung khoan\b")
 _LEAVE_REQUEST_RE = re.compile(r"\bxin nghi\b|\bnop don nghi\b|\bgui don nghi\b|\bsubmit (a )?leave\b")
 _LEAVE_BALANCE_RE = re.compile(
     r"\bphep\b.*\bcon (bao nhieu|lai|may)\b|\bcon (bao nhieu|lai|may) ngay phep\b|\bleave balance\b"
 )
 _PROGRESS_RE = re.compile(r"\btien do\b|\bprogress\b")
+_CONTRACT_RE = re.compile(r"\bhop dong\b|\bsubcontract\b")
+_COMPARE_RE = re.compile(r"\bso sanh\b|\bdoi chieu\b|\bsai lech\b|\bra soat\b|\bcompare\b|\bdeviat")
 
 
 def _script_for(question: str) -> Script:
@@ -574,6 +628,8 @@ def _script_for(question: str) -> Script:
         return _rfi_script
     if _OUT_OF_SCOPE_RE.search(folded):
         return _out_of_scope_script
+    if _CONTRACT_RE.search(folded) and _COMPARE_RE.search(folded):
+        return _contract_script
     if _LEAVE_REQUEST_RE.search(folded):
         return _leave_request_script
     if _LEAVE_BALANCE_RE.search(folded):
