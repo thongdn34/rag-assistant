@@ -1,0 +1,79 @@
+# The SSO build against a local Keycloak with a fictional directory. Test only: run it with run.sh, which makes
+# the secrets and picks the project name. Goes on top of the production and SSO files:
+#   -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sso.yml -f backend/devtools/keycloak/compose.yml
+# Paths are relative to the repository root (the first file's directory).
+
+# APP_ENV=dev is what allows OIDC_ISSUER at all, and only for an issuer on the loopback interface.
+x-kc-env: &kc-env
+  APP_ENV: dev
+  LLM_PROVIDER: mock
+  EMBEDDINGS_PROVIDER: hash
+  TRANSCRIBER_PROVIDER: mock
+  ANTHROPIC_API_KEY: ""
+  OIDC_ISSUER: http://localhost:${KC_PORT:?}/realms/mhc
+  OIDC_EMPLOYEE_CLAIM: employee_code
+  RATE_LIMIT_LOGIN: "1000"
+  RATE_LIMIT_CHAT: "1000"
+
+services:
+  postgres:
+    restart: "no"
+
+  api:
+    image: ${KC_IMAGE_PREFIX:?}-backend:sso
+    restart: "no"
+    env_file: !reset []
+    environment: *kc-env
+    ports: !override
+      # Keycloak as the api and the browser both see it: localhost:KC_PORT (see idp-loopback).
+      - "127.0.0.1:${KC_PORT}:${KC_PORT}"
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      mcp:
+        condition: service_started
+    volumes:
+      - type: bind
+        source: ./deploy/directory-map.example.yml
+        target: /config/directory-map.yml
+        read_only: true
+
+  mcp:
+    image: ${KC_IMAGE_PREFIX}-backend:sso
+    restart: "no"
+    env_file: !reset []
+    environment: *kc-env
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+
+  web:
+    image: ${KC_IMAGE_PREFIX}-web:sso
+    restart: "no"
+
+  caddy:
+    restart: "no"
+    ports: !override
+      - "127.0.0.1:${APP_PORT:?}:${APP_PORT}"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
+    command: ["start-dev", "--import-realm", "--http-port=${KC_PORT}", "--hostname=http://localhost:${KC_PORT}"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?}
+      # Filled into realm.json at import.
+      MHC_APP_ORIGIN: https://localhost:${APP_PORT}
+      MHC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?}
+      MHC_USER_PASSWORD: ${KC_USER_PASSWORD:?}
+    volumes:
+      - ./backend/devtools/keycloak/realm.json:/opt/keycloak/data/import/mhc-realm.json:ro
+
+  # The api accepts a provider other than Entra only on its own loopback interface, so this forwards
+  # localhost:KC_PORT inside the api's network namespace to Keycloak.
+  idp-loopback:
+    image: alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
+    network_mode: service:api
+    command: ["TCP-LISTEN:${KC_PORT},fork,reuseaddr", "TCP:keycloak:${KC_PORT}"]
+    depends_on:
+      - api
