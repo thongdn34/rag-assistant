@@ -387,7 +387,7 @@ A change of group or a disabled Entra account takes effect at the next sign-in, 
 ```bash
 dcp exec api python -m scripts.manage_users list
 dcp exec api python -m scripts.manage_users disable <username>   # web, running agent steps and Teams, until enable
-dcp exec api python -m scripts.manage_users revoke <username>    # end their sessions; they may sign in again
+dcp exec api python -m scripts.manage_users revoke <username>    # end sessions and running steps until they sign in again
 dcp exec api python -m scripts.manage_users revoke --all
 ```
 
