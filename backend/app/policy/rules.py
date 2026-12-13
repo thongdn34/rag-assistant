@@ -1,8 +1,11 @@
 """Role → tool permissions and data-access rules. Pure functions: no DB, no I/O."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal
 
-from app.policy.context import ACL_GROUPS, ROLE_LABELS_VI, Role, UserContext
+from app.policy.context import ACL_GROUPS, PROJECT_CODES, ROLE_LABELS_VI, Role, UserContext
 from app.policy.tools import TOOL_NAMES, TOOLS
 
 _ENGINEER_TOOLS: frozenset[str] = frozenset(
@@ -73,6 +76,53 @@ def requires_approval(tool: str) -> bool:
     """Write tools that must be confirmed by the user before they run. Unknown tools → True (fail safe)."""
     spec = TOOLS.get(tool)
     return True if spec is None else spec.requires_approval
+
+
+AuthMode = Literal["demo", "oidc"]
+
+
+def account_active(
+    mode: AuthMode,
+    *,
+    external_id: str | None,
+    disabled_at: datetime | None,
+    directory_synced_at: datetime | None,
+) -> bool:
+    """May this account act at all under the deployment's sign-on mode?
+
+    A demo deployment never acts as an SSO user (its accounts sign in with one click), and an SSO deployment
+    acts only as a user the directory vouched for. A disabled account is refused in both.
+    """
+    if disabled_at is not None:
+        return False
+    if mode == "demo":
+        return external_id is None
+    return external_id is not None and directory_synced_at is not None
+
+
+def directory_fresh(directory_synced_at: datetime | None, *, now: datetime, max_age: timedelta) -> bool:
+    """Was the user's directory data read recently enough for a channel that has no sign-in of its own?"""
+    return directory_synced_at is not None and now - directory_synced_at < max_age
+
+
+def acl_groups_for(role: Role, project_codes: Sequence[str]) -> tuple[str, ...]:
+    """The ACL groups a user of `role` with these projects gets (SSO mapping and access review)."""
+    if role == "admin":
+        return ACL_GROUPS
+    if role == "hr":
+        return ("all-staff", "hr-confidential")
+    wanted = {"all-staff", *(f"project-{code}" for code in project_codes)}
+    return tuple(group for group in ACL_GROUPS if group in wanted)
+
+
+def project_codes_for(role: Role, member_of: Sequence[str]) -> tuple[str, ...]:
+    """The projects a user gets from the project groups they are in: engineers those, admins every project,
+    hr none."""
+    if role == "admin":
+        return PROJECT_CODES
+    if role == "hr":
+        return ()
+    return tuple(code for code in PROJECT_CODES if code in set(member_of))
 
 
 def readable_acl_groups(ctx: UserContext) -> tuple[str, ...]:

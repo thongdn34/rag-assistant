@@ -4,6 +4,7 @@ import uuid
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import SplitResult, urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -15,6 +16,9 @@ _REPO_SEED_DIR = Path(__file__).resolve().parents[3] / "data" / "seed"
 _PLACEHOLDER_SECRET_MARKER = "change-me"
 _MIN_JWT_SECRET_LENGTH = 32
 _MIN_ADMIN_PASSWORD_LENGTH = 12
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_ENTRA_ISSUER = "https://login.microsoftonline.com/{tenant}/v2.0"
+_CALLBACK_PATH = "/auth/oidc/callback"
 
 
 class Settings(BaseSettings):
@@ -34,6 +38,22 @@ class Settings(BaseSettings):
     jwt_secret: SecretStr = SecretStr("change-me-in-env")
     jwt_ttl_minutes: int = 480
     service_jwt_ttl_seconds: int = 60
+
+    # Sign-on (SPEC §7). Unset: `demo` when APP_ENV=dev, else `oidc`. Everything below is for `oidc` only and
+    # is checked when the api starts (`require_sso`), so the mcp process needs none of it.
+    auth_mode: Literal["demo", "oidc"] | None = None
+    oidc_tenant_id: str | None = None
+    oidc_client_id: str | None = None
+    oidc_client_secret: SecretStr | None = None
+    oidc_issuer: str | None = None
+    """Development only, loopback only (the mock identity provider); unset = the tenant's Entra issuer."""
+    oidc_redirect_uri: str | None = None
+    oidc_employee_claim: str | None = None
+    """ID token claim holding the employee code (`employees.code`); unset = users get no employee record."""
+    web_base_url: str | None = None
+    directory_map_file: Path | None = None
+    sso_session_minutes: int = Field(default=60, ge=1, le=720)
+    teams_directory_max_age_hours: int = Field(default=24, ge=1, le=720)
 
     # Request limits per minute (per client IP for login, per user for the rest); 0 turns a limit off.
     rate_limit_login: int = 30
@@ -113,6 +133,15 @@ class Settings(BaseSettings):
         "teams_app_id",
         "teams_app_password",
         "teams_tenant_id",
+        "auth_mode",
+        "oidc_tenant_id",
+        "oidc_client_id",
+        "oidc_client_secret",
+        "oidc_issuer",
+        "oidc_redirect_uri",
+        "oidc_employee_claim",
+        "web_base_url",
+        "directory_map_file",
         mode="before",
     )
     @classmethod
@@ -166,6 +195,18 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _refuse_demo_sign_on_for_private_data(self) -> "Settings":
+        """Demo sign-on gives an account to whoever asks, so in production it is for the public demo only."""
+        if self.sign_on == "demo" and self.app_env != "dev" and not self.public_demo:
+            raise ValueError(
+                "APP_ENV=prod with demo sign-on needs PUBLIC_DEMO=true. For real users set AUTH_MODE=oidc "
+                "(docker-compose.sso.yml)."
+            )
+        if self.sign_on == "oidc" and self.public_demo:
+            raise ValueError("AUTH_MODE=oidc and PUBLIC_DEMO=true exclude each other.")
+        return self
+
+    @model_validator(mode="after")
     def _require_long_admin_password_in_public_demo(self) -> "Settings":
         password = self.admin_password
         if self.public_demo and password and len(password.get_secret_value()) < _MIN_ADMIN_PASSWORD_LENGTH:
@@ -183,9 +224,80 @@ class Settings(BaseSettings):
                 raise ValueError(f"TEAMS_ENABLED needs {name} (a GUID).") from None
         if self.teams_app_password is None:
             raise ValueError("TEAMS_ENABLED needs TEAMS_APP_PASSWORD (the bot's client secret).")
-        if not self.teams_user_map:
+        if self.sign_on == "demo" and not self.teams_user_map:
             raise ValueError("TEAMS_ENABLED needs TEAMS_USER_MAP: without it nobody may use the bot.")
         return self
+
+    @property
+    def sign_on(self) -> Literal["demo", "oidc"]:
+        """The sign-on mode in force (`AUTH_MODE`, or the default for `APP_ENV`)."""
+        return self.auth_mode or ("demo" if self.app_env == "dev" else "oidc")
+
+    @property
+    def issuer(self) -> str:
+        """The OpenID issuer SSO users come from (only meaningful with `oidc`)."""
+        if self.oidc_issuer:
+            return self.oidc_issuer
+        return _ENTRA_ISSUER.format(tenant=(self.oidc_tenant_id or "").lower())
+
+    @property
+    def web_origin(self) -> str:
+        """`scheme://host[:port]` of the portal as a browser writes it in `Origin`."""
+        parts = urlsplit(self.web_base_url or "")
+        host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        default = {"http": 80, "https": 443}.get(parts.scheme)
+        port = "" if parts.port in (None, default) else f":{parts.port}"
+        return f"{parts.scheme}://{host}{port}"
+
+    def require_sso(self) -> None:
+        """Refuse an incomplete or unsafe SSO setup. Called by the api before it serves anything."""
+        missing = [
+            name
+            for name, value in (
+                ("OIDC_TENANT_ID", self.oidc_tenant_id),
+                ("OIDC_CLIENT_ID", self.oidc_client_id),
+                ("OIDC_CLIENT_SECRET", self.oidc_client_secret),
+                ("OIDC_REDIRECT_URI", self.oidc_redirect_uri),
+                ("WEB_BASE_URL", self.web_base_url),
+                ("DIRECTORY_MAP_FILE", self.directory_map_file),
+            )
+            if not value
+        ]
+        if missing:
+            raise ValueError(f"AUTH_MODE=oidc needs {', '.join(missing)}.")
+        try:
+            uuid.UUID(self.oidc_tenant_id or "")
+        except ValueError:
+            raise ValueError("OIDC_TENANT_ID must be the tenant's GUID (not `common`).") from None
+        if self.oidc_issuer:
+            issuer = urlsplit(self.oidc_issuer)
+            if self.app_env != "dev" or issuer.hostname not in _LOOPBACK_HOSTS:
+                raise ValueError("OIDC_ISSUER may only point at this machine, with APP_ENV=dev.")
+        redirect = self._public_url("OIDC_REDIRECT_URI", self.oidc_redirect_uri or "")
+        if not redirect.path.endswith(_CALLBACK_PATH):
+            raise ValueError(f"OIDC_REDIRECT_URI must end in {_CALLBACK_PATH}.")
+        web = self._public_url("WEB_BASE_URL", self.web_base_url or "")
+        if web.path not in ("", "/"):
+            raise ValueError("WEB_BASE_URL is the portal's origin, without a path.")
+        if "*" in self.cors_origins:
+            raise ValueError("CORS_ORIGINS cannot be * with AUTH_MODE=oidc (requests carry a cookie).")
+        if self.teams_enabled:
+            if self.teams_user_map:
+                raise ValueError("TEAMS_USER_MAP must be empty with AUTH_MODE=oidc (SSO users only).")
+            if (self.teams_tenant_id or "").lower() != (self.oidc_tenant_id or "").lower():
+                raise ValueError("TEAMS_TENANT_ID must equal OIDC_TENANT_ID.")
+
+    def _public_url(self, name: str, value: str) -> SplitResult:
+        """https, or plain http to this machine in development; no user info, query or fragment."""
+        parts = urlsplit(value)
+        local = self.app_env == "dev" and parts.scheme == "http" and parts.hostname in _LOOPBACK_HOSTS
+        if not (parts.scheme == "https" or local) or not parts.hostname:
+            raise ValueError(f"{name} must be an https URL.")
+        if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+            raise ValueError(f"{name} cannot carry user info, a query or a fragment.")
+        return parts
 
     @property
     def checkpointer_url(self) -> str:
