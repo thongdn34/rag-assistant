@@ -2,10 +2,11 @@
 
 import { Loader2Icon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { PublicDemoNotice } from "@/components/app-shell/public-demo-notice";
+import { SsoLogin } from "@/components/auth/sso-login";
 import { RoleBadge } from "@/components/common/role-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +15,7 @@ import { ApiError } from "@/lib/api/client";
 import type { Role } from "@/lib/api/types";
 import { useDemoConfig } from "@/lib/auth/demo-config";
 import { useAuth } from "@/lib/auth/session";
+import { SSO } from "@/lib/env";
 import { initials } from "@/lib/format";
 import { departmentLabel } from "@/lib/labels";
 
@@ -53,6 +55,16 @@ const DEMO_USERS: {
 ];
 
 export default function LoginPage() {
+  if (!SSO) return <DemoLogin />;
+  // `useSearchParams` needs a Suspense boundary above it.
+  return (
+    <Suspense>
+      <SsoLogin />
+    </Suspense>
+  );
+}
+
+function DemoLogin() {
   const { ready, session, login } = useAuth();
   const router = useRouter();
   const [pending, setPending] = useState<string | null>(null);

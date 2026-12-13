@@ -1,18 +1,29 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { toast } from "sonner";
 
-import { demoLogin } from "@/lib/api/endpoints";
+import { demoLogin, getMe, ssoLogout } from "@/lib/api/endpoints";
+import { SSO } from "@/lib/env";
 
 import { sessionStore, type Session } from "./store";
 
 type AuthContextValue = {
-  /** `false` until the client has read localStorage (server render and hydration). */
+  /** `false` until the client knows who is signed in: localStorage (demo) or `GET /me` (SSO). */
   ready: boolean;
   session: Session | null;
   login: (username: string, password?: string) => Promise<Session>;
-  logout: () => void;
+  logout: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -21,12 +32,31 @@ const noopSubscribe = () => () => {};
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
-  const ready = useSyncExternalStore(
+  const hydrated = useSyncExternalStore(
     noopSubscribe,
     () => true,
     () => false,
   );
+  const [asked, setAsked] = useState(!SSO);
+  const ready = hydrated && asked;
   const session = useSyncExternalStore(sessionStore.subscribe, sessionStore.get, () => null);
+
+  useEffect(() => {
+    if (!SSO) return;
+    let stale = false;
+    // Only the server knows whether the cookie is still a session; without an answer the login page is shown.
+    getMe()
+      .then((user) => {
+        if (!stale) sessionStore.set({ user });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!stale) setAsked(true);
+      });
+    return () => {
+      stale = true;
+    };
+  }, []);
 
   const login = useCallback(
     async (username: string, password?: string) => {
@@ -38,9 +68,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [queryClient],
   );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    let providerLogout: string | null = null;
+    if (SSO) {
+      try {
+        providerLogout = (await ssoLogout()).logout_url;
+      } catch {
+        // The cookie may still be a session: saying "signed out" would be untrue.
+        toast.error("Chưa đăng xuất được. Vui lòng thử lại.");
+        return;
+      }
+    }
     sessionStore.set(null);
     queryClient.clear();
+    if (providerLogout) window.location.assign(providerLogout);
   }, [queryClient]);
 
   const value = useMemo(() => ({ ready, session, login, logout }), [ready, session, login, logout]);

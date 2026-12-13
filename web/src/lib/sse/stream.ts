@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 
-import { ApiError, apiUrl, authHeaders, errorDetail, handleUnauthorized } from "@/lib/api/client";
+import { ApiError, apiUrl, authHeaders, CREDENTIALS, errorDetail, handleUnauthorized } from "@/lib/api/client";
 
 import { parseRunEvent, TERMINAL_EVENTS, type RunEvent } from "./events";
 
@@ -30,7 +30,7 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Reads a run's SSE stream with `fetch` (the endpoint needs the Bearer header), reconnecting with
+ * Reads a run's SSE stream with `fetch` (the demo endpoint needs the Bearer header), reconnecting with
  * `Last-Event-ID` and exponential backoff until `run.completed` / `run.failed` or abort.
  * Throws `ApiError` for 4xx responses (401 also ends the session).
  */
@@ -51,6 +51,7 @@ export async function streamRunEvents(options: StreamOptions): Promise<void> {
         headers,
         signal,
         cache: "no-store",
+        credentials: CREDENTIALS,
       });
       if (!response.ok) {
         if (response.status === 401) handleUnauthorized();

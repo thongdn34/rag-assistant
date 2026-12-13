@@ -1,7 +1,7 @@
 import type { z } from "zod";
 
 import { sessionStore } from "@/lib/auth/store";
-import { API_URL } from "@/lib/env";
+import { API_URL, SSO } from "@/lib/env";
 
 const GENERIC_ERROR = "Đã có lỗi xảy ra. Vui lòng thử lại.";
 const NETWORK_ERROR = "Không kết nối được máy chủ. Vui lòng thử lại.";
@@ -44,6 +44,9 @@ export function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+/** The SSO session cookie must reach the api even when it is on another port (local development). */
+export const CREDENTIALS: RequestCredentials = SSO ? "include" : "same-origin";
+
 export function apiUrl(path: string): string {
   return `${API_URL.replace(/\/$/, "")}${path}`;
 }
@@ -72,6 +75,7 @@ export async function apiFetch(path: string, options: RequestOptions = {}): Prom
       headers,
       body,
       signal: options.signal,
+      credentials: CREDENTIALS,
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") throw error;

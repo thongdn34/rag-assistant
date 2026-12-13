@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useAuth, useSession } from "@/lib/auth/session";
+import { SSO } from "@/lib/env";
 import { departmentLabel } from "@/lib/labels";
 
 export function UserMenu() {
@@ -43,8 +44,9 @@ export function UserMenu() {
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onClick={() => {
-            logout();
-            router.replace("/login");
+            void logout();
+            // With SSO the session ends on the server first and the browser then leaves for the provider.
+            if (!SSO) router.replace("/login");
           }}
         >
           <LogOutIcon />
