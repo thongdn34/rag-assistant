@@ -137,6 +137,7 @@ def build_hr_server(runner: ToolRunner) -> FastMCP:
     server = new_server(
         "hr",
         "HR tools (nhân sự): directory, own leave balance and leave requests, salaries (HR only).",
+        runner,
     )
 
     @server.tool(name="directory", description=DIRECTORY_DESCRIPTION)

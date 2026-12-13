@@ -52,6 +52,7 @@ from app.models import (
     RunEvent,
     RunStep,
     Skill,
+    UsedApproval,
     User,
 )
 from scripts.seed import load_manifest, seed_all, unready_message
@@ -159,6 +160,7 @@ async def reset_demo(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -
     extra_ids = [str(document_id) for document_id in extra]
     counts["documents"] = await _count_delete(session, delete(Document).where(Document.id.in_(extra)))
     counts["audit_log"] = await _count_delete(session, delete(AuditLog))
+    counts["used_approvals"] = await _count_delete(session, delete(UsedApproval))
     await session.commit()
     counts["document_folders"] = _remove_files(data_dir, extra_ids)
     remaining = (await session.execute(select(Document.id))).scalars()

@@ -63,6 +63,7 @@ TABLE_RETENTION: dict[str, str] = {
     "audit_log": "deleted by RETENTION_AUDIT_DAYS",
     "auth_sessions": "expired sessions are deleted by every run",
     "llm_usage": "kept: tokens per day, no person",
+    "used_approvals": "kept: an approval id, a tool name and a time, no person",
     "users": "kept: account records",
     "departments": "kept: reference data",
     "employees": "kept: business record",

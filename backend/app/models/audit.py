@@ -8,7 +8,7 @@ from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Index, Text,
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models._types import UuidPk, in_check
+from app.models._types import CreatedAt, UuidPk, in_check
 from app.models.base import Base
 
 AUDIT_SOURCES = ("api", "mcp")
@@ -44,6 +44,16 @@ class AuditLog(Base):
         CheckConstraint(in_check("event", AUDIT_EVENTS), name="event"),
         Index("ix_audit_log_ts", "ts"),
     )
+
+
+class UsedApproval(Base):
+    """An approval whose write has run. The MCP server claims the id in the write's transaction."""
+
+    __tablename__ = "used_approvals"
+
+    approval_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tool: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
 
 
 class LlmUsage(Base):
