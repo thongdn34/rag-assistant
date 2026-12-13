@@ -321,3 +321,17 @@ and the CI secret scan would have failed on a made-up value in a test.
 | Tabs | Chromium against the web build and the api with the mock identity provider: logout, sign-in and account switch in one tab reached the other |
 | Restore | `restore.sh --yes` on a local stack with a backup from before the sign-on migration (a stand-in for age) |
 | Not run | CI on GitHub; the backend tests inside the backend image; image builds and Trivy for these changes; Firefox or Safari; a real tenant; any real model |
+
+### After the rebase onto `main`, 2026-12-14 (branch `phase-e`)
+
+| Found | Now |
+|---|---|
+| `scripts.run_evals` reset and read one Compose stack but took its URL from `.env`, where `uv` reads the first of a repeated name and Compose the last: cases could go to another stack, on the real model | The URL is `docker compose port api 8000`; another one is refused when the Compose stack would be reset or read, and Teams cases must name its Postgres and MCP (`--allow-other-stack` to override) |
+| `scripts.reset_demo` reported success when the re-seed left a document unindexed | Exits 1, so `make eval --reset` runs no case and the nightly job alerts |
+| The excuse for the made-up value in a test named a commit id, which a rebase merge changes | The value was rewritten out of the branch's history; `.gitleaksignore` is as on `main` |
+
+| Check | Result |
+|---|---|
+| Static and tests | ruff check and format, pyright 0 errors (backend, browser, transcriber), `check_baseline` (no real-model baseline); backend 1008 passed, 10 skipped on the host; web lint, typecheck, 69 tests, demo and SSO builds; gitleaks 8.30.1 over the branch's history clean |
+| Stack | A separate Compose project on other ports, mock model and hash embeddings: eval 37/37 with `--reset` and the Teams cases; a URL on another port refused before any request |
+| Not run | CI on GitHub; browser and transcriber tests (no change to them); any real model |
