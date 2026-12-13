@@ -10,7 +10,7 @@ approvals and, with `approval_args`, the values asked about. Steps, tokens, cost
 
 Works with any provider: with `LLM_PROVIDER=mock` (offline, deterministic) and with the real model.
 
-    cd backend && uv run python -m scripts.run_evals [--base-url URL] [--only ID[,ID]] [--reset]
+    cd backend && uv run python -m scripts.run_evals [--base-url URL] [--only ID[,ID]] [--tag T] [--reset]
 
 `make eval` wraps it. Exit code 1 when any case fails (2 for a setup error).
 
@@ -29,12 +29,22 @@ from collections.abc import AsyncIterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import httpx
 
 from app.evals import baseline as baselines
-from app.evals.cases import TERMINAL, Case, Expect, Observed, apply_event, case_hash, evaluate, load_cases
+from app.evals.cases import (
+    TERMINAL,
+    Case,
+    Expect,
+    Observed,
+    Tag,
+    apply_event,
+    case_hash,
+    evaluate,
+    load_cases,
+)
 from app.evals.fingerprint import fingerprint
 
 __all__ = ["Case", "CaseResult", "Expect", "Observed", "evaluate", "main"]
@@ -235,8 +245,8 @@ class BaselineRefused(Exception):
 
 def baseline_refusal(args: argparse.Namespace) -> str | None:
     """Why these options cannot produce a baseline: it must be a whole run on a fresh database."""
-    if args.only or args.golden or args.skip_needs_bge:
-        return "--write-baseline needs every case: drop --only, --golden and --skip-needs-bge"
+    if args.only or args.golden or args.skip_needs_bge or args.tag:
+        return "--write-baseline needs every case: drop --only, --golden, --skip-needs-bge and --tag"
     if not args.reset:
         return "--write-baseline needs --reset, so no learned skill or earlier upload changes a result"
     if args.provider:
@@ -399,6 +409,11 @@ def write_reports(out_dir: Path, meta: dict[str, Any], results: list[CaseResult]
 # --- main ----------------------------------------------------------------------------------------
 
 
+def with_tags(cases: list[Case], tags: list[str] | None) -> list[Case]:
+    """The cases carrying any of `tags`; every case when none is asked for."""
+    return [case for case in cases if not tags or set(tags) & set(case.tags)]
+
+
 def split_skipped(cases: list[Case], *, skip_needs_bge: bool) -> tuple[list[Case], list[str]]:
     """The cases to run, and the ids left out. A skipped case is reported as such, never as passed (the
     lint keeps critical and injection cases from being tagged skippable)."""
@@ -427,6 +442,10 @@ async def main(args: argparse.Namespace) -> int:
             print(f"unknown case ids: {', '.join(sorted(unknown))}", file=sys.stderr)
             return 2
         cases = [c for c in cases if c.id in wanted]
+    cases = with_tags(cases, args.tag)
+    if not cases:
+        print(f"no case is tagged {' or '.join(args.tag or [])}", file=sys.stderr)
+        return 2
     cases, skipped = split_skipped(cases, skip_needs_bge=args.skip_needs_bge)
     if args.write_baseline and (refusal := baseline_refusal(args)):
         print(refusal, file=sys.stderr)
@@ -518,6 +537,12 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
         "--reset", action="store_true", help="run scripts.reset_demo in the api container first"
     )
     parser.add_argument("--golden", type=Path, help="run only the cases of this file")
+    parser.add_argument(
+        "--tag",
+        action="append",
+        choices=get_args(Tag),
+        help="only cases with this tag (e.g. injection); repeatable",
+    )
     parser.add_argument(
         "--skip-needs-bge", action="store_true", help="leave out cases tagged needs-bge (hash embeddings)"
     )

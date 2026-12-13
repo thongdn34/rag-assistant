@@ -1,4 +1,21 @@
-from scripts.run_evals import Case, Expect, Observed, evaluate, split_skipped
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from app.evals.cases import load_cases
+from scripts.run_evals import (
+    DEFAULT_GOLDEN,
+    Case,
+    Expect,
+    Observed,
+    _parse,  # pyright: ignore[reportPrivateUsage]
+    baseline_refusal,
+    evaluate,
+    split_skipped,
+    with_tags,
+)
+from scripts.run_evals import main as run_cases
 
 
 def _case(**expect: object) -> Case:
@@ -55,3 +72,27 @@ def test_only_needs_bge_cases_can_be_skipped_and_only_when_asked() -> None:
     bge = Case(id="bge", username="an.nguyen", message="m", tags=["needs-bge"])
     assert split_skipped([plain, bge], skip_needs_bge=False) == ([plain, bge], [])
     assert split_skipped([plain, bge], skip_needs_bge=True) == ([plain], ["bge"])
+
+
+def test_a_tag_selects_its_cases() -> None:
+    cases = load_cases(DEFAULT_GOLDEN)
+    injection = with_tags(cases, ["injection"])
+    assert {case.id for case in injection} >= {"contract-injection", "meeting-injection", "teams-injection"}
+    assert all("injection" in case.tags for case in injection)
+    assert with_tags(cases, None) == cases
+    assert with_tags([Case(id="a", username="u", message="m")], ["injection"]) == []
+
+
+def test_a_tag_that_no_case_has_is_a_setup_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    golden = tmp_path / "golden.yaml"
+    golden.write_text("cases:\n  - {id: a, username: u, message: m}\n", encoding="utf-8")
+    args = _parse(["--golden", str(golden), "--tag", "injection"])
+    assert asyncio.run(run_cases(args)) == 2
+    assert "no case is tagged injection" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        _parse(["--tag", "no-such-tag"])
+
+
+def test_a_baseline_cannot_be_written_from_a_tagged_subset() -> None:
+    refusal = baseline_refusal(_parse(["--write-baseline", "--reset", "--tag", "injection"]))
+    assert refusal is not None and "--tag" in refusal
