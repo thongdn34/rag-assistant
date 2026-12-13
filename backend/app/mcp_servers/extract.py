@@ -7,7 +7,8 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult
 from pydantic import Field
 
-from app.core.errors import InvalidInput
+from app.audit import DAILY_BUDGET_BLOCKED, daily_budget_spent, record
+from app.core.errors import Conflict, InvalidInput
 from app.core.fencing import UNTRUSTED_NOTICE, fence_document
 from app.extraction.service import extract_acceptance_record
 from app.mcp_servers.common import McpContext, ToolCall, ToolOutput, ToolRunner, new_server, to_json
@@ -38,6 +39,18 @@ def build_extract_server(runner: ToolRunner) -> FastMCP:
                 doc_id = uuid.UUID(document_id)
             except ValueError as exc:
                 raise InvalidInput("document_id không hợp lệ (cần UUID).") from exc
+            if await daily_budget_spent(call.session):
+                await record(
+                    call.session,
+                    source="mcp",
+                    ctx=call.ctx,
+                    event="budget_block",
+                    tool="extract.acceptance_record",
+                    run_id=call.run_id,
+                    detail="daily budget",
+                )
+                await call.session.commit()  # the runner rolls back when the handler raises
+                raise Conflict(DAILY_BUDGET_BLOCKED)
             result = await extract_acceptance_record(call.session, call.ctx, doc_id)
             data = result.model_dump(mode="json")
             fenced = fence_document(

@@ -50,7 +50,7 @@ from app.agent.prompts import (
 )
 from app.agent.tools import McpResult, McpToolClient, McpUnavailable, canonical_from_llm
 from app.api.deps import load_user_context
-from app.audit import budget_status, daily_budget_spent, record, record_usage
+from app.audit import DAILY_BUDGET_BLOCKED, budget_status, daily_budget_spent, record, usage_counter
 from app.audit.cost import BUDGET_TZ
 from app.core.fencing import UNTRUSTED_NOTICE
 from app.core.logging import get_logger
@@ -64,12 +64,15 @@ log = get_logger(__name__)
 MAX_TOOL_STEPS = 10
 HISTORY_MESSAGES = 10
 
-DAILY_BUDGET_BLOCKED = "Bản demo đã dùng hết hạn mức mô hình hôm nay; vui lòng quay lại vào ngày mai."
 BUDGET_BLOCKED = (
     "Phòng ban của bạn đã dùng hết hạn mức token AI của tháng này, nên yêu cầu chưa được xử lý. "
     "Vui lòng liên hệ quản trị hệ thống."
 )
 USER_NOT_FOUND = "Không tìm thấy tài khoản người dùng của lượt chạy này."
+BLOCKED_AFTER_WRITE = (
+    "Đã thực hiện: {actions}.\n\n{reason} Trợ lý chưa soạn được câu trả lời đầy đủ; "
+    "bạn không cần gửi lại thao tác đã thực hiện."
+)
 
 
 class AgentState(TypedDict):
@@ -91,6 +94,8 @@ class AgentState(TypedDict):
     tokens_out: NotRequired[int]
     denials: NotRequired[int]
     repaired: NotRequired[bool]
+    writes: NotRequired[list[str]]
+    """Summaries of the approved writes that succeeded (reported even when the run is then blocked)."""
     skills_used: NotRequired[list[str]]
     final: NotRequired[dict[str, Any]]
     """`{message_id, text, citations}` of the persisted answer."""
@@ -335,10 +340,33 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             "hits": {},
             "approvals": {},
             "repaired": False,
+            "writes": [],
         }
+
+    async def budget_spent_mid_run(state: AgentState) -> bool:
+        """`guard` checked at the start; a resumed or long run may have crossed the daily budget since."""
+        run_id = uuid.UUID(state["run_id"])
+        async with deps.session_factory() as session:
+            if not await daily_budget_spent(session):
+                return False
+            await record(
+                session,
+                source="api",
+                ctx=_ctx(state),
+                event="budget_block",
+                run_id=run_id,
+                detail="daily budget",
+            )
+            await session.commit()
+        log.info("budget_block", run_id=str(run_id), department="*")
+        return True
+
+    count_usage = usage_counter(deps.session_factory)
 
     async def agent(state: AgentState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
+        if await budget_spent_mid_run(state):
+            return {"error": DAILY_BUDGET_BLOCKED, "end_status": "denied"}
         final_turn = state.get("tool_steps", 0) >= MAX_TOOL_STEPS
         extra: list[BaseMessage] = [HumanMessage(STEP_LIMIT_NOTE)] if final_turn else []
         catalog = await deps.mcp.catalog()
@@ -361,15 +389,13 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                 tools=[tool.definition() for tool in catalog],
                 allow_tools=not final_turn,
                 on_text=on_text,
+                on_usage=count_usage,
             )
         except Exception as exc:
             await steps.finish(
                 run_id, step, ok=False, summary=f"error: {type(exc).__name__}", ms=_ms(started)
             )
             raise
-        async with deps.session_factory() as session:
-            await record_usage(session, turn.tokens_in + turn.tokens_out)
-            await session.commit()
         calls = [call["name"] for call in turn.message.tool_calls]
         await steps.finish(
             run_id,
@@ -388,6 +414,9 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
         }
 
     def after_agent(state: AgentState) -> str:
+        if state.get("error"):
+            # A write that already ran must still be told to the user (and to later turns).
+            return "respond" if state.get("writes") else END
         message = last_ai(state)
         if message is not None and (message.tool_calls or message.invalid_tool_calls):
             return "approval_gate"
@@ -444,6 +473,7 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
         hits = dict(state.get("hits", {}))
         used = state.get("tool_steps", 0)
         denials = state.get("denials", 0)
+        writes = list(state.get("writes", []))
         results: list[ToolMessage] = [
             ToolMessage(INVALID_ARGS_MESSAGE, tool_call_id=bad.get("id") or "", status="error")
             for bad in message.invalid_tool_calls
@@ -533,6 +563,8 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                 log.warning("mcp_unavailable", tool=canonical, run_id=str(run_id), error=str(exc))
                 result = McpResult(ok=False, text=TOOL_UNAVAILABLE_MESSAGE, data={}, error_code="internal")
             summary = tool_summary(canonical, result)
+            if result.ok and requires_approval(canonical):
+                writes.append(summary)
             ms = _ms(started)
             await steps.finish(run_id, step, ok=result.ok, summary=summary, ms=ms)
             if result.ok:
@@ -563,7 +595,13 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                     artifact=result.data,
                 )
             )
-        return {"messages": results, "tool_steps": used, "hits": hits, "denials": denials}
+        return {
+            "messages": results,
+            "tool_steps": used,
+            "hits": hits,
+            "denials": denials,
+            "writes": writes,
+        }
 
     async def verify(state: AgentState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
@@ -572,6 +610,10 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
         hits = state.get("hits", {})
         check = check_citations(text, hits)
         repair = check.needs_repair(bool(hits)) and not state.get("repaired", False)
+        if repair:
+            async with deps.session_factory() as session:
+                # The answer exists: keep it rather than spend (or be refused) another model turn.
+                repair = not await daily_budget_spent(session)
         step = await steps.start(run_id, "verify")
         await events.emit(run_id, "step.started", {"step": step, "kind": "verify"})
         if check.invalid:
@@ -597,11 +639,16 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
 
     async def respond(state: AgentState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
-        message = last_ai(state)
-        raw = str(message.text).strip() if message is not None else ""
-        hits = {key: hit_from_dict(value) for key, value in state.get("hits", {}).items()}
-        text, citations = rewrite_citations(raw, hits)
-        text = text or EMPTY_ANSWER
+        blocked = state.get("error")
+        if blocked:
+            actions = "; ".join(state.get("writes", []))
+            text, citations = BLOCKED_AFTER_WRITE.format(actions=actions, reason=blocked), []
+        else:
+            message = last_ai(state)
+            raw = str(message.text).strip() if message is not None else ""
+            hits = {key: hit_from_dict(value) for key, value in state.get("hits", {}).items()}
+            text, citations = rewrite_citations(raw, hits)
+            text = text or EMPTY_ANSWER
         async with deps.session_factory() as session:
             row = Message(
                 id=uuid.uuid4(),
@@ -633,7 +680,7 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
     graph.add_edge(START, "guard")
     graph.add_conditional_edges("guard", after_guard, ["load_context", END])
     graph.add_edge("load_context", "agent")
-    graph.add_conditional_edges("agent", after_agent, ["approval_gate", "verify"])
+    graph.add_conditional_edges("agent", after_agent, ["approval_gate", "verify", "respond", END])
     graph.add_edge("approval_gate", "tools")
     graph.add_edge("tools", "agent")
     graph.add_conditional_edges("verify", after_verify, ["agent", "respond"])
