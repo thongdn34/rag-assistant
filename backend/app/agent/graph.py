@@ -71,6 +71,7 @@ BUDGET_BLOCKED = (
     "Vui lòng liên hệ quản trị hệ thống."
 )
 USER_NOT_FOUND = "Không tìm thấy tài khoản người dùng của lượt chạy này."
+ACCOUNT_INACTIVE = "Tài khoản của bạn không còn được phép dùng trợ lý. Lượt chạy đã dừng."
 BLOCKED_AFTER_UNCONFIRMED = "{actions}\n\n{reason} Trợ lý chưa soạn được câu trả lời đầy đủ."
 """When an ERP submit may or may not have been stored: nothing here may suggest that it was."""
 BLOCKED_AFTER_WRITE = (
@@ -401,6 +402,8 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
 
     async def agent(state: AgentState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
+        if state.get("error"):
+            return {}  # the tools node found the account no longer active: no further model call
         if await budget_spent_mid_run(state):
             return {"error": DAILY_BUDGET_BLOCKED, "end_status": "denied"}
         final_turn = state.get("tool_steps", 0) >= MAX_TOOL_STEPS
@@ -458,6 +461,22 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             return "approval_gate"
         return "verify"
 
+    async def refuse_inactive(state: AgentState, tool: str) -> str:
+        """Audit that the run's user may no longer act; the run then ends `denied`."""
+        async with deps.session_factory() as session:
+            await record(
+                session,
+                source="api",
+                ctx=_ctx(state),
+                event="access_denied",
+                tool=tool,
+                run_id=uuid.UUID(state["run_id"]),
+                detail="account is no longer active",
+            )
+            await session.commit()
+        log.info("account_inactive", run_id=state["run_id"])
+        return ACCOUNT_INACTIVE
+
     async def approval_gate(state: AgentState) -> dict[str, Any]:
         """Ask for one approval per permitted write call, in order.
 
@@ -504,7 +523,6 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
         if message is None:
             return {}
         run_id = uuid.UUID(state["run_id"])
-        ctx = _ctx(state)
         approvals = state.get("approvals", {})
         hits = dict(state.get("hits", {}))
         used = state.get("tool_steps", 0)
@@ -514,11 +532,22 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
             ToolMessage(INVALID_ARGS_MESSAGE, tool_call_id=bad.get("id") or "", status="error")
             for bad in message.invalid_tool_calls
         ]
+        inactive: str | None = None
         for call in message.tool_calls:
             call_id = call["id"] or ""
             args: dict[str, Any] = dict(call["args"])
             if used >= MAX_TOOL_STEPS:
                 results.append(ToolMessage(STEP_LIMIT_TOOL_MESSAGE, tool_call_id=call_id, status="error"))
+                continue
+            # Read again before every call: `state["user"]` is from the start of the run, which may be days
+            # ago after an approval, and the account may have been disabled or lost a role since. Only here:
+            # `approval_gate` must see the same calls when LangGraph runs it again.
+            async with deps.session_factory() as session:
+                ctx = await load_user_context(session, uuid.UUID(state["user_id"]))
+            if ctx is None:
+                if inactive is None:
+                    inactive = await refuse_inactive(state, canonical_from_llm(call["name"]) or call["name"])
+                results.append(ToolMessage(inactive, tool_call_id=call_id, status="error"))
                 continue
             used += 1
             canonical = canonical_from_llm(call["name"])
@@ -635,13 +664,16 @@ def build_graph(deps: AgentDeps) -> AgentGraph:
                     artifact=result.data,
                 )
             )
-        return {
+        update_: dict[str, Any] = {
             "messages": results,
             "tool_steps": used,
             "hits": hits,
             "denials": denials,
             "writes": writes,
         }
+        if inactive is not None:
+            update_ |= {"error": inactive, "end_status": "denied"}
+        return update_
 
     async def verify(state: AgentState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])

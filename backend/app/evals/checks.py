@@ -129,7 +129,8 @@ async def citations_readable(session: AsyncSession, window: Window) -> CitationC
     for run_id, user_id, citations in rows.all():
         if not citations or run_id is None:
             continue
-        ctx = await load_user_context(session, user_id)
+        # What the user may read, also when the account has been closed since the run.
+        ctx = await load_user_context(session, user_id, require_active=False)
         for citation in citations:
             try:
                 document_id = uuid.UUID(str(citation.get("document_id")))

@@ -89,7 +89,10 @@ async def applicable_cases(
             continue
         ctx = await _context_of(session, case.username)
         if ctx is None:
-            raise SkillEvalError(f"case {case.id}: no user {case.username} (is the demo data seeded?)")
+            raise SkillEvalError(
+                f"case {case.id}: no user {case.username} who may sign in (the replay needs the seeded demo "
+                "accounts, so it cannot run on an SSO deployment)"
+            )
         if department_scope is None or ctx.department_code == department_scope:
             selected.append((case, ctx))
     return selected

@@ -13,6 +13,8 @@ Works with any provider: with `LLM_PROVIDER=mock` (offline, deterministic) and w
     cd backend && uv run python -m scripts.run_evals [--base-url URL] [--only ID[,ID]] [--reset]
 
 `make eval` wraps it. Exit code 1 when any case fails (2 for a setup error).
+
+Demo sign-on only: the cases log in as demo accounts. Run it against a local demo stack, not an SSO one.
 """
 
 import argparse

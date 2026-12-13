@@ -7,6 +7,8 @@ Prints one condensed line per event (deltas are counted, not printed). When the 
 `--approve` / `--reject [--comment ...]` decide automatically; without either flag the script asks on
 the terminal. The stream reconnects with `Last-Event-ID` if the connection drops. Exit code 0 when the
 run completed, 1 otherwise.
+
+Demo sign-on only: it logs in with a demo account, and SSO has no machine login.
 """
 
 import argparse
