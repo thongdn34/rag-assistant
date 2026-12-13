@@ -129,7 +129,7 @@
 - `backend/app/extraction/checks.py` — pure post-checks: diacritic-insensitive OCR-tolerant `fuzzy_contains`, `parse_date`, `date_in_text`, `result_in_text`
 - `backend/app/extraction/mock.py` — mock responder: seed scan (or its text original) sha256 → ground truth, 0.95 confidences (002 `location` 0.65)
 - `backend/app/extraction/service.py` — `extract_acceptance_record` (fenced pages → light model → post-checks/warnings), `save_acceptance_record` (shared by REST and MCP), `readable_document`
-- `backend/tests/test_repo_config.py` — no project pins `exclude-newer` (it would hide updates from Dependabot)
+- `backend/tests/test_repo_config.py` — no project pins `exclude-newer` (it would hide updates from Dependabot); governance documents stay drafts until signed and name every table
 - `backend/tests/test_generate_docs.py` — manifest, ground truth, text-layer and determinism checks for `data/seed` (found via `SEED_DIR`, the repo checkout or `/seed`)
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
@@ -200,5 +200,6 @@
 - `README.md` — project overview, architecture, JD → feature map, quick start, demo walkthrough, screenshots
 - `docs/operations/postgres-ha.md` — DRAFT decision note on a highly available database (nothing built)
 - `backend/tests/db/test_resilience_db.py` — dead connections replaced, no bound values in database errors
+- `docs/governance/` — DRAFTS, not approved: `data-processing-review.md` (every table, what leaves the server), `pii-retention-policy.md` (proposed periods), `ai-usage-policy.md` (staff-facing, Vietnamese)
 - `docs/ROADMAP.md` — AI agent rollout roadmap for a construction company (one page)
 - `docs/screenshots/` — README screenshots (login, chat + trace, citation sheet, approval, extract, admin)
