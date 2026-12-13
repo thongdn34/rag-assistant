@@ -36,7 +36,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import CurrentUser, DbSession, SessionFactory
 from app.api.limits import limit_upload
 from app.audit import record
+from app.contracts.service import TEMPLATE_DOC_TYPE
 from app.core.settings import get_settings
+from app.core.text import one_line
 from app.ingestion import (
     MAX_IMAGE_PIXELS,
     PDF_MIME,
@@ -317,6 +319,36 @@ async def _refuse_upload(session: AsyncSession, ctx: UserContext, target: str, r
     return _error(status.HTTP_403_FORBIDDEN, reason)
 
 
+async def _take_over(
+    session: AsyncSession,
+    ctx: UserContext,
+    doc: Document,
+    acl_group: str,
+    project: str | None,
+    *,
+    title: str | None,
+    doc_type: str,
+) -> None:
+    """An admin uploading bytes that a non-admin stored in the same scope gets what they asked for, so that a
+    copy uploaded first cannot keep a document (a contract template) from becoming official."""
+    if (doc.acl_group, doc.project_code) != (acl_group, project) or doc.uploaded_by is None:
+        return
+    previous = doc.uploaded_by
+    if await session.scalar(select(User.role).where(User.id == previous)) == "admin":
+        return
+    doc.title = one_line((title or "").strip()) or Path(doc.filename).stem
+    doc.doc_type = doc_type
+    doc.uploaded_by = ctx.user_id
+    await record(
+        session,
+        source="api",
+        ctx=ctx,
+        event="admin_action",
+        args={"title": doc.title, "doc_type": doc_type},
+        detail=f"document_id={doc.id} taken over from uploader {previous}",
+    )
+
+
 @router.post("", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(limit_upload)])
 async def upload_document(
     request: Request,
@@ -364,6 +396,8 @@ async def upload_document(
     try:
         await enforce_demo_limits(tmp_path, mime)
         await lock_demo_uploads(session)
+        # An admin's contract template is the yardstick: it is never answered with somebody's copy elsewhere.
+        own_copy = ctx.role == "admin" and doc_type == TEMPLATE_DOC_TYPE
         registration = await register_document(
             session,
             file_path=tmp_path,
@@ -375,7 +409,7 @@ async def upload_document(
             acl_group=acl_group,
             uploaded_by=ctx.user_id,
             sha256=sha256,
-            readable=lambda existing: _can_read(ctx, existing),
+            readable=lambda existing: not own_copy and _can_read(ctx, existing),
             before_create=lambda: enforce_demo_upload_count(session),
             retry_file_errors=not get_settings().public_demo,
         )
@@ -398,6 +432,8 @@ async def upload_document(
         },
         detail=f"document_id={doc.id}" + ("" if registration.created else " duplicate"),
     )
+    if ctx.role == "admin" and not registration.created:
+        await _take_over(session, ctx, doc, acl_group, project, title=title, doc_type=doc_type)
     await session.commit()
     if registration.created:
         background.add_task(_process_in_background, session_factory, doc.id)
@@ -447,4 +483,5 @@ async def get_page_image(
     path = resolve_data_path(page.image_path) if page.image_path else None
     if path is None or not path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy ảnh trang.")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+    # `no-store`: a cached copy would be shown to the next person at the browser without the access check.
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
