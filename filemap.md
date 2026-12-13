@@ -18,6 +18,7 @@
 - `backend/app/api/deps.py` — FastAPI deps: `get_db`, `get_session_factory` (background tasks), `current_user` (401), `require_role(*roles)` (403), `load_user_context`
 - `backend/app/api/auth.py` — `POST /auth/demo-login`, `GET /me` (`UserOut`)
 - `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`, optional approval claim `approved_tool` + `approval_id` + `approved_args_sha256`); `args_sha256` (canonical JSON digest)
+- `backend/app/core/ratelimit.py` — in-memory sliding-window `limiter`; `backend/app/api/limits.py` — `limit_login` (per IP), `limit_chat`, `limit_upload` (per user) dependencies → 429
 - `backend/app/core/errors.py` — domain errors (`AccessDenied`, `NotFound`, `InvalidInput`, `Conflict`) mapped to REST statuses / MCP error codes
 - `backend/app/core/fencing.py` — `<untrusted_document cite=… title=…>` fencing (`fence_document`, `UNTRUSTED_NOTICE`, `cite_ref`)
 - `backend/app/models/base.py` — SQLAlchemy `Base` (naming convention)
@@ -69,6 +70,7 @@
 - `backend/alembic/versions/0001_initial_schema.py` — extensions (vector, unaccent, pgcrypto), `immutable_unaccent`, all tables + indexes
 - `backend/alembic/versions/0002_documents_sha256.py` — `documents.sha256` (unique)
 - `backend/alembic/versions/0003_run_events.py` — `run_events` (PK `run_id, seq`)
+- `backend/alembic/versions/0004_documents_sha256_per_scope.py` — `sha256` unique per `acl_group` + `project_code`
 - `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin; `python -m scripts.seed`
 - `backend/scripts/reset_demo.py` — `python -m scripts.reset_demo --yes` (`make reset-demo`): deletes runs/conversations/checkpoints/audit/skills/experiences/feedback/acceptance records, agent-created RFIs and leave requests, non-seed documents (+ upload/page folders), then re-runs the seed and prints counts
 - `backend/scripts/search_cli.py` — `python -m scripts.search_cli --user an.nguyen --query "…"` (manual hybrid-search check)
@@ -104,6 +106,7 @@
 - `web/src/components/admin/` — `admin-console.tsx` (tabs bound to `?tab=`), `overview-tab.tsx` (KPIs, skill impact table), `cost-chart.tsx` (budget bars per department, tooltip, table view), `runs-tab.tsx` + `run-sheet.tsx` (read-only trace replayed via `runReducer`), `audit-tab.tsx`, `skills-tab.tsx` (draft/approved/archive, diff view, edit), `experiences-tab.tsx`, `common.tsx` (status badge, filter select, pagination, query state)
 - `web/src/components/common/` — `page-viewer-sheet.tsx` (page image via authorized blob + text with snippet `<mark>`, prev/next; exports `PageImage`), `role-badge.tsx`
 - `web/src/components/ui/` — shadcn/ui components (Base UI primitives; close labels in Vietnamese)
+- `web/src/proxy.ts` — per-request script nonce + Content-Security-Policy (built by `lib/csp.ts`)
 - `web/src/lib/` — `utils.ts` (`cn`), `env.ts` (`API_URL` from `NEXT_PUBLIC_API_URL`), `format.ts` (vi-VN numbers, dates, relative time, initials), `labels.ts` (roles, departments, ACL groups, doc types, tool labels/activity lines, arg humanizer, run status, audit events/sources)
 - `web/src/lib/api/` — `client.ts` (`apiFetch`/`apiJson`: Bearer header, `ApiError` with the backend `detail`, 401 → logout), `endpoints.ts` (typed calls), `types.ts` (zod schemas of SPEC §7 payloads)
 - `web/src/lib/auth/` — `store.ts` (`mhc.session` in localStorage, subscribable), `session.tsx` (`AuthProvider`, `useAuth`, `useSession`)
@@ -119,7 +122,8 @@
 - `data/seed/originals/` — text-layer sources of the scanned PDFs (not ingested; for comparison)
 - `data/seed/acceptance/` — scanned acceptance records `bbnt-mhc-a-00N-scan.pdf` + ground truth `bbnt-mhc-a-00N.json`
 - `evals/golden.yaml` — 17 golden cases (SPEC §10 scenarios, ACL, injection, approvals, out of scope); `evals/report.md` / `report.json` — latest committed run (Claude)
-- `.github/workflows/ci.yml` — CI: backend (Postgres service, tesseract, ruff, pyright, pytest), web (lint, typecheck, test, build), docker image builds on main
+- `.github/workflows/ci.yml` — CI (PRs, main, weekly): backend (Postgres service, tesseract, ruff, pyright, pytest), web (lint, typecheck, test, build), security (gitleaks, pip-audit, pnpm audit), image builds + Trivy scan
+- `.github/dependabot.yml` — weekly uv, npm, actions and Docker updates; `.gitleaksignore` — test-only secrets the scan skips
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, seed, updates, backups, JWT rotation)

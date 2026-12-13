@@ -1,0 +1,3 @@
+# Test-only signing secrets in backend/tests (never used outside the throwaway test database).
+fdb09b042767f54e547ecab34b973124c27d7734:backend/tests/db/conftest.py:generic-api-key:34
+b5778528a6fa880c7b5b503fc740d439ff30204f:backend/tests/db/conftest.py:generic-api-key:128

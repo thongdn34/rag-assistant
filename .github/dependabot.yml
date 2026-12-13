@@ -1,0 +1,23 @@
+# Weekly version updates. The cooldown leaves time for a compromised release to be noticed and pulled.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directories: ["/backend", "/embedder"]
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      python: { patterns: ["*"], update-types: [minor, patch] }
+  - package-ecosystem: npm
+    directory: /web
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      web: { patterns: ["*"], update-types: [minor, patch] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+  - package-ecosystem: docker
+    directories: ["/backend", "/embedder", "/web"]
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }

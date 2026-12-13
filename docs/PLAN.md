@@ -116,12 +116,16 @@ gate, and a phase is done only when its gate passes. Dates are targets.
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
 | 11 | Repo: enable Dependabot alerts and version updates (uv, pnpm, actions, Docker), protect `main` (CI required), pin actions to SHAs | light | — | todo |
-| 12 | CI: add `pip-audit`, `pnpm audit`, a secret scan (gitleaks) and an image scan (Trivy) as jobs | medium | 11 | todo |
-| 13 | Settings: refuse to start with the default or a short `JWT_SECRET` unless `ENV=dev` | light | — | todo |
-| 14 | Rate limits per IP and per user on demo login, chat runs and uploads; 429 with a Vietnamese message | careful | — | todo |
-| 15 | Content-Security-Policy for the web app (Caddy and `next.config`), verified in the browser with no violations | medium | — | todo |
-| 16 | Upload of a duplicate you cannot read returns the same response as a new upload (no 409 leak); retry for documents stuck in `processing` | careful | — | todo |
-| 17 | Full security review of the diff since `53e72de` (`/security-review`), plus a manual pass over `policy/`, approval tokens, SSE auth and Markdown rendering; fix or file every finding | careful | 13–16 | todo |
+| 12 | CI: add `pip-audit`, `pnpm audit`, a secret scan (gitleaks) and an image scan (Trivy) as jobs | medium | 11 | done |
+| 13 | Settings: refuse to start with the default or a short `JWT_SECRET` unless `ENV=dev` | light | — | done |
+| 14 | Rate limits per IP and per user on demo login, chat runs and uploads; 429 with a Vietnamese message | careful | — | done |
+| 15 | Content-Security-Policy for the web app (Caddy and `next.config`), verified in the browser with no violations | medium | — | done |
+| 16 | Upload of a duplicate you cannot read returns the same response as a new upload (no 409 leak); retry for documents stuck in `processing` | careful | — | done |
+| 17 | Full security review of the diff since `53e72de` (`/security-review`), plus a manual pass over `policy/`, approval tokens, SSE auth and Markdown rendering; fix or file every finding | careful | 13–16 | done |
+
+Security review, 2026-12-13 (task 17): no high or medium finding. Fixed seven-item low list except one, accepted:
+approved experiences are shared across departments on purpose (the shared experience store); admin approval is the
+control.
 
 **Gate A:** task 17 has no open high or medium finding; the new CI jobs are green; the eval set still passes 17/17
 on mock and on Claude, including the injection cases.

@@ -1,5 +1,6 @@
 # Lint, type-check and test the backend (with Postgres + pgvector, Tesseract) and the web portal, offline:
-# mock LLM, hash embeddings, no API keys. Images are built (not pushed) on main.
+# mock LLM, hash embeddings, no API keys. Dependencies, git history and images are scanned; images are built,
+# not pushed. Runs weekly too, so newly published vulnerabilities show up without a commit.
 name: CI
 
 on:
@@ -7,6 +8,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read
@@ -44,14 +47,14 @@ jobs:
       TEST_DATABASE_URL: postgresql+asyncpg://mhc:mhc@localhost:5432/mhc_test
       DATABASE_URL: postgresql+asyncpg://mhc:mhc@localhost:5432/mhc
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Tesseract (vie) and DejaVu fonts
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie fonts-dejavu-core
 
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -83,13 +86,13 @@ jobs:
     env:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           package_json_file: web/package.json
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           cache: pnpm
@@ -110,9 +113,43 @@ jobs:
       - name: Build
         run: pnpm build
 
+  security:
+    name: security (dependency audit, secret scan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the secret scan reads the whole history
+
+      - name: Secret scan (gitleaks)
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo --no-banner --redact --verbose
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+
+      - name: Python dependency audit (pip-audit)
+        run: |
+          for project in backend embedder; do
+            (cd "$project" && uv export --locked --no-hashes --no-emit-project --format requirements-txt) \
+              > "$RUNNER_TEMP/$project.txt"
+            uvx pip-audit@2.10.1 -r "$RUNNER_TEMP/$project.txt" --no-deps --disable-pip
+          done
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: web/package.json
+
+      - name: Web dependency audit
+        run: pnpm audit --prod --audit-level=high
+        working-directory: web
+
   docker:
-    name: docker images (build only)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: docker images (build and scan)
     needs: [backend, web]
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -121,15 +158,25 @@ jobs:
       matrix:
         image: [backend, embedder, web]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Build ${{ matrix.image }}
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: ${{ matrix.image }}
           push: false
+          load: true
+          # The weekly run rebuilds from scratch, so the apt upgrade layer picks up new fixes.
+          no-cache: ${{ github.event_name == 'schedule' }}
           tags: construction-agent-demo-${{ matrix.image }}:ci
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      - name: Scan ${{ matrix.image }} for fixable high or critical vulnerabilities (Trivy)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln --exit-code 1 --no-progress \
+            construction-agent-demo-${{ matrix.image }}:ci
