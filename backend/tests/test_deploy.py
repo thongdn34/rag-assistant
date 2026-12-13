@@ -57,6 +57,7 @@ def _render(
     extra_env: str = "",
     values: dict[str, str] | None = None,
     remove: tuple[str, ...] = (),
+    profiles: str = "",
 ) -> subprocess.CompletedProcess[str]:
     """`docker compose config` of these files, with .env filled in the way deploy/README.md says."""
     docker = _docker()
@@ -71,8 +72,9 @@ def _render(
     for name in files:
         shutil.copy(_REPO / name, tmp_path / name)
         command += ["-f", name]
+    env = _env(COMPOSE_PROFILES=profiles)
     return subprocess.run(
-        command + ["config", "--format", "json"], cwd=tmp_path, env=_env(), capture_output=True, text=True
+        command + ["config", "--format", "json"], cwd=tmp_path, env=env, capture_output=True, text=True
     )
 
 
@@ -103,6 +105,19 @@ def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: P
     # An init process reaps the Tesseract processes a killed parse leaves behind (uvicorn would be PID 1).
     assert services["api"].get("init") is True
     assert services["web"]["build"]["args"]["NEXT_PUBLIC_AUTH_MODE"] == "demo"
+
+
+def test_every_production_service_caps_its_log_files(tmp_path: Path) -> None:
+    files = ("docker-compose.yml", "docker-compose.prod.yml")
+    services = _services(_render(tmp_path, *files, profiles="transcription"))
+    assert set(services) == {
+        "postgres", "embedder", "transcriber", "erp", "browser", "api", "mcp", "web", "caddy"
+    }  # fmt: skip
+    for name, service in services.items():
+        assert service["logging"] == {
+            "driver": "json-file",
+            "options": {"max-size": "10m", "max-file": "5"},
+        }, name
 
 
 _SSO_ENV = """

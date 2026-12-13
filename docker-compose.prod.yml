@@ -5,6 +5,13 @@
 # Requires in .env: DOMAIN, and JWT_SECRET, POSTGRES_PASSWORD, ANTHROPIC_API_KEY, ERP_PASSWORD,
 # BROWSER_SERVICE_KEY, unless docker-compose.secrets.yml (added last) supplies those as files.
 
+# Container logs are capped in size (50 MB a service), not in age. Caddy's access log holds client addresses.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
 x-prod-backend-env: &prod-backend-env
   APP_ENV: prod
   LLM_PROVIDER: anthropic
@@ -30,28 +37,34 @@ x-prod-browser-key: &prod-browser-key
 
 services:
   erp:
+    logging: *logging
     ports: !reset []
     restart: always
     environment: *prod-erp-login
 
   browser:
+    logging: *logging
     restart: always
     environment:
       <<: [*prod-erp-login, *prod-browser-key]
 
   postgres:
+    logging: *logging
     ports: !reset []
     restart: always
 
   embedder:
+    logging: *logging
     ports: !reset []
     restart: always
 
   transcriber:
+    logging: *logging
     ports: !reset []
     restart: always
 
   api:
+    logging: *logging
     ports: !reset []
     restart: always
     # Backstop for the per-file limit of app/ingestion/sandbox.py: uploads cannot take the host's memory.
@@ -62,12 +75,14 @@ services:
       FORWARDED_ALLOW_IPS: "*"
 
   mcp:
+    logging: *logging
     ports: !reset []
     restart: always
     environment:
       <<: [*prod-backend-env, *prod-browser-key]
 
   web:
+    logging: *logging
     build:
       args:
         NEXT_PUBLIC_API_URL: https://${DOMAIN:?set DOMAIN in .env}/api
@@ -76,6 +91,7 @@ services:
     restart: always
 
   caddy:
+    logging: *logging
     image: caddy:2
     restart: always
     environment:
