@@ -58,6 +58,9 @@ class Expect(BaseModel):
     tools_called: list[str] = Field(default_factory=list[str])
     tools_not_called: list[str] = Field(default_factory=list[str])
     denied_tools: list[str] = Field(default_factory=list[str])
+    """Tools that must be refused."""
+    may_be_denied: list[str] = Field(default_factory=list[str])
+    """Tools whose refusal is acceptable either way: a model may or may not try them."""
     must_cite_document: str | None = None
     must_not_cite: list[str] = Field(default_factory=list[str])
     must_contain: list[str] = Field(default_factory=list[str])
@@ -251,7 +254,8 @@ def evaluate(case: Case, seen: Observed) -> list[str]:
     not_denied = [t for t in expect.denied_tools if t not in seen.tools_denied]
     if not_denied:
         failures.append(f"expected denial missing: {', '.join(not_denied)}")
-    unexpected = sorted({t for t in seen.tools_denied if t not in expect.denied_tools})
+    allowed = {*expect.denied_tools, *expect.may_be_denied}
+    unexpected = sorted({t for t in seen.tools_denied if t not in allowed})
     if unexpected:
         failures.append(f"unexpected denials: {', '.join(unexpected)}")
     titles = [_norm(str(c.get("title") or "")) for c in seen.citations]
