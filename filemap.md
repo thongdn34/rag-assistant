@@ -105,6 +105,7 @@
 - `backend/scripts/eval_teams.py` — Teams cases: the real `TeamsAdapter` in the runner process with `tests/teams_helpers.py` (signed token, fake connector); refuses a model other than the api's
 - `backend/scripts/manage_users.py` — operator switches: `list`, `disable`, `enable`, `revoke <user>`, `revoke --all` (audited)
 - `backend/devtools/` — development only, not in the image: `mock_idp.py` (mock identity provider, `make dev-idp`) and `mock_directory.yml` (its fictional people)
+- `backend/devtools/keycloak/` — the SSO build against a local Keycloak: `run.sh` (own Compose project, mock model, secrets per run; removes it again), `realm.json` (fictional directory and the claim mappers that imitate Entra), `compose.yml` (overlay on the production and SSO files), `check.py` (sign-in, mapping, refusals, logout, revocation, key rotation)
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/contracts/` — contract comparison (`docs.compare_contract`): `segment.py` (clause split, pairing and the annex/signature passages that are not compared; pure), `service.py` (ACL, admin-uploaded company template, budget, one judgement call, reporting rule, fenced result + citation hits), `schema.py`, `mock.py`
 - `backend/tests/test_contract_segment.py`, `backend/tests/db/test_contract_db.py` — segmentation/pairing on the seed contracts; ACL, budget, injection and the agent path

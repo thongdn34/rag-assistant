@@ -1,0 +1,379 @@
+{
+  "realm": "mhc",
+  "displayName": "MHC (fictional test directory)",
+  "enabled": true,
+  "sslRequired": "external",
+  "groups": [
+    {
+      "name": "mhc-role-engineer",
+      "attributes": {
+        "object_id": [
+          "20000000-0000-4000-8000-000000000001"
+        ]
+      }
+    },
+    {
+      "name": "mhc-role-hr",
+      "attributes": {
+        "object_id": [
+          "20000000-0000-4000-8000-000000000002"
+        ]
+      }
+    },
+    {
+      "name": "mhc-role-admin",
+      "attributes": {
+        "object_id": [
+          "20000000-0000-4000-8000-000000000003"
+        ]
+      }
+    },
+    {
+      "name": "mhc-project-a",
+      "attributes": {
+        "object_id": [
+          "30000000-0000-4000-8000-00000000000a"
+        ]
+      }
+    },
+    {
+      "name": "mhc-project-b",
+      "attributes": {
+        "object_id": [
+          "30000000-0000-4000-8000-00000000000b"
+        ]
+      }
+    },
+    {
+      "name": "mhc-unrelated",
+      "attributes": {
+        "object_id": [
+          "90000000-0000-4000-8000-000000000009"
+        ]
+      }
+    }
+  ],
+  "users": [
+    {
+      "id": "b0000000-0000-4000-8000-000000000001",
+      "username": "an.nguyen@mhc.example",
+      "firstName": "Nguyễn Văn",
+      "lastName": "An",
+      "email": "an.nguyen@mhc.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${MHC_USER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/mhc-role-engineer",
+        "/mhc-project-a",
+        "/mhc-unrelated"
+      ],
+      "attributes": {
+        "employee_code": [
+          "NV001"
+        ]
+      }
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000002",
+      "username": "lan.tran@mhc.example",
+      "firstName": "Trần Thị",
+      "lastName": "Lan",
+      "email": "lan.tran@mhc.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${MHC_USER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/mhc-role-hr",
+        "/mhc-project-a"
+      ],
+      "attributes": {
+        "employee_code": [
+          "NV013"
+        ]
+      }
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000003",
+      "username": "minh.le@mhc.example",
+      "firstName": "Lê Quang",
+      "lastName": "Minh",
+      "email": "minh.le@mhc.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${MHC_USER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/mhc-role-admin"
+      ],
+      "attributes": {
+        "employee_code": [
+          "NV017"
+        ]
+      }
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000004",
+      "username": "binh.vo@mhc.example",
+      "firstName": "Võ Thanh",
+      "lastName": "Bình",
+      "email": "binh.vo@mhc.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${MHC_USER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/mhc-role-engineer",
+        "/mhc-project-a",
+        "/mhc-project-b"
+      ]
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000005",
+      "username": "khach.moi@mhc.example",
+      "firstName": "Khách Chưa Được",
+      "lastName": "Cấp Quyền",
+      "email": "khach.moi@mhc.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${MHC_USER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/mhc-unrelated"
+      ]
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000006",
+      "username": "khong.nhom@mhc.example",
+      "firstName": "Người Không",
+      "lastName": "Nhóm",
+      "email": "khong.nhom@mhc.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${MHC_USER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "groups": []
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000007",
+      "username": "hai.vaitro@mhc.example",
+      "firstName": "Người Hai",
+      "lastName": "Vai Trò",
+      "email": "hai.vaitro@mhc.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${MHC_USER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/mhc-role-engineer",
+        "/mhc-role-hr"
+      ]
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000008",
+      "username": "da.khoa@mhc.example",
+      "firstName": "Người Đã",
+      "lastName": "Khoá",
+      "email": "da.khoa@mhc.example",
+      "emailVerified": true,
+      "enabled": false,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${MHC_USER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/mhc-role-engineer"
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "mhc-portal",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${MHC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "${MHC_APP_ORIGIN}/api/auth/oidc/callback"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${MHC_APP_ORIGIN}/login"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "object_id",
+            "claim.name": "groups",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "aggregate.attrs": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "oid",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "config": {
+            "user.attribute": "id",
+            "claim.name": "oid",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "tid",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "tid",
+            "claim.value": "11111111-1111-4111-8111-111111111111",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "employee_code",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "employee_code",
+            "claim.name": "employee_code",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "mhc-other-app",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${MHC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "${MHC_APP_ORIGIN}/other-app/callback"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${MHC_APP_ORIGIN}/login"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "object_id",
+            "claim.name": "groups",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "aggregate.attrs": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "oid",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "config": {
+            "user.attribute": "id",
+            "claim.name": "oid",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "tid",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "tid",
+            "claim.value": "11111111-1111-4111-8111-111111111111",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "employee_code",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "employee_code",
+            "claim.name": "employee_code",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ]
+}
