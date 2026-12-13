@@ -32,39 +32,48 @@ def _env(**extra: str) -> dict[str, str]:
 
 def test_env_example_leaves_demo_protections_to_the_compose_files() -> None:
     lines = (_REPO / ".env.example").read_text(encoding="utf-8").splitlines()
-    defaulted = r"\s*(PUBLIC_DEMO|DAILY_TOKEN_BUDGET|TRANSCRIBER_PROVIDER)\s*="
+    defaulted = r"\s*(PUBLIC_DEMO|DAILY_TOKEN_BUDGET|TRANSCRIBER_PROVIDER|AUTH_MODE)\s*="
     active = [line for line in lines if re.match(defaulted, line)]
-    assert active == [], "a value here overrides the production default (true / 500000 / whisper)"
+    assert active == [], "a value here overrides the production default (true / 500000 / whisper / demo)"
 
 
-def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: Path) -> None:
+def _docker() -> str:
     docker = shutil.which("docker")
     if docker is None or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:
         if os.environ.get("CI"):
             pytest.fail("docker compose is required in CI")
         pytest.skip("docker compose is not installed")
+    return docker
 
-    # What deploy/README.md says to do: copy the example and fill in the required values.
+
+def _render(tmp_path: Path, *files: str, extra_env: str = "") -> subprocess.CompletedProcess[str]:
+    """`docker compose config` of these files, with .env filled in the way deploy/README.md says."""
+    docker = _docker()
     env_text = (_REPO / ".env.example").read_text(encoding="utf-8")
     for name, value in _REQUIRED.items():
         env_text, found = re.subn(rf"(?m)^(?:# )?{name}=.*$", f"{name}={value}", env_text)
         assert found == 1, f"{name} is missing from .env.example"
-    (tmp_path / ".env").write_text(env_text, encoding="utf-8")
-    for name in ("docker-compose.yml", "docker-compose.prod.yml"):
+    (tmp_path / ".env").write_text(f"{env_text}\n{extra_env}", encoding="utf-8")
+    command = [docker, "compose"]
+    for name in files:
         shutil.copy(_REPO / name, tmp_path / name)
-
-    rendered = subprocess.run(
-        [docker, "compose", "-f", "docker-compose.yml", "-f", "docker-compose.prod.yml"]
-        + ["config", "--format", "json"],
-        cwd=tmp_path,
-        env=_env(),
-        capture_output=True,
-        text=True,
-        check=True,
+        command += ["-f", name]
+    return subprocess.run(
+        command + ["config", "--format", "json"], cwd=tmp_path, env=_env(), capture_output=True, text=True
     )
-    services = json.loads(rendered.stdout)["services"]
+
+
+def _services(rendered: subprocess.CompletedProcess[str]) -> dict:
+    assert rendered.returncode == 0, rendered.stderr
+    return json.loads(rendered.stdout)["services"]
+
+
+def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: Path) -> None:
+    services = _services(_render(tmp_path, "docker-compose.yml", "docker-compose.prod.yml"))
     for name in ("api", "mcp"):
         environment = services[name]["environment"]
+        assert environment["AUTH_MODE"] == "demo", name
+        assert services[name]["build"]["args"]["INCLUDE_DEMO_LOGIN"] == "true", name
         assert environment["APP_ENV"] == "prod", name
         assert environment["PUBLIC_DEMO"] == "true", name
         assert environment["DAILY_TOKEN_BUDGET"] == "500000", name
@@ -80,6 +89,58 @@ def test_prod_config_from_env_example_is_a_public_demo_with_a_budget(tmp_path: P
     assert int(services["api"]["mem_limit"]) == 4 * 1024**3
     # An init process reaps the Tesseract processes a killed parse leaves behind (uvicorn would be PID 1).
     assert services["api"].get("init") is True
+    assert services["web"]["build"]["args"]["NEXT_PUBLIC_AUTH_MODE"] == "demo"
+
+
+_SSO_ENV = """
+OIDC_TENANT_ID=11111111-1111-4111-8111-111111111111
+OIDC_CLIENT_ID=not-a-real-client
+OIDC_CLIENT_SECRET=not-a-real-client-secret
+"""
+_SSO_FILES = ("docker-compose.yml", "docker-compose.prod.yml", "docker-compose.sso.yml")
+
+
+def test_local_config_signs_in_with_the_demo_accounts(tmp_path: Path) -> None:
+    services = _services(_render(tmp_path, "docker-compose.yml"))
+    assert services["api"]["build"]["args"]["INCLUDE_DEMO_LOGIN"] == "true"
+    assert services["web"]["build"]["args"]["NEXT_PUBLIC_AUTH_MODE"] == "demo"
+    assert services["mcp"]["environment"]["OIDC_CLIENT_SECRET"] == ""
+
+
+def test_sso_config_has_no_demo_sign_on_whatever_env_says(tmp_path: Path) -> None:
+    stray = "AUTH_MODE=demo\nPUBLIC_DEMO=true\n"
+    services = _services(_render(tmp_path, *_SSO_FILES, extra_env=_SSO_ENV + stray))
+    for name in ("api", "mcp"):
+        environment = services[name]["environment"]
+        assert environment["AUTH_MODE"] == "oidc", name
+        assert environment["PUBLIC_DEMO"] == "false", name
+        assert environment["ADMIN_PASSWORD"] == "", name
+        assert environment["APP_ENV"] == "prod", name
+        assert environment["OIDC_REDIRECT_URI"] == "https://agent.example.com/api/auth/oidc/callback"
+        assert environment["WEB_BASE_URL"] == environment["CORS_ORIGINS"] == "https://agent.example.com"
+        assert services[name]["build"]["args"]["INCLUDE_DEMO_LOGIN"] == "false", name
+        assert services[name]["image"] == "construction-agent-demo-backend:sso", name
+    # The client secret goes to the one process that uses it, and so does the group map, read-only.
+    assert services["api"]["environment"]["OIDC_CLIENT_SECRET"] == "not-a-real-client-secret"
+    assert services["mcp"]["environment"]["OIDC_CLIENT_SECRET"] == ""
+    mounts = {volume["target"]: volume for volume in services["api"]["volumes"]}
+    assert mounts["/config/directory-map.yml"]["read_only"] is True
+    assert {"/data", "/seed"} <= set(mounts)
+    assert "/config/directory-map.yml" not in {volume["target"] for volume in services["mcp"]["volumes"]}
+    for name in ("web", "erp", "browser", "embedder"):
+        assert "not-a-real-client-secret" not in json.dumps(services[name].get("environment", {})), name
+    web = services["web"]
+    assert web["build"]["args"]["NEXT_PUBLIC_AUTH_MODE"] == "oidc"
+    assert web["build"]["args"]["NEXT_PUBLIC_API_URL"] == "https://agent.example.com/api"
+    assert web["image"] == "construction-agent-demo-web:sso"
+
+
+@pytest.mark.parametrize("name", ["OIDC_TENANT_ID", "OIDC_CLIENT_ID"])
+def test_sso_config_without_the_app_registration_is_refused(tmp_path: Path, name: str) -> None:
+    env = "".join(line for line in _SSO_ENV.splitlines(keepends=True) if not line.startswith(name))
+    rendered = _render(tmp_path, *_SSO_FILES, extra_env=env)
+    assert rendered.returncode != 0
+    assert name in rendered.stderr
 
 
 # --- deploy/nightly.sh and deploy/restore.sh ---
@@ -221,6 +282,22 @@ def _restore(tmp_path: Path) -> Deploy:
     _executable(tmp_path / "age-ok", "#!/bin/sh\nexec cat\n")
     _executable(tmp_path / "age-bad-key", "#!/bin/sh\necho 'no identity matched' >&2\nexit 1\n")
     return deploy
+
+
+def test_restore_uses_the_deployments_compose_files_from_backup_env(tmp_path: Path) -> None:
+    deploy = _restore(tmp_path)
+    theirs = _executable(
+        tmp_path / "compose-theirs", '#!/bin/sh\necho "theirs $*" >>"$STUB_LOG"\ncat >/dev/null\n'
+    )
+    (tmp_path / "deploy" / "backup.env").write_text(f'COMPOSE="{theirs}"\n')
+    result = deploy.run("--yes", "db.dump.age", "mhc.key", AGE=str(tmp_path / "age-ok"))
+    assert result.returncode == 0, result.stderr
+    assert deploy.calls("theirs stop api mcp") == deploy.calls("theirs start api mcp") == 1
+    # A check restores into a scratch database and takes no settings from the deployment.
+    result = deploy.run("--check", "db.dump.age", "mhc.key", AGE=str(tmp_path / "age-ok"))
+    assert result.returncode == 0, result.stderr
+    assert deploy.calls("pg_restore") == 1
+    assert deploy.calls("theirs") == 0
 
 
 def test_restore_with_a_wrong_key_touches_nothing(tmp_path: Path) -> None:

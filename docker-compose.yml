@@ -6,7 +6,11 @@ x-erp-login: &erp-login
   ERP_PASSWORD: ${ERP_PASSWORD:-demo-only-erp-password}
 
 x-backend: &backend
-  build: ./backend
+  build:
+    context: ./backend
+    args:
+      # The local stack and the public demo sign in with the demo accounts; docker-compose.sso.yml turns this off.
+      INCLUDE_DEMO_LOGIN: "true"
   image: construction-agent-demo-backend
   env_file: .env
   environment: &backend-env
@@ -160,6 +164,8 @@ services:
       # The Teams bot runs in the api only: mcp never sees its secret.
       TEAMS_ENABLED: "false"
       TEAMS_APP_PASSWORD: ""
+      # Only the api talks to the identity provider.
+      OIDC_CLIENT_SECRET: ""
     networks: [default, browser_net]
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${MCP_PORT:-8100}:8100"
@@ -180,6 +186,7 @@ services:
       context: ./web
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_AUTH_MODE: ${AUTH_MODE:-demo}
     image: construction-agent-demo-web
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${WEB_PORT:-3000}:3000"

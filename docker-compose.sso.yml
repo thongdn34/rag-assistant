@@ -1,0 +1,50 @@
+# Sign-in with the company account (Microsoft Entra ID) instead of the demo accounts, on top of the production file:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sso.yml up -d --build
+# See deploy/README.md. Start from an empty database, never from a demo's. Not tried against a real tenant yet.
+# Requires in .env, besides what the production file needs: OIDC_TENANT_ID, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, and
+# the file deploy/directory-map.yml (copy deploy/directory-map.example.yml).
+
+x-sso-backend-env: &sso-backend-env
+  AUTH_MODE: oidc
+  PUBLIC_DEMO: "false"
+  # There is no demo admin, so there is no password for one.
+  ADMIN_PASSWORD: ""
+  OIDC_TENANT_ID: ${OIDC_TENANT_ID:?set OIDC_TENANT_ID in .env}
+  OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID in .env}
+  OIDC_REDIRECT_URI: https://${DOMAIN:?set DOMAIN in .env}/api/auth/oidc/callback
+  WEB_BASE_URL: https://${DOMAIN:?set DOMAIN in .env}
+  DIRECTORY_MAP_FILE: /config/directory-map.yml
+
+# Its own image tags: an SSO build never replaces, or gets replaced by, a demo one.
+x-sso-backend-build: &sso-backend-build
+  args:
+    INCLUDE_DEMO_LOGIN: "false"
+
+services:
+  api:
+    image: construction-agent-demo-backend:sso
+    build: *sso-backend-build
+    environment:
+      <<: *sso-backend-env
+      # Unset is not an error here, because every compose command reads this file; the api refuses to start.
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+    volumes:
+      - type: bind
+        source: ./deploy/directory-map.yml
+        target: /config/directory-map.yml
+        read_only: true
+        bind:
+          create_host_path: false
+
+  mcp:
+    image: construction-agent-demo-backend:sso
+    build: *sso-backend-build
+    environment:
+      <<: *sso-backend-env
+      OIDC_CLIENT_SECRET: ""
+
+  web:
+    image: construction-agent-demo-web:sso
+    build:
+      args:
+        NEXT_PUBLIC_AUTH_MODE: oidc

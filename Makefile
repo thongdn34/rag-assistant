@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate seed reset-demo test test-backend test-web test-browser test-transcriber lint typecheck fmt eval dev-api dev-mcp dev-web
+.PHONY: up down logs migrate seed reset-demo test test-backend test-web test-browser test-transcriber lint typecheck fmt eval dev-api dev-mcp dev-web dev-idp
 
 COMPOSE := docker compose
 BACKEND := cd backend &&
@@ -20,7 +20,7 @@ migrate:
 seed:
 	$(COMPOSE) exec api python -m scripts.seed
 
-# Delete all demo activity (conversations, runs, learning, audit, uploads) and re-seed.
+# Delete all demo activity (conversations, runs, learning, audit, uploads) and re-seed. Refused on SSO data.
 reset-demo:
 	$(COMPOSE) exec api python -m scripts.reset_demo --yes
 
@@ -109,3 +109,7 @@ dev-mcp:
 
 dev-web:
 	$(WEB) pnpm dev
+
+# The mock identity provider for a local trial of company sign-on (loopback only, no password; .env.example).
+dev-idp:
+	$(BACKEND) uv run python -m devtools.mock_idp

@@ -25,3 +25,5 @@ out/
 # Backups (deploy/backup.sh)
 /backups/
 /deploy/backup.env
+# The company's group ids (copy deploy/directory-map.example.yml)
+/deploy/directory-map.yml

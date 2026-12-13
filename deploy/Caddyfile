@@ -30,8 +30,15 @@
 		reverse_proxy web:3000
 	}
 
+	# The sign-in callback carries a one-time authorization code in its address: keep it out of the access log.
 	log {
 		output stdout
-		format json
+		format filter {
+			request>uri query {
+				delete code
+				delete state
+			}
+			wrap json
+		}
 	}
 }

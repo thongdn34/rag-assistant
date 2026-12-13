@@ -1,4 +1,5 @@
-# Next.js standalone image. NEXT_PUBLIC_API_URL is inlined at build time (build arg).
+# Next.js standalone image. NEXT_PUBLIC_API_URL and NEXT_PUBLIC_AUTH_MODE are inlined at build time (build args).
+# NEXT_PUBLIC_AUTH_MODE: `demo` shows the demo accounts, anything else (the default) sign-in with the company account.
 FROM node:24-slim AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH NEXT_TELEMETRY_DISABLED=1
 RUN corepack enable
@@ -12,6 +13,8 @@ FROM base AS build
 WORKDIR /app
 ARG NEXT_PUBLIC_API_URL=http://localhost:8000
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_AUTH_MODE=oidc
+ENV NEXT_PUBLIC_AUTH_MODE=$NEXT_PUBLIC_AUTH_MODE
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN pnpm build

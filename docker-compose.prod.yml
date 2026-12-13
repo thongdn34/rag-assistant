@@ -1,5 +1,6 @@
 # Production override for a single VPS (see deploy/README.md):
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# As it is, this is the public demo. For sign-in with a company account add docker-compose.sso.yml after it.
 # Only Caddy publishes ports (80/443); every other service is reachable on the compose network only.
 # Requires in .env: DOMAIN, JWT_SECRET, POSTGRES_PASSWORD, ANTHROPIC_API_KEY, ERP_PASSWORD, BROWSER_SERVICE_KEY.
 
@@ -13,7 +14,8 @@ x-prod-backend-env: &prod-backend-env
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
   JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
   CORS_ORIGINS: https://${DOMAIN:?set DOMAIN in .env}
-  # Safe defaults for a public host: set PUBLIC_DEMO=false only behind a VPN or identity-aware proxy.
+  AUTH_MODE: demo
+  # Demo accounts on a production host are for a public demo only: the api refuses to start with PUBLIC_DEMO=false.
   PUBLIC_DEMO: ${PUBLIC_DEMO:-true}
   DAILY_TOKEN_BUDGET: ${DAILY_TOKEN_BUDGET:-500000}
 
@@ -66,6 +68,7 @@ services:
     build:
       args:
         NEXT_PUBLIC_API_URL: https://${DOMAIN:?set DOMAIN in .env}/api
+        NEXT_PUBLIC_AUTH_MODE: demo
     ports: !reset []
     restart: always
 
