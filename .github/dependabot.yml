@@ -18,10 +18,12 @@ updates:
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
   - package-ecosystem: docker
-    directories: ["/backend", "/embedder", "/transcriber", "/web", "/browser", "/erp"]
+    directories: ["/backend", "/embedder", "/transcriber", "/web", "/browser", "/erp", "/deploy/images/caddy", "/deploy/images/postgres"]
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
     # The runtime versions are chosen by the project (Python 3.12, Node 24 LTS), so only patch bumps come in.
     ignore:
       - { dependency-name: "python", update-types: ["version-update:semver-major", "version-update:semver-minor"] }
       - { dependency-name: "node", update-types: ["version-update:semver-major"] }
+      # A new Postgres major needs a dump and restore: it is moved by hand.
+      - { dependency-name: "pgvector/pgvector", update-types: ["version-update:semver-major"] }

@@ -14,7 +14,10 @@ services:
     command: ["postgres", "-c", "max_slot_wal_keep_size=${HA_MAX_SLOT_WAL:-2GB}"]
 
   postgres-replica:
-    image: pgvector/pgvector:pg17
+    # The same patched image as the primary of the production file.
+    build: ./deploy/images/postgres
+    image: construction-agent-demo-postgres
+    security_opt: ["no-new-privileges:true"]
     # Starts only a data directory that is a standby; it never initialises one (deploy/replica.sh).
     entrypoint: ["bash", "/ha/replica.sh"]
     init: true
