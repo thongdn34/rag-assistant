@@ -1,5 +1,6 @@
 """Unicode helpers shared by ingestion, embeddings and search (Vietnamese-aware, pure)."""
 
+import math
 import re
 import unicodedata
 from typing import Any, cast
@@ -23,10 +24,13 @@ def storable(value: Any, depth: int = 0) -> Any:
 
     NUL characters and lone surrogates are removed from strings: Postgres stores no NUL, and a surrogate (JSON
     can spell one, `"\\ud800"`) cannot be encoded as UTF-8. Lists and objects nested more than
-    `MAX_JSON_DEPTH` deep become None, so that neither this walk nor a later one runs out of stack.
+    `MAX_JSON_DEPTH` deep become None, so that neither this walk nor a later one runs out of stack. NaN and
+    infinity become None too: Python's parser accepts them, but no JSON answer can repeat them.
     """
     if isinstance(value, str):
         return _UNSTORABLE_RE.sub("", value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if not isinstance(value, dict | list | tuple):
         return value
     if depth >= MAX_JSON_DEPTH:

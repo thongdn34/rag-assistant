@@ -40,7 +40,9 @@ from app.ingestion import (
     MAX_IMAGE_PIXELS,
     PDF_MIME,
     SUPPORTED_MIMES,
+    SYSTEM_FAILURE,
     ImageTooLargeError,
+    SandboxError,
     check_image_size,
     count_pdf_pages,
     process_document,
@@ -241,8 +243,15 @@ async def enforce_demo_limits(path: Path, mime: str) -> None:
         return
     try:
         pages = await count_pdf_pages(path) if mime == PDF_MIME else 1
-    except Exception as exc:
-        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "Không đọc được tệp PDF.") from exc
+    except SandboxError as exc:
+        failed = (
+            status.HTTP_503_SERVICE_UNAVAILABLE
+            if exc.user_message == SYSTEM_FAILURE
+            else status.HTTP_422_UNPROCESSABLE_CONTENT
+        )
+        raise _error(failed, exc.user_message) from exc
+    except OSError as exc:
+        raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, SYSTEM_FAILURE) from exc
     if pages > settings.demo_max_pages:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
