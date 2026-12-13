@@ -1,6 +1,9 @@
 """Deterministic clause segmentation and pairing (no model involved).
 
-A clause starts at a line `Điều N. <title>` and ends at the next one, or at a signature or annex block.
+A clause starts at a line `Điều N. <title>` and ends at the next one, or at a signature or annex block
+(a line starting `ĐẠI DIỆN` or `PHỤ LỤC`). What follows such a line up to the next heading belongs to no
+clause. The marker can sit in the middle of a clause, so `uncompared` returns every such passage that the
+other document does not have word for word: nothing drops out of a comparison unnoticed.
 Each clause keeps its text per page so every excerpt can be cited. Pairing is by title, then by similar
 text, never by number alone: dropping or inserting a clause renumbers the ones after it. The heading line
 is compared too (a short clause can be written entirely in it).
@@ -30,6 +33,9 @@ _FIGURE_RE = re.compile(r"\d+(?:[.,]\d+)*\s*%?")
 _EDGE_LINES = 3
 TITLE_SIMILARITY = 0.8
 BODY_SIMILARITY = 0.6
+PAIRING_CHARS = 4_000
+"""Body similarity looks this far only: without its heuristics SequenceMatcher takes quadratic time. It
+decides which clauses are paired; the comparison itself always reads the whole clause."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +67,17 @@ class Clause:
     def content(self) -> str:
         """Heading text and body: everything the clause says, without its number."""
         return f"{self.title} {self.body}".strip()
+
+
+@dataclass(frozen=True, slots=True)
+class Passage:
+    """Text after a signature or annex line that is in no clause, one entry per page."""
+
+    parts: tuple[Part, ...]
+
+    @property
+    def text(self) -> str:
+        return "\n".join(part.text for part in self.parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,20 +118,24 @@ def running_lines(pages: Sequence[tuple[int, str]]) -> dict[str, str]:
     return {key: first[key] for key, count in counts.items() if count == len(pages)}
 
 
-def segment(pages: Sequence[tuple[int, str]]) -> list[Clause]:
-    """Split `[(page_no, text)]` into clauses; text before the first heading is ignored."""
+def _split(pages: Sequence[tuple[int, str]]) -> tuple[list[Clause], list[Passage]]:
+    """The clauses, and the passages outside them. Text before the first heading is in neither."""
     running = running_lines(pages)
 
     clauses: list[Clause] = []
+    passages: list[Passage] = []
     head: tuple[int, str] | None = None
+    aside = False
     parts: list[tuple[int, list[str]]] = []
 
     def close() -> None:
-        nonlocal head
+        nonlocal head, aside
+        built = tuple(Part(p, "\n".join(ls)) for p, ls in parts)
         if head is not None:
-            number, title = head
-            clauses.append(Clause(number, title, tuple(Part(p, "\n".join(ls)) for p, ls in parts)))
-        head = None
+            clauses.append(Clause(head[0], head[1], built))
+        elif aside:
+            passages.append(Passage(built))
+        head, aside = None, False
         parts.clear()
 
     for page_no, text in pages:
@@ -127,16 +148,42 @@ def segment(pages: Sequence[tuple[int, str]]) -> list[Clause]:
             if heading:
                 close()
                 head = (int(heading["number"]), heading["title"].strip())
-            elif _END_RE.match(line):
+            elif _END_RE.match(line) and (head is not None or clauses):
                 close()
-                continue
-            if head is None:
+                aside = True
+            if head is None and not aside:
                 continue
             if not parts or parts[-1][0] != page_no:
                 parts.append((page_no, []))
             parts[-1][1].append(line)
     close()
-    return clauses
+    return clauses, passages
+
+
+def segment(pages: Sequence[tuple[int, str]]) -> list[Clause]:
+    """Split `[(page_no, text)]` into clauses; text before the first heading is ignored."""
+    return _split(pages)[0]
+
+
+def _unmatched(passages: Sequence[Passage], others: Sequence[Passage]) -> list[Passage]:
+    """The passages that have no identical one (spacing aside) left on the other side."""
+    left = Counter(" ".join(passage.text.split()) for passage in others)
+    found: list[Passage] = []
+    for passage in passages:
+        key = " ".join(passage.text.split())
+        if left[key]:
+            left[key] -= 1
+        else:
+            found.append(passage)
+    return found
+
+
+def uncompared(
+    template: Sequence[tuple[int, str]], contract: Sequence[tuple[int, str]]
+) -> tuple[list[Passage], list[Passage]]:
+    """`(of the contract, of the template)`: passages outside the clauses that differ between the two."""
+    ours, theirs = _split(contract)[1], _split(template)[1]
+    return _unmatched(ours, theirs), _unmatched(theirs, ours)
 
 
 def _key(text: str) -> str:
@@ -161,28 +208,32 @@ def pair_clauses(template: Sequence[Clause], contract: Sequence[Clause]) -> list
     matched: dict[int, int] = {}
     free = set(range(len(contract)))
 
-    def take(score_of: Callable[[Clause, Clause], float], threshold: float) -> None:
+    def take(score_of: Callable[[int, int], float], threshold: float) -> None:
         scored = sorted(
-            (
-                (-score_of(t, contract[j]), i, j)
-                for i, t in enumerate(template)
-                if i not in matched
-                for j in free
-            ),
+            (-score_of(i, j), i, j) for i in range(len(template)) if i not in matched for j in free
         )
         for negative, i, j in scored:
             if -negative >= threshold and i not in matched and j in free:
                 matched[i] = j
                 free.discard(j)
 
-    take(lambda t, c: 1.0 if _key(t.title) == _key(c.title) else 0.0, 1.0)
-    take(lambda t, c: _similarity(_key(t.title), _key(c.title)), TITLE_SIMILARITY)
+    titles = [_key(c.title) for c in template], [_key(c.title) for c in contract]
+    bodies = (
+        [_key(c.body)[:PAIRING_CHARS] for c in template],
+        [_key(c.body)[:PAIRING_CHARS] for c in contract],
+    )
+    contents = (
+        [_key(c.content)[:PAIRING_CHARS] for c in template],
+        [_key(c.content)[:PAIRING_CHARS] for c in contract],
+    )
+    take(lambda i, j: 1.0 if titles[0][i] == titles[1][j] else 0.0, 1.0)
+    take(lambda i, j: _similarity(titles[0][i], titles[1][j]), TITLE_SIMILARITY)
     # Two empty bodies are "identical" to SequenceMatcher: then the headings have to be alike too.
     take(
-        lambda t, c: (
-            _similarity(_key(t.body), _key(c.body))
-            if t.body and c.body
-            else _similarity(_key(t.content), _key(c.content))
+        lambda i, j: (
+            _similarity(bodies[0][i], bodies[1][j])
+            if bodies[0][i] and bodies[1][j]
+            else _similarity(contents[0][i], contents[1][j])
         ),
         BODY_SIMILARITY,
     )
