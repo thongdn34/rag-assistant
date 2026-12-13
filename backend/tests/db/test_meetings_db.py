@@ -22,6 +22,7 @@ from app.audit import record_usage
 from app.core.ratelimit import limiter
 from app.core.security import create_service_token
 from app.core.settings import get_settings
+from app.ingestion import SYSTEM_FAILURE
 from app.llm.structured import LLMError, StructuredRequest, StructuredResult
 from app.meetings.schema import DecisionDraft, MinutesDraft
 from app.meetings.service import (
@@ -183,6 +184,46 @@ async def test_bad_files_and_public_demo_limits(client: AsyncClient, monkeypatch
     monkeypatch.setenv("DEMO_MAX_UPLOADS", "1")
     get_settings.cache_clear()
     assert (await upload(client, engineer, wav(2))).status_code == 429
+
+
+async def test_a_title_too_long_is_refused_in_vietnamese(client: AsyncClient, session: AsyncSession) -> None:
+    engineer = await _auth(client, "an.nguyen")
+    refused = await upload(client, engineer, title="x" * 301)
+    assert refused.status_code == 422 and refused.json()["detail"] == "Tiêu đề quá dài (tối đa 300 ký tự)."
+    assert await _count(session, Meeting) == 0
+
+
+async def test_a_recording_that_cannot_be_stored_does_not_stay_in_processing(
+    client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engineer = await _auth(client, "an.nguyen")
+    with monkeypatch.context() as full_disk:
+
+        def refuse(self: Path, target: Path) -> Path:
+            raise OSError(28, "No space left on device")
+
+        full_disk.setattr(Path, "replace", refuse)
+        failed = await upload(client, engineer)
+    assert failed.status_code == 503 and failed.json()["detail"] == SYSTEM_FAILURE
+    (meeting,) = (await session.scalars(select(Meeting))).all()
+    assert (meeting.status, meeting.error) == ("failed", SYSTEM_FAILURE)
+    assert not list((get_settings().data_dir / "tmp").glob("upload-*"))
+    assert (await upload(client, engineer)).status_code == 202
+
+
+async def test_a_public_demo_does_not_process_an_unreadable_recording_again(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PUBLIC_DEMO", "true")
+    monkeypatch.setenv("DEMO_MAX_AUDIO_SECONDS", "30")
+    monkeypatch.setenv("DEMO_MAX_UPLOADS", "1000")
+    get_settings.cache_clear()
+    engineer = await _auth(client, "an.nguyen")
+    first = await upload(client, engineer)  # 70 s of AAC: too long, found out by the transcriber
+    assert first.status_code == 202
+    again = await upload(client, engineer)
+    assert again.status_code == 200 and again.json()["id"] == first.json()["id"]
+    assert again.json()["status"] == "failed" and "dài quá" in again.json()["error"]
 
 
 async def test_daily_budget(

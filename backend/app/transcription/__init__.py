@@ -2,7 +2,14 @@
 
 from app.core.settings import Settings, get_settings
 from app.transcription.audio import AUDIO_MIMES, sniff_audio, wav_duration
-from app.transcription.base import Segment, Transcriber, Transcript, TranscriptionError, too_long
+from app.transcription.base import (
+    Segment,
+    Transcriber,
+    Transcript,
+    TranscriptionError,
+    is_file_error,
+    too_long,
+)
 from app.transcription.mock import MockTranscriber, load_samples
 from app.transcription.whisper import WhisperTranscriber
 
@@ -23,6 +30,7 @@ __all__ = [
     "TranscriptionError",
     "WhisperTranscriber",
     "get_transcriber",
+    "is_file_error",
     "load_samples",
     "sniff_audio",
     "too_long",

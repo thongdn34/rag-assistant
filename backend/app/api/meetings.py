@@ -31,6 +31,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import CurrentUser, DbSession, SessionFactory
 from app.api.documents import (
     MAX_UPLOAD_BYTES,
+    MULTIPART_OVERHEAD,
+    TOO_LARGE,
+    check_title_length,
     enforce_demo_upload_count,
     lock_demo_uploads,
     spool_upload,
@@ -40,11 +43,13 @@ from app.audit import DAILY_BUDGET_BLOCKED, daily_budget_spent, record
 from app.audit.cost import BUDGET_TZ
 from app.core.errors import AccessDenied, DomainError
 from app.core.settings import get_settings
-from app.ingestion import safe_filename
+from app.core.text import one_line
+from app.ingestion import SYSTEM_FAILURE, safe_filename
 from app.meetings.schema import Minutes
 from app.meetings.service import (
     audio_path,
     current_minutes,
+    failed_because_of_the_file,
     find_meeting,
     list_meetings,
     process_meeting,
@@ -61,7 +66,6 @@ log = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/meetings", tags=["meetings"])
 
-_MULTIPART_OVERHEAD = 64 * 1024
 _UNSUPPORTED = "Chỉ hỗ trợ tệp ghi âm WAV, MP3, M4A, OGG hoặc WebM."
 _NOT_FOUND = "Không tìm thấy biên bản họp."
 _BUSY = "Bạn đang có một bản ghi được xử lý; vui lòng chờ xong rồi tải tiếp."
@@ -112,12 +116,6 @@ class MeetingDetailOut(MeetingOut):
     minutes: Minutes | None
 
 
-def _title(text: str) -> str:
-    """One line without control characters: the database cannot store a NUL."""
-    spaced = "".join(" " if ch in "\t\r\n" else ch for ch in text)
-    return "".join(ch for ch in spaced if unicodedata.category(ch) != "Cc").strip()
-
-
 def _check_project_code(code: str) -> None:
     if any(unicodedata.category(ch) == "Cc" for ch in code):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, _BAD_PROJECT)
@@ -131,7 +129,8 @@ async def _denied(session: AsyncSession, ctx: UserContext, detail: str) -> None:
 async def _require_access(session: AsyncSession, ctx: UserContext, project_code: str | None = None) -> None:
     decision = check_meeting_access(ctx, project_code)
     if not decision.allowed:
-        route = "/meetings" + (f" project={project_code}" if project_code else "")
+        # The value is what the caller typed, so it is clipped in the audit row.
+        route = "/meetings" + (f" project={project_code[:80]}" if project_code else "")
         await _denied(session, ctx, route)
         raise HTTPException(status.HTTP_403_FORBIDDEN, decision.reason)
 
@@ -155,13 +154,14 @@ async def upload_meeting(
     session_factory: SessionFactory,
     file: Annotated[UploadFile, File()],
     project_code: Annotated[str, Form()],
-    title: Annotated[str | None, Form(max_length=200)] = None,
+    title: Annotated[str | None, Form()] = None,
     meeting_date: Annotated[date | None, Form()] = None,
 ) -> MeetingOut:
     """202 for a new (or retried) recording; 200 with the existing meeting for the same bytes."""
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Tệp vượt quá dung lượng cho phép (25 MB).")
+    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, TOO_LARGE)
+    check_title_length(title)
     project = project_code.strip()
     _check_project_code(project)
     if meeting_date is not None and not _MEETING_DATES[0] <= meeting_date <= _MEETING_DATES[1]:
@@ -169,6 +169,8 @@ async def upload_meeting(
     await _require_access(session, ctx, project)
     if await session.get(Project, project) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Dự án {project} không tồn tại.")
+
+    await session.commit()  # no connection held while the file is copied
 
     settings = get_settings()
     filename = safe_filename(file.filename or "ban-ghi")
@@ -180,7 +182,11 @@ async def upload_meeting(
         if not await try_lock_uploads(session, ctx.user_id):
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _BUSY)
         existing = await find_meeting(session, project, sha256)
-        if existing is not None and existing.status != "failed":
+        # As for documents: in a public demo a retry is not counted, so a file that was itself the reason
+        # is not processed again.
+        if existing is not None and (
+            existing.status != "failed" or (settings.public_demo and failed_because_of_the_file(existing))
+        ):
             response.status_code = status.HTTP_200_OK
             return MeetingOut.from_row(existing)
         if existing is None:
@@ -203,7 +209,7 @@ async def upload_meeting(
         meeting, created = await register_meeting(
             session,
             project_code=project,
-            title=_title(title or "") or Path(filename).stem,
+            title=one_line(title or "") or Path(filename).stem,
             meeting_date=meeting_date or datetime.now(UTC).astimezone(BUDGET_TZ).date(),
             filename=filename,
             mime=mime,
@@ -212,8 +218,14 @@ async def upload_meeting(
         )
         if created:
             audio = audio_path(meeting.id)
-            audio.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path.replace(audio)
+            try:
+                audio.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path.replace(audio)
+            except OSError as exc:  # a full disk, say: the row must not stay in `processing`
+                log.exception("meeting_audio_not_stored", meeting_id=str(meeting.id))
+                meeting.status, meeting.error = "failed", SYSTEM_FAILURE
+                await session.commit()
+                raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, SYSTEM_FAILURE) from exc
     finally:
         await asyncio.to_thread(tmp_path.unlink, True)
 
