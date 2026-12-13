@@ -11,7 +11,7 @@ import pytest
 from main import SAMPLE_RATE, TooLong, Unreadable, decode, demuxer
 
 SEED_DIR = Path(os.environ.get("SEED_DIR") or Path(__file__).resolve().parents[2] / "data" / "seed")
-ENCODINGS = {"mp3": ("mp3", "mp3"), "m4a": ("mp4", "aac")}
+ENCODINGS = {"mp3": ("mp3", "mp3"), "m4a": ("mp4", "aac"), "ogg": ("ogg", "libopus")}
 
 
 def encode(kind: str, seconds: int, rate: int = 44_100, layout: str = "mono") -> bytes:
@@ -90,6 +90,29 @@ def test_a_damaged_spot_does_not_drop_the_rest_of_the_recording(kind: str) -> No
     data = encode(kind, 60)
     assert 59.5 < seconds_of(decode(data, 120)) < 60.5
     assert seconds_of(decode(damaged(data), 120)) > 55
+
+
+@pytest.mark.parametrize(
+    "padding",
+    [b"\0" * 70_000, b"\0" * 500_000, np.random.default_rng(3).integers(0, 256, 100_000, np.uint8).tobytes()],
+    ids=["zeros-70k", "zeros-500k", "junk-100k"],
+)
+def test_padding_behind_an_ogg_recording_is_the_end_of_the_file(padding: bytes) -> None:
+    data = encode("ogg", 30, rate=48_000)
+    assert seconds_of(decode(data + padding, 120)) == seconds_of(decode(data, 120))
+
+
+@pytest.mark.parametrize("tail", [b"", b"\0" * 100_000], ids=["clean-end", "padded-end"])
+def test_an_ogg_recording_damaged_in_the_middle_is_refused_not_cut_short(tail: bytes) -> None:
+    data = encode("ogg", 60, rate=48_000)
+    middle = len(data) // 2
+    with pytest.raises(Unreadable):
+        decode(data[:middle] + b"\0" * 100_000 + data[middle:] + tail, 120)
+
+
+def test_joined_ogg_recordings_are_decoded_to_the_end() -> None:
+    data = encode("ogg", 20, rate=48_000) + encode("ogg", 10, rate=48_000)
+    assert seconds_of(decode(data + b"\0" * 100_000, 120)) > 29
 
 
 def test_joined_recordings_are_decoded_to_the_end() -> None:

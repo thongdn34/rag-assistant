@@ -69,6 +69,19 @@ def demuxer(head: bytes) -> str | None:
     return None
 
 
+def _to_last_ogg_page(data: bytes) -> bytes:
+    """`data` up to the end of its last Ogg page.
+
+    FFmpeg fails after about 64 KB without a page, so padding behind a recording would get the whole file
+    refused. Only what follows the last page is cut: damage between two pages is still refused.
+    """
+    start = data.rfind(b"OggS\x00")  # capture pattern and the only page version there is
+    if start < 0 or len(data) < start + 27:
+        return data
+    segments = data[start + 26]
+    return data[: start + 27 + segments + sum(data[start + 27 : start + 27 + segments])]
+
+
 def decode(data: bytes, max_seconds: int) -> np.ndarray:
     """Mono 16 kHz float32 samples, at most `max_seconds` of them.
 
@@ -78,6 +91,8 @@ def decode(data: bytes, max_seconds: int) -> np.ndarray:
     name = demuxer(data[:12])
     if name is None:
         raise Unreadable
+    if name == "ogg":
+        data = _to_last_ogg_page(data)
     limit = max_seconds * SAMPLE_RATE
     chunks: list[np.ndarray] = []
     total = 0
