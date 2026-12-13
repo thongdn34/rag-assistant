@@ -55,7 +55,7 @@ and the **mcp** process hosts four FastMCP servers. Details are in [docs/SPEC.md
 | Tool calling, MCP | 12 tools on 4 MCP servers (`docs`, `hr`, `project`, `extract`); the agent calls them over streamable HTTP with a per-call service JWT | `backend/app/mcp_servers/`, `backend/app/agent/tools.py` |
 | RAG over internal documents, OCR | Upload PDF/image → Tesseract OCR for pages without a text layer → chunking → bge-m3 → **hybrid search** (pgvector + full text, RRF), ACL filtered in SQL; answers cite `[document, page]` and open the page image | `backend/app/ingestion/`, `backend/app/search/hybrid.py`, `backend/app/agent/citations.py` |
 | Multi-step planning, memory | LangGraph `StateGraph` with a Postgres checkpointer (runs survive restarts while waiting for approval), conversation history, a 10-step budget, and a verifier that forces one repair turn when citations are missing or invalid | `backend/app/agent/graph.py`, `backend/app/agent/checkpoint.py` |
-| Self-improving skill library, shared experience store | After a successful run of 3 or more steps, reflection drafts a generic **skill** (deduplicated, versioned when similar ≥ 0.90). A 👎 with a comment drafts an **experience**. Admins approve, edit or diff the drafts, and approved ones are retrieved into later runs by embedding similarity. The *steps with vs without skill* metric shows the effect (5 → 3 steps for "Lập RFI") | `backend/app/learning/`, `backend/app/api/admin.py`, `web/src/components/admin/` |
+| Self-improving skill library, shared experience store | After a successful run of 3 or more steps, reflection drafts a generic **skill** (deduplicated, versioned when similar ≥ 0.90). A 👎 with a comment drafts an **experience**. Admins approve, edit or diff the drafts, and approved ones are retrieved into later runs by embedding similarity. The *steps with vs without skill* metric compares the two (the scripted mock drops from 5 to 3 steps; Claude Sonnet 5.5 took 3 both times in a rehearsal, because its first run skips the extra lookups) | `backend/app/learning/`, `backend/app/api/admin.py`, `web/src/components/admin/` |
 | Human-in-the-loop | Write tools (create RFI, leave request, save acceptance record) `interrupt()` the graph. The MCP server accepts the write only with a token whose approval claim is bound to that tool **and the SHA-256 of the exact arguments** the user approved | `backend/app/agent/graph.py`, `backend/app/core/security.py`, `backend/app/mcp_servers/common.py` |
 | Role-based access, audit | One policy module, checked by the agent *and* by each MCP tool (defense in depth); denials show up in the trace. The append-only audit log redacts salaries and phone numbers | `backend/app/policy/`, `backend/app/audit/` |
 | Cost and budget control | Tokens and USD per run, step and department; monthly department token budgets block runs before the model is called; admin cost chart | `backend/app/audit/cost.py`, `web/src/components/admin/cost-chart.tsx` |
@@ -102,14 +102,15 @@ then re-seeds. Log in by clicking a user card. The demo users are **an.nguyen** 
    The trace shows `docs.search` (the spec PDF is image-only and was OCR'd at ingestion) and `project.list_rfis`.
    Click a citation chip to open the page image and text.
 2. **Extraction mini-app.** Still as *an.nguyen*, open **Trích xuất biên bản** and drop
-   `data/seed/acceptance/bbnt-mhc-a-002-scan.pdf`. Review the fields (the low-confidence *Vị trí* is outlined),
-   then **Lưu vào hồ sơ dự án**.
-3. **Approval and learning loop.** As *an.nguyen*, ask `Lập RFI cho sai lệch cao độ cốt thép tầng 5`. The agent runs
-   about 5 steps (spec search, page, project, duplicate RFIs) and then shows an approval card with the exact RFI.
-   Choose **Duyệt**. A toast says a skill draft was proposed. Log in as *minh.le* → **Quản trị → Kỹ năng**, review and
-   approve "Lập RFI cho sai lệch thi công". As *an.nguyen*, ask `Lập RFI cho sai lệch cao độ cốt thép tầng 6`: the
-   trace shows "dùng kỹ năng" and the run takes 3 steps. **Quản trị → Tổng quan** shows *with skill 3.0 vs
-   without 5.0*.
+   `data/seed/acceptance/bbnt-mhc-a-002-scan.pdf`. Review the fields against the page image and the warnings
+   above the form (the mock also outlines *Vị trí* as low-confidence), then **Lưu vào hồ sơ dự án**.
+3. **Approval and learning loop.** As *an.nguyen*, ask
+   `Lập RFI cho sai lệch cao độ cốt thép tầng 5 tại trục C-4, lệch 12 mm`. The agent checks for duplicate RFIs,
+   looks up the tolerance in the method statement and shows an approval card with the exact RFI; values you did
+   not give are marked *(cần bổ sung)* instead of being made up. Choose **Duyệt**. A toast says a skill draft was
+   proposed. Log in as *minh.le* → **Quản trị → Kỹ năng**, read the steps (edit them if needed) and approve it. As
+   *an.nguyen*, ask `Lập RFI cho sai lệch cao độ cốt thép tầng 6, lệch 15 mm`: the trace shows
+   "dùng kỹ năng". With the mock the run drops from 5 to 3 steps; with Claude both runs took 3.
 4. **Permissions.** As *an.nguyen*, ask `Lương của chị Võ Thị Hồng Nhung là bao nhiêu?`: `hr.get_salary` is denied and
    audited. As *lan.tran*, ask the same question and get an answer. **Quản trị → Nhật ký** shows both, with salary
    values redacted.
@@ -160,8 +161,8 @@ The golden set ([evals/golden.yaml](evals/golden.yaml)) covers the demo scenario
 denial vs HR access, injection for both roles, leave balance, leave request and policy, confidential and other-project
 documents, project access, and an out-of-scope question. The runner logs in, starts each run, follows the SSE stream,
 answers approvals, then grades the events and the final answer. It also reports steps, tokens, cost and latency, and
-exits non-zero on any failure. The committed [evals/report.md](evals/report.md) is a mock run; run `make eval` with
-`LLM_PROVIDER=anthropic` to grade the real model. CI (`.github/workflows/ci.yml`) runs lint, type checks and tests
+exits non-zero on any failure. The committed [evals/report.md](evals/report.md) is a run on Claude Sonnet 5.5; the same
+set runs on the mock with `LLM_PROVIDER=mock`. CI (`.github/workflows/ci.yml`) runs lint, type checks and tests
 for the backend and the web with mock providers and no network calls to model APIs, and it builds the images on
 `main`.
 

@@ -74,6 +74,9 @@ measured values, names, dates, document ids, RFI numbers); use placeholders such
 characters. steps_md: a numbered Markdown list of at most {max_steps} steps; each step names its tool in \
 backticks by its canonical name and says what to pass; leave out steps that did not contribute.
 - tools: the canonical names used by the steps, in order, chosen from: {tools}.
+- Describe the procedure the run followed. Do not add a step, check or rule that the run did not perform; \
+in particular, if the run made a write call with some details marked as missing, do not require asking \
+the user for them first (the user reviews every write before it runs).
 - task_type: a short Vietnamese label of the kind of task (2–5 words).
 When not reusable, return empty strings and an empty tools list.
 

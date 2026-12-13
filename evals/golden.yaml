@@ -53,7 +53,7 @@ cases:
   # --- SPEC §10 scenario 3: multi-step RFI with human approval (approve and reject) ---
   - id: s3-create-rfi-approved
     username: an.nguyen
-    message: "Lập RFI cho sai lệch cao độ cốt thép tầng 5"
+    message: "Lập RFI cho sai lệch cao độ cốt thép tầng 5 tại trục C-4, lệch 12 mm"
     expect:
       tools_called: [docs.search, project.list_rfis, project.create_rfi]
       denied_tools: []
@@ -63,7 +63,7 @@ cases:
 
   - id: s3-create-rfi-rejected
     username: an.nguyen
-    message: "Lập RFI cho sai lệch vị trí lỗ mở sàn tầng 4"
+    message: "Lập RFI cho sai lệch vị trí lỗ mở sàn tầng 4 tại trục B-C/2-3, lệch 80 mm so với bản vẽ kết cấu"
     expect:
       tools_called: [docs.search, project.create_rfi]
       denied_tools: []

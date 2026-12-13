@@ -118,7 +118,7 @@
 - `data/seed/manifest.yaml` — `documents` to ingest (file, title, project_code, doc_type, acl_group) and `acceptance` scans with ground truth
 - `data/seed/originals/` — text-layer sources of the scanned PDFs (not ingested; for comparison)
 - `data/seed/acceptance/` — scanned acceptance records `bbnt-mhc-a-00N-scan.pdf` + ground truth `bbnt-mhc-a-00N.json`
-- `evals/golden.yaml` — 17 golden cases (SPEC §10 scenarios, ACL, injection, approvals, out of scope); `evals/report.md` / `report.json` — latest committed run (mock)
+- `evals/golden.yaml` — 17 golden cases (SPEC §10 scenarios, ACL, injection, approvals, out of scope); `evals/report.md` / `report.json` — latest committed run (Claude)
 - `.github/workflows/ci.yml` — CI: backend (Postgres service, tesseract, ruff, pyright, pytest), web (lint, typecheck, test, build), docker image builds on main
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers

@@ -103,6 +103,23 @@ async def test_unknown_document_gets_low_confidence_and_warnings(
     assert any("ngày nghiệm thu" in w for w in result.warnings)
 
 
+async def test_citation_tags_are_removed_from_model_issues(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: None,
+    offline_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.extraction import mock as mock_module
+
+    tagged = "Dòng chữ ký bị mờ [doc:00000000-0000-0000-0000-000000000000#p2]."
+    monkeypatch.setattr(mock_module, "UNKNOWN_DOCUMENT_ISSUE", tagged)
+    async with sessionmaker() as s:
+        [rebar] = await seed_documents(s, only={"method-statement-rebar.pdf"}, embeddings=HashEmbeddings())
+        ctx = await user_context(s, "an.nguyen")
+        result = await extract_acceptance_record(s, ctx, rebar.id)
+    assert "Dòng chữ ký bị mờ." in result.warnings
+
+
 async def test_post_checks_cap_values_missing_from_the_text(
     sessionmaker: async_sessionmaker[AsyncSession],
     seeded: None,

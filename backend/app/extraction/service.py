@@ -13,6 +13,7 @@ project + document; saving again replaces the data). Neither function commits or
 handler or MCP tool wrapper) writes the audit row and commits in the same transaction.
 """
 
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import date
@@ -38,6 +39,9 @@ from app.models import Document, DocumentPage, Project
 from app.policy import UserContext, can_access_project, can_read_document, project_denied_reason
 
 log = get_logger(__name__)
+
+# The fence notice asks models to cite; the warnings callout is plain text, so those tags are dropped.
+CITE_TAG_RE = re.compile(r"\s*\[doc:[^\]]*\]")
 
 ACCEPTANCE_DOC_TYPE = "acceptance_record"
 NOT_FOUND_CAP = 0.6
@@ -196,7 +200,8 @@ async def extract_acceptance_record(
 
     project_code = reading.project_code.strip().upper()
     warnings.extend(await _project_warnings(session, ctx, project_code, document))
-    warnings.extend(issue.strip() for issue in extraction.issues if issue.strip())
+    issues = (CITE_TAG_RE.sub("", issue).strip() for issue in extraction.issues)
+    warnings.extend(issue for issue in issues if issue)
 
     record = AcceptanceRecordDraft.model_validate(
         {**reading.model_dump(), "project_code": project_code, "inspection_date": parsed_date}
