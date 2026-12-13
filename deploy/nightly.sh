@@ -7,6 +7,7 @@
 # NIGHTLY_RESET=false.
 # NIGHTLY_RESET=false (deploy/backup.env or the environment) keeps the data; on a public demo that is reported
 # as a failure every night.
+# A deployment with docker-compose.ha.yml in COMPOSE also checks its replica (deploy/ha.sh status).
 # When the backup fails, a public demo (PUBLIC_DEMO=true) is still reset, because its visitors are told the data
 # is deleted every night; any other deployment keeps its data. A failure is posted to ALERT_WEBHOOK_URL and the
 # script exits non-zero. api and mcp are stopped during the reset, and so is the ERP stand-in, which keeps what
@@ -62,6 +63,13 @@ elif public_demo; then
   # The setting is honoured, but the portal tells visitors their data is deleted every night.
   problems="$problems This is a public demo but NIGHTLY_RESET is off: visitor data is not deleted."
 fi
+
+# Last, after the reset has written through to it. Only a deployment with docker-compose.ha.yml has a replica.
+case $COMPOSE in
+  *docker-compose.ha.yml*)
+    deploy/ha.sh status || problems="$problems The Postgres replica is not in step (deploy/ha.sh status)."
+    ;;
+esac
 
 if [ -n "$problems" ]; then
   problems=${problems# }
