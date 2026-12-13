@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -227,13 +227,15 @@ async def _upsert(
     model: type[Base],
     rows: list[dict[str, Any]],
     keys: list[str],
+    *,
+    only_update: ColumnElement[bool] | None = None,
 ) -> None:
     if not rows:
         return
     stmt = insert(model).values(rows)
     update_cols = {col: stmt.excluded[col] for col in rows[0] if col not in keys}
     stmt = (
-        stmt.on_conflict_do_update(index_elements=keys, set_=update_cols)
+        stmt.on_conflict_do_update(index_elements=keys, set_=update_cols, where=only_update)
         if update_cols
         else (stmt.on_conflict_do_nothing(index_elements=keys))
     )
@@ -247,6 +249,7 @@ async def _id_map(session: AsyncSession, column_key: Any, column_id: Any) -> dic
 
 async def seed_reference_data(session: AsyncSession) -> None:
     """Departments, employees, users, leave balances, salaries, projects, progress items, RFIs."""
+    sso = get_settings().sign_on == "oidc"
     await _upsert(session, Department, DEPARTMENTS, ["code"])
     dept_ids = await _id_map(session, Department.code, Department.id)
 
@@ -278,13 +281,17 @@ async def seed_reference_data(session: AsyncSession) -> None:
                 "full_name": names[u["employee_code"]],
                 "role": u["role"],
                 "department_id": dept_ids[u["department"]],
-                "employee_id": emp_ids[u["employee_code"]],
+                # With SSO the demo accounts cannot sign in; they only own the seeded documents, and must
+                # not hold the employee records of real people.
+                "employee_id": None if sso else emp_ids[u["employee_code"]],
                 "project_codes": u["project_codes"],
                 "acl_groups": u["acl_groups"],
             }
             for u in USERS
         ],
         ["username"],
+        # Never turn a directory user who happens to have this username into a demo account.
+        only_update=User.external_id.is_(None),
     )
 
     await _upsert(
@@ -377,7 +384,12 @@ async def seed_documents(
     """
     directory = seed_dir or get_settings().seed_dir
     admin_id = (
-        await session.execute(select(User.id).where(User.role == "admin").order_by(User.username).limit(1))
+        await session.execute(
+            select(User.id)
+            .where(User.role == "admin", User.external_id.is_(None))
+            .order_by(User.username)
+            .limit(1)
+        )
     ).scalar_one()
     documents: list[Document] = []
     for entry in load_manifest(directory):
@@ -415,7 +427,12 @@ async def seed_meetings(session: AsyncSession, *, seed_dir: Path | None = None) 
     """
     folder = seed_dir or get_settings().seed_dir
     admin_id = (
-        await session.execute(select(User.id).where(User.role == "admin").order_by(User.username).limit(1))
+        await session.execute(
+            select(User.id)
+            .where(User.role == "admin", User.external_id.is_(None))
+            .order_by(User.username)
+            .limit(1)
+        )
     ).scalar_one()
     meetings: list[Meeting] = []
     for sample in load_samples(folder):

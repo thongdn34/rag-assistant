@@ -1,4 +1,5 @@
-"""Call the admin API of the running api from the terminal (logs in as an admin demo user).
+"""Call the admin API of the running api from the terminal (logs in as an admin demo user, so it works with
+demo sign-on only; SSO has no machine login).
 
     cd backend && uv run python -m scripts.admin_cli skills --status draft
     uv run python -m scripts.admin_cli approve-skill <skill_id>

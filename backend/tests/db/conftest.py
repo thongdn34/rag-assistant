@@ -81,9 +81,9 @@ def run_alembic(url: str, action: str, revision: str = "head") -> None:
             raise ValueError(action)
 
 
-@pytest.fixture(scope="session")
-def database_url() -> Iterator[str]:
-    url = os.environ.get("TEST_DATABASE_URL", DEFAULT_TEST_URL)
+@contextmanager
+def throwaway_database(url: str) -> Iterator[str]:
+    """Create the database of `url` migrated to head, drop it afterwards; skip when Postgres is away."""
     db_name = make_url(url).database
     assert db_name and db_name != "mhc", "refusing to use the main database for tests"
     admin_url = _libpq_url(url, database="postgres")
@@ -102,6 +102,12 @@ def database_url() -> Iterator[str]:
     finally:
         with psycopg.connect(admin_url, autocommit=True, connect_timeout=3) as admin:
             admin.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(ident))
+
+
+@pytest.fixture(scope="session")
+def database_url() -> Iterator[str]:
+    with throwaway_database(os.environ.get("TEST_DATABASE_URL", DEFAULT_TEST_URL)) as url:
+        yield url
 
 
 @pytest.fixture

@@ -1,6 +1,7 @@
 """FastAPI app factory for the **api** process (`uvicorn app.main:app`).
 
-The lifespan opens the LangGraph checkpointer (`langgraph` schema, `setup()`), builds the
+One of the two sign-on routers is mounted, by `AUTH_MODE` (SPEC §7). The lifespan refuses demo sign-on on a
+database with SSO users, opens the LangGraph checkpointer (`langgraph` schema, `setup()`), builds the
 `AgentService` (`app.state.agent`), with `TEAMS_ENABLED` the Teams adapter (`app.state.teams`), and fails
 runs orphaned by a previous process. Tests that do not run the lifespan override `get_agent_service` (and
 `get_teams_adapter`) instead.
@@ -8,9 +9,12 @@ runs orphaned by a previous process. Tests that do not run the lifespan override
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
+import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.checkpoint import open_checkpointer
 from app.agent.events import EventBus
@@ -25,9 +29,12 @@ from app.api.extract import router as extract_router
 from app.api.health import router as health_router
 from app.api.meetings import router as meetings_router
 from app.api.teams import router as teams_router
+from app.auth.accounts import SSO_DATA_IN_DEMO_MODE, has_sso_users
+from app.auth.directory_map import load_directory_map
+from app.auth.oidc import OidcClient
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.logging import configure_logging
-from app.core.settings import get_settings
+from app.core.settings import Settings, get_settings
 from app.ingestion import fail_interrupted_documents
 from app.llm.chat import create_chat_model
 from app.llm.tracing import shutdown_tracing, tracing_callbacks
@@ -39,6 +46,7 @@ from app.teams.factory import build_teams_adapter
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = get_settings()
     session_factory = get_sessionmaker()
+    await check_database_fits_sign_on(settings, session_factory)
     async with open_checkpointer(settings.checkpointer_url) as checkpointer:
         deps = AgentDeps(
             session_factory=session_factory,
@@ -61,20 +69,50 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             await service.aclose()
             app.state.agent = None
             app.state.teams = None
+            if (oidc := getattr(app.state, "oidc", None)) is not None:
+                await oidc.http.aclose()
             shutdown_tracing(settings)
     await dispose_engine()
+
+
+async def check_database_fits_sign_on(
+    settings: Settings, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """Refuse to serve SSO users' data with one-click demo accounts, whichever compose files were used."""
+    if settings.sign_on != "demo":
+        return
+    async with session_factory() as session:
+        if await has_sso_users(session):
+            raise RuntimeError(SSO_DATA_IN_DEMO_MODE)
+
+
+def build_oidc_client(settings: Settings) -> OidcClient:
+    secret = settings.oidc_client_secret
+    return OidcClient(
+        issuer=settings.issuer,
+        tenant_id=settings.oidc_tenant_id or "",
+        client_id=settings.oidc_client_id or "",
+        client_secret=secret.get_secret_value() if secret else "",
+        redirect_uri=settings.oidc_redirect_uri or "",
+        http=httpx.AsyncClient(timeout=10.0),
+    )
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging()
+    sso = settings.sign_on == "oidc"
+    if sso:
+        settings.require_sso()
+    # The interactive docs stay off where the data is not a demo's.
+    hide_docs = settings.public_demo or (sso and settings.app_env != "dev")
     app = FastAPI(
         title="MHC Agent API",
         version="0.1.0",
         lifespan=lifespan,
-        docs_url=None if settings.public_demo else "/docs",
-        redoc_url=None if settings.public_demo else "/redoc",
-        openapi_url=None if settings.public_demo else "/openapi.json",
+        docs_url=None if hide_docs else "/docs",
+        redoc_url=None if hide_docs else "/redoc",
+        openapi_url=None if hide_docs else "/openapi.json",
     )
     app.add_middleware(
         CORSMiddleware,
@@ -86,6 +124,17 @@ def create_app() -> FastAPI:
     )
     app.include_router(health_router)
     app.include_router(auth_router)
+    if sso:
+        from app.api.sso import router as sso_router
+
+        app.state.oidc = build_oidc_client(settings)
+        app.state.directory = load_directory_map(settings.directory_map_file or Path())
+        app.include_router(sso_router)
+    else:
+        # Imported only here: an SSO image does not contain this module.
+        from app.api.demo_auth import router as demo_router
+
+        app.include_router(demo_router)
     app.include_router(documents_router)
     app.include_router(extract_router)
     app.include_router(meetings_router)

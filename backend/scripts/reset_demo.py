@@ -12,6 +12,8 @@ A document is kept only when it is a manifest entry as the seed stores it: same 
 project, uploaded by an admin (or no uploader). Anyone can download a seed file from the repository and
 upload it elsewhere under their own title; that copy is deleted like any other upload.
 
+It refuses a database that holds SSO users (`users.external_id`).
+
 Run: `uv run python -m scripts.reset_demo --yes` (host, from backend/) or
 `python -m scripts.reset_demo --yes` (api container); `make reset-demo` wraps the latter.
 """
@@ -26,6 +28,7 @@ from pathlib import Path
 from sqlalchemy import Delete, delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.accounts import has_sso_users
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.settings import get_settings
 from app.erp.service import SCREENSHOT_DIR
@@ -122,8 +125,17 @@ def _remove_orphans(root: Path, document_ids: set[str]) -> int:
     return removed
 
 
+class NotADemoDatabase(Exception):
+    """The database holds SSO users: this is not demo data, and the reset would delete its audit log."""
+
+
 async def reset_demo(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -> dict[str, int]:
-    """Delete demo-created rows (one transaction) and files; returns deleted counts per item."""
+    """Delete demo-created rows (one transaction) and files; returns deleted counts per item.
+
+    Raises `NotADemoDatabase` before deleting anything when an SSO user exists, however it was started.
+    """
+    if await has_sso_users(session):
+        raise NotADemoDatabase("this database holds SSO users; reset_demo only resets demo data")
     counts: dict[str, int] = {}
     # Rows pointing at runs with ON DELETE SET NULL go first, while `created_by_run` is still set.
     counts["rfis"] = await _count_delete(session, delete(Rfi).where(Rfi.created_by_run.is_not(None)))
@@ -164,6 +176,9 @@ async def _main() -> None:
             print("deleted:", ", ".join(f"{name}={count}" for name, count in deleted.items()))
             print("re-seeding…")
             summary = await seed_all(session)
+    except NotADemoDatabase as exc:
+        print(f"refusing to reset: {exc}", file=sys.stderr)
+        sys.exit(2)
     finally:
         await dispose_engine()
     print("seed complete:", ", ".join(f"{name}={count}" for name, count in summary.counts.items()))

@@ -3,9 +3,9 @@
 Every tool body runs through `ToolRunner.run(...)`:
 
 1. **Authenticate** from the HTTP request of this call (`ctx.request_context.request`, a Starlette
-   `Request`): `Authorization: Bearer <service jwt>` → `ServiceIdentity` (`decode_service_token`).
-   The request object travels with each JSON-RPC message into the session manager's task group, so no
-   contextvars are involved.
+   `Request`): `Authorization: Bearer <service jwt>` → `ServiceIdentity` (`decode_service_token`), and the
+   token's user must still be an active account. The request object travels with each JSON-RPC message into
+   the session manager's task group, so no contextvars are involved.
 2. **Policy**: `check_tool(ctx, "server.tool")`; write tools (`requires_approval`) additionally need the
    token's `approved_tool` claim to equal the tool name and its `approved_args_sha256` claim to equal
    `args_sha256` of the raw JSON arguments of this call (minted by the agent after the user approved
@@ -41,6 +41,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
+from app.api.deps import load_user_context
 from app.audit import record
 from app.core.errors import AccessDenied, Conflict, DomainError, InvalidInput, NotFound
 from app.core.logging import get_logger
@@ -259,6 +260,11 @@ class ToolRunner:
         async with self._session_factory() as session:
             if identity is None:
                 await self._audit(session, None, "tool_denied", tool, args, detail="unauthenticated")
+                return error_result("unauthenticated", UNAUTHENTICATED)
+
+            # A token lives 60 s; an account disabled within them may not act either.
+            if await load_user_context(session, identity.ctx.user_id) is None:
+                await self._audit(session, identity, "tool_denied", tool, args, detail="account not active")
                 return error_result("unauthenticated", UNAUTHENTICATED)
 
             decision = check_tool(identity.ctx, tool)

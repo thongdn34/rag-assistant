@@ -1,6 +1,7 @@
 """Handling of verified Teams activities (SPEC §7): chat runs, approval buttons and the message extension.
 
-Nothing here decides permissions: the sender is resolved through the configured map, then the same
+Nothing here decides permissions: the sender is resolved to an app user (the configured map with demo sign-on,
+the directory identity with SSO; `app/teams/identity.py`), then the same
 `AgentService` (runs, approvals), MCP tools and `app.policy` rules as the web apply. Teams expects an
 answer within seconds, so a chat run is followed in the background and its result is sent when ready.
 """
@@ -34,18 +35,18 @@ from sqlalchemy.dialects.postgresql import insert
 from app.agent.graph import records
 from app.agent.service import AgentService, conversation_title
 from app.agent.tools import McpUnavailable
-from app.api.deps import user_context_from_row
 from app.audit import record
 from app.core.errors import Conflict, NotFound
 from app.core.logging import get_logger
 from app.core.ratelimit import limiter
 from app.core.security import create_service_token
 from app.core.text import storable
-from app.models import Conversation, Department, Document, Run, RunEvent, User
+from app.models import Conversation, Document, Run, RunEvent
 from app.policy import UserContext, can_quote_outside, check_teams_conversation, check_tool
 from app.teams import cards
 from app.teams.auth import TeamsAuthError, TokenVerifier
 from app.teams.connector import Connector
+from app.teams.identity import SenderLookup, mapped_sender
 
 log = get_logger(__name__)
 
@@ -62,6 +63,7 @@ REFUSALS_PER_MINUTE = 5
 _SEEN_ACTIVITIES = 1000
 _CONVERSATIONS = uuid.uuid5(uuid.NAMESPACE_URL, "urn:mhc:teams-conversation")
 
+SIGN_IN_AGAIN = "Vui lòng đăng nhập lại trên cổng web nội bộ rồi gửi lại yêu cầu."
 UNKNOWN_USER = (
     "Tài khoản Teams của bạn chưa được cấp quyền dùng trợ lý này. Vui lòng liên hệ quản trị hệ thống."
 )
@@ -82,6 +84,13 @@ NO_RESULTS = "Không tìm thấy tài liệu phù hợp trong phạm vi bạn đ
 def teams_conversation_id(user_id: uuid.UUID, chat_conversation_id: str) -> uuid.UUID:
     """The app conversation of this user in this Teams chat (stable across restarts)."""
     return uuid.uuid5(_CONVERSATIONS, f"{user_id}:{chat_conversation_id}")
+
+
+@dataclass(frozen=True, slots=True)
+class Sender:
+    ctx: UserContext | None
+    refusal: str
+    """What to answer when `ctx` is None."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,14 +157,15 @@ class TeamsAdapter:
         connector: Connector,
         agent: AgentService,
         tenant_id: str,
-        user_map: Mapping[str, str],
+        user_map: Mapping[str, str] | None = None,
+        lookup: SenderLookup | None = None,
         rate_limit: int = 0,
     ) -> None:
         self._verifier = verifier
         self._connector = connector
         self._agent = agent
         self._tenant_id = tenant_id.lower()
-        self._user_map = dict(user_map)
+        self._lookup = lookup or mapped_sender(user_map or {})
         self._rate_limit = rate_limit
         self._seen: OrderedDict[tuple[str, str], None] = OrderedDict()
 
@@ -212,20 +222,12 @@ class TeamsAdapter:
 
     # --- identity --------------------------------------------------------------------------------
 
-    async def _user(self, sender: str) -> UserContext | None:
-        """The app user mapped to this Entra object id. Unmapped senders are audited and get nothing."""
-        username = self._user_map.get(sender)
+    async def _user(self, sender: str) -> Sender:
+        """The app user behind this Entra object id, or why there is none (audited; nothing else happens)."""
         async with self._agent.session_factory() as session:
-            if username is not None:
-                row = (
-                    await session.execute(
-                        select(User, Department.code)
-                        .join(Department, Department.id == User.department_id)
-                        .where(User.username == username)
-                    )
-                ).one_or_none()
-                if row is not None:
-                    return user_context_from_row(row[0], row[1])
+            found = await self._lookup(session, sender)
+            if found.ctx is not None:
+                return Sender(found.ctx, "")
             # Capped, so a sender who keeps trying cannot flood the audit log.
             if limiter.hit(f"teams-refused:{sender}", REFUSALS_PER_MINUTE) is None:
                 await record(
@@ -233,10 +235,10 @@ class TeamsAdapter:
                     source="api",
                     ctx=None,
                     event="access_denied",
-                    detail=f"teams: no user mapped for Entra object id {sender[:64] or '(none)'}",
+                    detail=f"teams: {found.reason} for Entra object id {sender[:64] or '(none)'}",
                 )
                 await session.commit()
-        return None
+        return Sender(None, SIGN_IN_AGAIN if found.stale else UNKNOWN_USER)
 
     def _limited(self, ctx: UserContext) -> bool:
         """Shares the web chat's per-user budget of requests."""
@@ -271,9 +273,9 @@ class TeamsAdapter:
         decision = check_teams_conversation(activity.conversation.conversation_type)
         if not decision.allowed:
             return self._later_text(chat, decision.reason)
-        ctx = await self._user(sender)
-        if ctx is None:
-            return self._later_text(chat, UNKNOWN_USER)
+        who = await self._user(sender)
+        if (ctx := who.ctx) is None:
+            return self._later_text(chat, who.refusal)
         if self._redelivered(chat.conversation_id, activity.id):
             return Reply()
         text = re.sub(r"<at>.*?</at>", "", activity.text or "").strip()
@@ -388,9 +390,9 @@ class TeamsAdapter:
         decision = check_teams_conversation(activity.conversation.conversation_type)
         if not decision.allowed:
             return _notice_response(decision.reason)
-        ctx = await self._user(sender)
-        if ctx is None:
-            return _notice_response(UNKNOWN_USER)
+        who = await self._user(sender)
+        if (ctx := who.ctx) is None:
+            return _notice_response(who.refusal)
         action = activity.value.action
         data: Mapping[str, Any] = action.data or {}
         approval_id = data.get("approval_id")
@@ -437,9 +439,9 @@ class TeamsAdapter:
     # --- message extension -----------------------------------------------------------------------
 
     async def _on_search(self, activity: MessageExtensionQueryInvokeActivity, sender: str) -> Reply:
-        ctx = await self._user(sender)
-        if ctx is None:
-            return _message_response(UNKNOWN_USER)
+        who = await self._user(sender)
+        if (ctx := who.ctx) is None:
+            return _message_response(who.refusal)
         query = next(
             (
                 str(p.value or "").strip()
