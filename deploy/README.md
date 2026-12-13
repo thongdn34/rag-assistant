@@ -116,8 +116,12 @@ against the live stack (about $1 with the real model, and about 360k tokens of t
 
 ```bash
 cd backend && ADMIN_PASSWORD=… uv run python -m scripts.run_evals --base-url https://$DOMAIN/api --out-dir /tmp/eval \
-  --allow-other-stack
+  --allow-other-stack --skip-teams
 ```
+
+`--skip-teams` leaves out the five Teams cases, three of them `critical`, and the report lists them as skipped. They
+run the agent in the runner process, which needs the stack's Postgres and MCP server, and this stack publishes neither.
+They run with `make eval` on a local stack.
 
 Run it on the server. `--allow-other-stack` says the public URL is the proxy in front of this Compose project, so the
 runner reads the provider and model from its api container; without it the URL is refused while the project publishes

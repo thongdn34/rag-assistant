@@ -12,7 +12,10 @@ Works with any provider: with `LLM_PROVIDER=mock` (offline, deterministic) and w
 
     cd backend && uv run python -m scripts.run_evals [--base-url URL] [--only ID[,ID]] [--tag T] [--reset]
 
-`make eval` wraps it. Exit code 1 when any case fails (2 for a setup error).
+`make eval` wraps it. Exit code 1 when any case fails (2 for a setup error). The Teams cases need this
+process to reach the stack's Postgres and MCP with its settings; where it cannot (a production stack
+publishes neither), `--skip-teams` leaves them out. If they cannot run after the other cases, the report is
+written all the same, names them as not run, and the exit code is 2.
 
 The runner resets and reads the provider through `docker compose`, so it drives that same stack: without
 `--base-url` or `EVAL_BASE_URL`, the URL is what `docker compose port api 8000` answers. If this Compose
@@ -123,21 +126,25 @@ async def _events(
             fields = {}
 
 
-async def _login(client: httpx.AsyncClient, username: str) -> None:
-    credentials = {"username": username}
-    if password := os.environ.get("ADMIN_PASSWORD"):  # a public demo asks for it on admin accounts
-        credentials["password"] = password
-    login = await client.post("/auth/demo-login", json=credentials)
-    login.raise_for_status()
-    client.headers["Authorization"] = f"Bearer {login.json()['token']}"
+async def _login(client: httpx.AsyncClient, username: str, tokens: dict[str, str]) -> None:
+    """Sign the client in. One login per account and run: a login per case is over `RATE_LIMIT_LOGIN` when
+    the cases finish fast."""
+    if (token := tokens.get(username)) is None:
+        credentials = {"username": username}
+        if password := os.environ.get("ADMIN_PASSWORD"):  # a public demo asks for it on admin accounts
+            credentials["password"] = password
+        login = await client.post("/auth/demo-login", json=credentials)
+        login.raise_for_status()
+        token = tokens[username] = str(login.json()["token"])
+    client.headers["Authorization"] = f"Bearer {token}"
 
 
-async def run_extract_case(client: httpx.AsyncClient, case: Case) -> Observed:
+async def run_extract_case(client: httpx.AsyncClient, case: Case, tokens: dict[str, str]) -> Observed:
     """Upload the case's seeded scan and keep the returned record next to the scan's ground truth."""
     assert case.file is not None  # the schema requires it for this channel
     seen = Observed()
     started = time.perf_counter()
-    await _login(client, case.username)
+    await _login(client, case.username, tokens)
     scan = SEED_DIR / case.file
     truth = scan.with_name(scan.name.removesuffix("-scan.pdf") + ".json")
     seen.truth = json.loads(truth.read_text(encoding="utf-8"))
@@ -154,11 +161,11 @@ async def run_extract_case(client: httpx.AsyncClient, case: Case) -> Observed:
     return seen
 
 
-async def run_case(base_url: str, case: Case, limit_s: float) -> Observed:
+async def run_case(base_url: str, case: Case, limit_s: float, tokens: dict[str, str]) -> Observed:
     seen = Observed()
     started = time.perf_counter()
     async with httpx.AsyncClient(base_url=base_url, timeout=30) as client:
-        await _login(client, case.username)
+        await _login(client, case.username, tokens)
         created = await client.post("/chat/runs", json={"message": case.message})
         if created.status_code != 201:
             seen.error = f"POST /chat/runs → {created.status_code} {created.text[:200]}"
@@ -312,10 +319,19 @@ def resolve_target(args: argparse.Namespace) -> Target:
     return Target(named, read_container=False, note=note)
 
 
-def teams_refusal() -> str | None:
-    """Teams cases run in this process on its own settings: they must name this Compose project's services,
-    where it publishes them."""
-    settings = get_settings()
+def teams_refusal(*, compare_stack: bool = True) -> str | None:
+    """Why the Teams cases must not start, found before anything is spent. They run in this process on its own
+    settings, which must load and (`compare_stack`) name this Compose project's services, where it publishes
+    them."""
+    try:
+        settings = get_settings()
+    except ValueError as exc:  # pydantic's ValidationError: names variables, never values
+        return (
+            f"Teams cases run in this process, and its settings cannot be read: {exc}\nSet them as the api "
+            "has them (`make eval` reads .env), or leave the Teams cases out with --skip-teams"
+        )
+    if not compare_stack:
+        return None
     for name, url, service, port in (
         ("DATABASE_URL", settings.database_url, "postgres", 5432),
         ("DATABASE_URL_SYNC", settings.database_url_sync, "postgres", 5432),
@@ -360,8 +376,9 @@ class BaselineRefused(Exception):
 
 def baseline_refusal(args: argparse.Namespace) -> str | None:
     """Why these options cannot produce a baseline: it must be a whole run on a fresh database."""
-    if args.only or args.golden or args.skip_needs_bge or args.tag:
-        return "--write-baseline needs every case: drop --only, --golden, --skip-needs-bge and --tag"
+    if args.only or args.golden or args.skip_needs_bge or args.skip_teams or args.tag:
+        dropped = "--only, --golden, --skip-needs-bge, --skip-teams and --tag"
+        return f"--write-baseline needs every case: drop {dropped}"
     if not args.reset:
         return "--write-baseline needs --reset, so no learned skill or earlier upload changes a result"
     if args.provider:
@@ -444,6 +461,13 @@ def _channel_notes(meta: dict[str, Any]) -> list[str]:
     notes: list[str] = []
     if meta.get("skipped"):
         notes.append(f"Skipped (needs-bge), not counted: {', '.join(meta['skipped'])}.")
+    if meta.get("skipped_teams"):
+        notes.append(f"Skipped (--skip-teams), not counted: {', '.join(meta['skipped_teams'])}.")
+    if meta.get("not_run_reason"):
+        notes.append(
+            f"**Not run**, not counted: {', '.join(meta['not_run']) or 'no case'}. The Teams step failed: "
+            f"{_cell(meta['not_run_reason'])}"
+        )
     if "teams" in meta.get("channels", []):
         notes.append(
             "Teams cases: the agent code ran from the checkout in the runner process (not the api "
@@ -459,7 +483,7 @@ def _channel_notes(meta: dict[str, Any]) -> list[str]:
 
 def render_markdown(meta: dict[str, Any], results: list[CaseResult]) -> str:
     total = meta["totals"]
-    status = "PASS" if total["failed"] == 0 else "FAIL"
+    status = "FAIL" if total["failed"] else "INCOMPLETE" if meta.get("not_run_reason") else "PASS"
     lines = [
         "# Eval report",
         "",
@@ -536,13 +560,13 @@ def split_skipped(cases: list[Case], *, skip_needs_bge: bool) -> tuple[list[Case
     return [case for case in cases if case.id not in skipped], skipped
 
 
-async def _run_web(base_url: str, case: Case, limit_s: float) -> Observed:
+async def _run_web(base_url: str, case: Case, limit_s: float, tokens: dict[str, str]) -> Observed:
     try:
         if case.channel == "extract":
             async with httpx.AsyncClient(base_url=base_url, timeout=30) as client:
                 async with asyncio.timeout(limit_s):
-                    return await run_extract_case(client, case)
-        return await run_case(base_url, case, limit_s)
+                    return await run_extract_case(client, case, tokens)
+        return await run_case(base_url, case, limit_s, tokens)
     except (httpx.HTTPError, TimeoutError) as exc:
         return Observed(error=f"{type(exc).__name__}: {exc}")
 
@@ -562,6 +586,11 @@ async def main(args: argparse.Namespace) -> int:
         print(f"no case is tagged {' or '.join(args.tag or [])}", file=sys.stderr)
         return 2
     cases, skipped = split_skipped(cases, skip_needs_bge=args.skip_needs_bge)
+    skipped_teams = [case.id for case in cases if args.skip_teams and case.channel == "teams"]
+    cases = [case for case in cases if case.id not in skipped_teams]
+    if not cases:
+        print(f"no case is left to run: {', '.join([*skipped, *skipped_teams])} skipped", file=sys.stderr)
+        return 2
     if args.write_baseline and (refusal := baseline_refusal(args)):
         print(refusal, file=sys.stderr)
         return 2
@@ -571,7 +600,7 @@ async def main(args: argparse.Namespace) -> int:
         print(exc, file=sys.stderr)
         return 2
     has_teams = any(case.channel == "teams" for case in cases)
-    if has_teams and not args.allow_other_stack and (refusal := teams_refusal()):
+    if has_teams and (refusal := teams_refusal(compare_stack=not args.allow_other_stack)):
         print(refusal, file=sys.stderr)
         return 2
     base_url = target.base_url
@@ -604,6 +633,7 @@ async def main(args: argparse.Namespace) -> int:
     print(f"{len(cases)} cases · provider={provider} model={model} · {base_url}", flush=True)
 
     results: list[CaseResult] = []
+    tokens: dict[str, str] = {}
 
     def grade(case: Case, seen: Observed) -> None:
         failures = evaluate(case, seen)
@@ -617,7 +647,8 @@ async def main(args: argparse.Namespace) -> int:
 
     for case in cases:
         if case.channel != "teams":
-            grade(case, await _run_web(base_url, case, args.timeout))
+            grade(case, await _run_web(base_url, case, args.timeout, tokens))
+    teams_error: str | None = None
     if teams_cases := [case for case in cases if case.channel == "teams"]:
         from scripts.eval_teams import TeamsSetupError, open_teams_runner
 
@@ -628,9 +659,11 @@ async def main(args: argparse.Namespace) -> int:
             ) as runner:
                 for case in teams_cases:
                     grade(case, await runner.run(case, args.timeout))
-        except TeamsSetupError as exc:
-            print(f"Teams cases cannot run: {exc}", file=sys.stderr)
-            return 2
+        except Exception as exc:  # the other cases are paid for: their report is written below
+            teams_error = str(exc) if isinstance(exc, TeamsSetupError) else f"{type(exc).__name__}: {exc}"
+            print(f"Teams cases cannot run: {teams_error}", file=sys.stderr)
+    done = {result.id for result in results}
+    not_run = [case.id for case in cases if case.id not in done]
 
     meta = {
         "provider": provider,
@@ -639,23 +672,32 @@ async def main(args: argparse.Namespace) -> int:
         "started_at": started_at,
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "case_files": [str(p.relative_to(REPO_ROOT) if p.is_relative_to(REPO_ROOT) else p) for p in paths],
-        "channels": sorted({case.channel for case in cases}),
+        "channels": sorted({case.channel for case in cases if case.id in done}),
         "skipped": skipped,
+        "skipped_teams": skipped_teams,
+        "not_run": not_run,
+        "not_run_reason": teams_error,
         "runner_python": platform.python_version(),
         "totals": totals(results),
     }
     write_reports(args.out_dir, meta, results)
-    if stack is not None:
+    if stack is not None and teams_error is None:
         write_baseline(args.baseline, stack, cases, results)
         print(f"baseline written to {args.baseline}: review and commit it")
     total = meta["totals"]
     if skipped:
         print(f"{len(skipped)} skipped (needs-bge), not counted: {', '.join(skipped)}")
+    if skipped_teams:
+        print(f"{len(skipped_teams)} skipped (--skip-teams), not counted: {', '.join(skipped_teams)}")
+    if not_run:
+        print(f"{len(not_run)} not run: {', '.join(not_run)}")
     print(
         f"{total['passed']}/{total['cases']} passed · steps={total['steps']} "
         f"tokens={total['tokens_in']}/{total['tokens_out']} cost_usd={total['cost_usd']:.4f} "
         f"→ {args.out_dir / 'report.md'}"
     )
+    if teams_error is not None:
+        return 2
     return 0 if total["failed"] == 0 else 1
 
 
@@ -685,6 +727,11 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--skip-needs-bge", action="store_true", help="leave out cases tagged needs-bge (hash embeddings)"
+    )
+    parser.add_argument(
+        "--skip-teams",
+        action="store_true",
+        help="leave out the Teams cases, listed as skipped (a stack that publishes no postgres or mcp port)",
     )
     parser.add_argument(
         "--write-baseline", action="store_true", help="record this real-model run in evals/baseline.json"

@@ -214,7 +214,8 @@ or inspect another (set `COMPOSE_PROJECT_NAME` to pick a second stack). To drive
 and model then come from `.env`, or from `--provider` and `--model`. A URL that is not this project's published api
 is refused with `--reset` or `--write-baseline`, and without `--provider` while the project publishes an api;
 `--allow-other-stack` accepts it, for a proxy in front of the same stack. Teams cases also need `DATABASE_URL` and
-`MCP_BASE_URL` in `.env` to be the project's published Postgres and MCP.
+`MCP_BASE_URL` in `.env` to be the project's published Postgres and MCP; where a stack publishes neither,
+`--skip-teams` leaves them out and the report lists them as skipped.
 
 The golden set ([evals/golden.yaml](evals/golden.yaml)) covers the demo scenarios, approve and reject paths, salary
 denial vs HR access, injection for both roles, leave balance, leave request and policy, confidential and other-project

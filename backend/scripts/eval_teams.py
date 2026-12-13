@@ -38,7 +38,7 @@ SENDER_ID = "eeeeeeee-0000-4000-8000-000000000001"
 
 
 class TeamsSetupError(Exception):
-    """The runner cannot grade the running stack (nothing was run)."""
+    """The runner cannot grade the running stack (no Teams case was run)."""
 
 
 class TeamsRunner:
@@ -166,7 +166,10 @@ async def open_teams_runner(
         import tests.teams_helpers  # noqa: F401
     except ImportError as exc:
         raise TeamsSetupError("they need the repository checkout (backend/tests/teams_helpers.py)") from exc
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except ValueError as exc:  # pydantic's ValidationError: names variables, never values
+        raise TeamsSetupError(f"this process cannot read its own settings: {exc}") from exc
     local = _label(settings.llm_provider, settings.llm_model)
     if check_model and local != stack:
         raise TeamsSetupError(
