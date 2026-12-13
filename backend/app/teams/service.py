@@ -291,9 +291,16 @@ class TeamsAdapter:
             await session.commit()
         return conversation_id
 
-    async def _converse(self, ctx: UserContext, chat: Chat, text: str) -> None:
+    async def _show_typing(self, chat: Chat) -> None:
+        """Only a courtesy: a refused typing indicator must not cost the user their message."""
         try:
             await self._connector.send(chat.service_url, chat.conversation_id, TypingActivityInput())
+        except Exception as exc:
+            log.warning("teams_typing_failed", error=type(exc).__name__)
+
+    async def _converse(self, ctx: UserContext, chat: Chat, text: str) -> None:
+        try:
+            await self._show_typing(chat)
             conversation_id = await self._conversation(ctx, chat, text)
             try:
                 run_id, _ = await self._agent.start_run(ctx, text, conversation_id)

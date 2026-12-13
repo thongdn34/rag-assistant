@@ -89,7 +89,11 @@ class AgentService:
         text = message.strip()
         async with self.session_factory() as session:
             if conversation_id is not None:
-                conversation = await session.get(Conversation, conversation_id)
+                # Locked until the commit below, so two messages arriving together cannot both find the
+                # conversation free. FOR NO KEY UPDATE: rows that reference it are not blocked.
+                conversation = await session.get(
+                    Conversation, conversation_id, with_for_update={"key_share": True}
+                )
                 if conversation is None or conversation.user_id != ctx.user_id:
                     raise NotFound("Không tìm thấy cuộc trò chuyện.")
                 busy = await session.scalar(

@@ -8,7 +8,7 @@ import httpx
 import httpx2
 import jwt
 import pytest
-from microsoft_teams.api import MessageActivityInput
+from microsoft_teams.api import MessageActivityInput, TypingActivityInput
 from microsoft_teams.common.http import Client
 from pydantic import SecretStr
 
@@ -255,6 +255,50 @@ async def test_connector_failures_raise_without_the_secret() -> None:
     assert "s3cret" not in str(refused.value)
     with pytest.raises(httpx2.HTTPStatusError):
         await _connector([], send_status=403).send(SERVICE_URL, "a:1", MessageActivityInput(text="x"))
+
+
+def _flaky_connector(statuses: list[int], seen: list[int], retry_after: str = "0") -> BotConnector:
+    """Answers the sends with `statuses` in turn, then 201."""
+
+    def receive(request: httpx2.Request) -> httpx2.Response:
+        status = statuses.pop(0) if statuses else 201
+        seen.append(status)
+        return httpx2.Response(status, json={"id": "1"}, headers={"Retry-After": retry_after})
+
+    return BotConnector(
+        APP_ID,
+        SecretStr("s3cret"),
+        TENANT_ID,
+        token_transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"access_token": "bot-token", "expires_in": 3600})
+        ),
+        http=Client(_http=httpx2.AsyncClient(transport=httpx2.MockTransport(receive))),
+    )
+
+
+async def test_a_refused_send_is_retried_a_few_times(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr("asyncio.sleep", sleep)
+
+    async def send(statuses: list[int], activity: Any = None, retry_after: str = "0") -> list[int]:
+        seen: list[int] = []
+        connector = _flaky_connector(list(statuses), seen, retry_after)
+        await connector.send(SERVICE_URL, "a:1", activity or MessageActivityInput(text="x"))
+        return seen
+
+    assert await send([429, 503]) == [429, 503, 201]
+    waits.clear()
+    assert await send([429], retry_after="3600") == [429, 201]
+    assert waits == [10.0]  # Retry-After is honoured, up to a cap
+    for statuses in ([429] * 3, [500], [403]):  # given up, or a refusal that will not change
+        with pytest.raises(httpx2.HTTPStatusError):
+            await send(statuses)
+    with pytest.raises(httpx2.HTTPStatusError):  # a typing indicator is not worth waiting for
+        await send([429], activity=TypingActivityInput())
 
 
 # --- cards, text and policy -------------------------------------------------------------------------
