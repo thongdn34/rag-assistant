@@ -20,6 +20,8 @@ import {
   documentSchema,
   feedbackOutSchema,
   loginResponseSchema,
+  meetingDetailSchema,
+  meetingSchema,
   demoConfigSchema,
   pageSchema,
   runCreatedSchema,
@@ -99,6 +101,23 @@ export const saveAcceptanceRecord = (documentId: string, record: AcceptanceRecor
   apiJson(`/extract/acceptance-record/${encodeURIComponent(documentId)}/save`, saveRecordOutSchema, {
     json: { record },
   });
+
+// --- meetings ----------------------------------------------------------------------------------
+
+export const listMeetings = () => apiJson("/meetings", z.array(meetingSchema));
+
+export const getMeeting = (id: string) => apiJson(`/meetings/${encodeURIComponent(id)}`, meetingDetailSchema);
+
+export type MeetingUpload = { file: File; projectCode: string; title?: string; meetingDate?: string };
+
+export function uploadMeeting(input: MeetingUpload) {
+  const form = new FormData();
+  form.append("file", input.file);
+  form.append("project_code", input.projectCode);
+  if (input.title?.trim()) form.append("title", input.title.trim());
+  if (input.meetingDate) form.append("meeting_date", input.meetingDate);
+  return apiJson("/meetings", meetingSchema, { method: "POST", form });
+}
 
 // --- admin -------------------------------------------------------------------------------------
 

@@ -48,8 +48,8 @@ test-web:
 	$(WEB) pnpm test
 
 lint:
-	$(BACKEND) uv run ruff check . ../embedder
-	$(BACKEND) uv run ruff format --check . ../embedder
+	$(BACKEND) uv run ruff check . ../embedder ../transcriber
+	$(BACKEND) uv run ruff format --check . ../embedder ../transcriber
 	$(WEB) pnpm lint
 
 typecheck:
@@ -57,8 +57,8 @@ typecheck:
 	$(WEB) pnpm typecheck
 
 fmt:
-	$(BACKEND) uv run ruff check --fix . ../embedder
-	$(BACKEND) uv run ruff format . ../embedder
+	$(BACKEND) uv run ruff check --fix . ../embedder ../transcriber
+	$(BACKEND) uv run ruff format . ../embedder ../transcriber
 
 ## Local dev servers (postgres/embedder from `make up` or `docker compose up -d postgres embedder`)
 dev-api:

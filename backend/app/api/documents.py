@@ -10,6 +10,7 @@ import hashlib
 import re
 import tempfile
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, BinaryIO
@@ -51,7 +52,7 @@ from app.ingestion import (
     safe_filename,
     sniff_mime,
 )
-from app.models import Document, DocumentPage, Project, User
+from app.models import Document, DocumentPage, Meeting, Project, User
 from app.policy import (
     ACL_GROUPS,
     UserContext,
@@ -189,7 +190,17 @@ def _reject_huge_image(path: Path) -> None:
         pass  # not a readable image: ingestion reports it on the document
 
 
-def _spool_sync(source: BinaryIO, directory: Path) -> tuple[Path, str, str]:
+UNSUPPORTED_DOCUMENT = "Chỉ hỗ trợ tệp PDF, PNG hoặc JPEG."
+
+
+def _sniff_document(head: bytes) -> str | None:
+    mime = sniff_mime(head)
+    return mime if mime in SUPPORTED_MIMES else None
+
+
+def _spool_sync(
+    source: BinaryIO, directory: Path, sniff: Callable[[bytes], str | None], unsupported: str
+) -> tuple[Path, str, str]:
     """Copy the received upload to a temp file (≤ the size limit) → (path, sha256, sniffed mime)."""
     limit = _max_upload_bytes()
     directory.mkdir(parents=True, exist_ok=True)
@@ -208,18 +219,16 @@ def _spool_sync(source: BinaryIO, directory: Path) -> tuple[Path, str, str]:
                         status.HTTP_413_CONTENT_TOO_LARGE,
                         f"Tệp vượt quá dung lượng cho phép ({limit // (1024 * 1024)} MB).",
                     )
-                if len(head) < 8:
-                    head += block[: 8 - len(head)]
+                if len(head) < 12:
+                    head += block[: 12 - len(head)]
                 digest.update(block)
                 out.write(block)
         if size == 0:
             raise _UploadRejected(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tệp tải lên rỗng.")
-        mime = sniff_mime(head)
-        if mime is None or mime not in SUPPORTED_MIMES:
-            raise _UploadRejected(
-                status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Chỉ hỗ trợ tệp PDF, PNG hoặc JPEG."
-            )
-        if mime != PDF_MIME:
+        mime = sniff(head)
+        if mime is None:
+            raise _UploadRejected(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, unsupported)
+        if mime.startswith("image/"):
             _reject_huge_image(path)
     except BaseException:
         path.unlink(missing_ok=True)
@@ -227,10 +236,19 @@ def _spool_sync(source: BinaryIO, directory: Path) -> tuple[Path, str, str]:
     return path, digest.hexdigest(), mime
 
 
-async def spool_upload(upload: UploadFile, directory: Path) -> tuple[Path, str, str]:
-    """Spool an upload to `directory` (≤ 25 MB, PDF/PNG/JPEG) → (temp path, sha256, mime); HTTP errors."""
+async def spool_upload(
+    upload: UploadFile,
+    directory: Path,
+    *,
+    sniff: Callable[[bytes], str | None] = _sniff_document,
+    unsupported: str = UNSUPPORTED_DOCUMENT,
+) -> tuple[Path, str, str]:
+    """Spool an upload to `directory` (≤ 25 MB, by default PDF/PNG/JPEG) → (temp path, sha256, mime).
+
+    Raises HTTP errors. `sniff` maps the first 12 bytes to a mime type (None = not accepted).
+    """
     try:
-        return await asyncio.to_thread(_spool_sync, upload.file, directory)
+        return await asyncio.to_thread(_spool_sync, upload.file, directory, sniff, unsupported)
     except _UploadRejected as exc:
         raise _error(exc.code, exc.detail) from exc
 
@@ -267,18 +285,15 @@ async def lock_demo_uploads(session: AsyncSession) -> None:
 
 
 async def enforce_demo_upload_count(session: AsyncSession) -> None:
-    """Public demo: number of documents uploaded by non-admins. `register_document` calls it only when it
-    is about to add a row, so re-uploading a stored file still returns that document at the cap."""
+    """Public demo: documents and meeting recordings uploaded by non-admins share one cap (SPEC §7)."""
     settings = get_settings()
     if not settings.public_demo:
         return
-    uploaded = await session.scalar(
-        select(func.count())
-        .select_from(Document)
-        .join(User, User.id == Document.uploaded_by)
-        .where(User.role != "admin")
-    )
-    if (uploaded or 0) >= settings.demo_max_uploads:
+    uploaded = 0
+    for owner in (Document.uploaded_by, Meeting.created_by):
+        query = select(func.count()).select_from(owner.class_).join(User, User.id == owner)
+        uploaded += await session.scalar(query.where(User.role != "admin")) or 0
+    if uploaded >= settings.demo_max_uploads:
         await session.rollback()  # release the upload lock
         raise _error(
             status.HTTP_429_TOO_MANY_REQUESTS,

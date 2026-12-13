@@ -5,6 +5,7 @@ import type { Role } from "@/lib/api/types";
 const ENGINEER = [
   "Tiêu chuẩn nghiệm thu bê tông móng của dự án MHC-A là gì? Còn RFI nào đang mở?",
   "Lập RFI cho sai lệch cao độ cốt thép tầng 5 tại trục C-4, lệch 12 mm",
+  "Biên bản họp giao ban dự án MHC-A có những việc gì cần làm?",
   "Tôi còn bao nhiêu ngày phép?",
   "Lương của chị Trần Thị Lan là bao nhiêu?",
 ];

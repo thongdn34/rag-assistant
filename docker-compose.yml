@@ -9,6 +9,7 @@ x-backend: &backend
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mhc}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
     DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-mhc}:${POSTGRES_PASSWORD:-mhc}@postgres:5432/${POSTGRES_DB:-mhc}
     EMBEDDER_URL: http://embedder:8200
+    TRANSCRIBER_URL: http://transcriber:8300
     MCP_BASE_URL: http://mcp:8100
     DATA_DIR: /data
     SEED_DIR: /seed
@@ -50,6 +51,29 @@ services:
       - hf_cache:/models/hf
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8200/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
+
+  # Speech to text for meeting recordings. Optional, so the default stack downloads no Whisper model:
+  #   docker compose --profile transcription up -d   (with TRANSCRIBER_PROVIDER=whisper in .env)
+  transcriber:
+    profiles: ["transcription"]
+    build: ./transcriber
+    image: construction-agent-demo-transcriber
+    environment:
+      HF_HOME: /models/hf
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-vi}
+      TRANSCRIBER_MAX_SECONDS: ${MEETING_MAX_SECONDS:-3600}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${TRANSCRIBER_PORT:-8300}:8300"
+    volumes:
+      - whisper_cache:/models/hf
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8300/healthz', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -113,3 +137,4 @@ volumes:
   pg_data:
   hf_cache:
   app_data:
+  whisper_cache:

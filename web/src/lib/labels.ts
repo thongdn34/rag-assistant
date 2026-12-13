@@ -59,6 +59,7 @@ export const TOOL_LABELS: Record<string, string> = {
   "project.list_rfis": "Xem danh sách RFI",
   "project.create_rfi": "Tạo RFI",
   "project.get_progress": "Xem tiến độ dự án",
+  "project.get_meeting_minutes": "Xem biên bản họp",
   "project.save_acceptance_record": "Lưu biên bản nghiệm thu",
   "extract.acceptance_record": "Trích xuất biên bản nghiệm thu",
 };
@@ -84,6 +85,7 @@ const ARG_LABELS: Record<string, string> = {
   from_date: "Từ ngày",
   to_date: "Đến ngày",
   reason: "Lý do",
+  meeting_id: "Biên bản",
 };
 
 export const argLabel = (key: string) => ARG_LABELS[key] ?? key;

@@ -7,6 +7,9 @@ x-prod-backend-env: &prod-backend-env
   APP_ENV: prod
   LLM_PROVIDER: anthropic
   EMBEDDINGS_PROVIDER: bge
+  # A public host never stores simulated transcripts by accident: without the transcriber service, an upload
+  # fails with a clear message.
+  TRANSCRIBER_PROVIDER: ${TRANSCRIBER_PROVIDER:-whisper}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
   JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
   CORS_ORIGINS: https://${DOMAIN:?set DOMAIN in .env}
@@ -20,6 +23,10 @@ services:
     restart: always
 
   embedder:
+    ports: !reset []
+    restart: always
+
+  transcriber:
     ports: !reset []
     restart: always
 

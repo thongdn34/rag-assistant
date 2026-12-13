@@ -24,6 +24,7 @@ from app.models.base import Base
 
 PROJECT_STATUSES = ("planning", "in_progress", "on_hold", "completed")
 RFI_STATUSES = ("open", "answered", "closed")
+MEETING_STATUSES = ("processing", "ready", "failed")
 
 
 class Project(Base):
@@ -97,3 +98,34 @@ class AcceptanceRecord(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
     created_at: Mapped[CreatedAt]
+
+
+class Meeting(Base):
+    """A site meeting recording turned into a transcript and minutes. The audio itself is not kept."""
+
+    __tablename__ = "meetings"
+
+    id: Mapped[UuidPk]
+    project_code: Mapped[str] = mapped_column(Text, ForeignKey("projects.code", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(Text)
+    meeting_date: Mapped[date] = mapped_column(Date)
+    filename: Mapped[str] = mapped_column(Text)
+    mime: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(Text)
+    duration_s: Mapped[float | None] = mapped_column(Double)
+    status: Mapped[str] = mapped_column(Text, server_default=text("'processing'"))
+    error: Mapped[str | None] = mapped_column(Text)
+    transcriber: Mapped[str | None] = mapped_column(Text)
+    transcript: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    """`[{start, end, text}]`; text is untrusted."""
+    minutes: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    """`app.meetings.schema.Minutes`."""
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    created_at: Mapped[CreatedAt]
+
+    __table_args__ = (
+        UniqueConstraint("project_code", "sha256", name="uq_meetings_project_code_sha256"),
+        CheckConstraint(in_check("status", MEETING_STATUSES), name="status"),
+    )

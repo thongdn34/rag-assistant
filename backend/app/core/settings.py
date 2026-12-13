@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     demo_max_upload_mb: int = 5
     demo_max_pages: int = 10
     demo_max_uploads: int = 20
+    demo_max_audio_seconds: int = 180
 
     # Model tokens per day across all users (0 = no limit) and an optional webhook for 50/80/100 % alerts.
     daily_token_budget: int = 0
@@ -63,6 +64,11 @@ class Settings(BaseSettings):
     embeddings_provider: Literal["bge", "hash"] = "bge"
     embedder_url: str = "http://localhost:8200"
     embedding_dim: int = 1024
+
+    # Meeting recordings (SPEC §7): `whisper` calls the optional transcriber service, `mock` is offline.
+    transcriber_provider: Literal["mock", "whisper"] = "mock"
+    transcriber_url: str = "http://localhost:8300"
+    meeting_max_seconds: int = 3600
 
     # Learning loop: minimum cosine similarity between the question and an approved skill/experience
     # for it to be injected into the prompt (0.55 suits bge-m3; hash embeddings need a lower value).

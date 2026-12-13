@@ -30,6 +30,7 @@ EXPECTED: dict[str, tuple[frozenset[str], bool, bool]] = {
     "project.list_rfis": (frozenset({E, A}), False, False),
     "project.create_rfi": (frozenset({E, A}), True, True),
     "project.get_progress": (frozenset({E, A}), False, False),
+    "project.get_meeting_minutes": (frozenset({E, A}), False, False),
     "project.save_acceptance_record": (frozenset({E, A}), True, True),
     "extract.acceptance_record": (frozenset({E, A}), False, False),
 }

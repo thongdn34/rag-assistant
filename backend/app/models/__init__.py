@@ -6,7 +6,7 @@ from app.models.chat import Conversation, Message, Run, RunEvent, RunStep
 from app.models.documents import ACL_GROUPS, Chunk, Document, DocumentPage
 from app.models.learning import Experience, Feedback, Skill
 from app.models.org import ROLES, Department, Employee, LeaveBalance, LeaveRequest, Salary, User
-from app.models.projects import AcceptanceRecord, ProgressItem, Project, Rfi
+from app.models.projects import AcceptanceRecord, Meeting, ProgressItem, Project, Rfi
 
 __all__ = [
     "ACL_GROUPS",
@@ -27,6 +27,7 @@ __all__ = [
     "Feedback",
     "LeaveBalance",
     "LeaveRequest",
+    "Meeting",
     "Message",
     "ProgressItem",
     "Project",
