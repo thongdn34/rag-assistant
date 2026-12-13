@@ -1,8 +1,9 @@
-# Threat model: the inputs added in Phase D
+# Threat model: the inputs added after the MVP
 
-Scope: web pages from the ERP, meeting audio, contracts and the chat platform (Microsoft Teams). The baseline
-controls for chat and documents are in the README ("Security notes") and `docs/SPEC.md` §4, §6 and §7. All data in this
-demo is fictional. Update this file when a new input or a new write tool appears.
+Scope: web pages from the ERP, meeting audio, contracts, the chat platform (Microsoft Teams) (Phase D), and stored
+traces, eval cases and learned skills (Phase E). The baseline controls for chat and documents are in the README
+("Security notes") and `docs/SPEC.md` §4, §6 and §7. All data in this demo is fictional. No penetration test or legal
+review has been done. Update this file when a new input or a new write tool appears.
 
 ## What every new input shares
 
@@ -116,6 +117,49 @@ Not covered:
 - Questions, answers, approval values and search results pass through and are stored by Microsoft, under its retention.
 - Whoever controls a mapped Entra account is that app user; the app adds no second check.
 - The map is edited by hand (removing a person needs a config change and restart), and the replay memory is per process.
+
+## Traces and eval cases
+
+User traffic is personal data, and whatever becomes an eval case is committed to a public repository and then decides
+what a change may do.
+
+| Threat | Control |
+|---|---|
+| Personal or confidential text copied from production into the repository | The trace report has no field for text: a sample holds ids, names from fixed lists, counts and flags, with extra fields refused; a case is written by hand from seed data; a test refuses phone numbers, e-mail addresses, ids and names outside the seed in the committed cases |
+| Traffic shaping what the gate expects (a user repeats something until it counts as correct) | No run becomes a case or a baseline by itself; a person writes the expectation, and the change is a reviewed commit |
+| A break of approval, role, ACL or salary rules that nobody notices | `nightly.sh` checks every stored run before the reset and raises the alert; no model is involved |
+| A report that outlives the data it came from | Text-free; deleted after 90 days |
+
+Not covered:
+
+- The checks read what the application itself wrote. Whoever can write to the database can make them pass; they are
+  not tamper evidence.
+- The checks only see what they look for. `salary_leak` matches base salary figures written as digits, not allowances,
+  rounded or spelled-out amounts.
+- Nothing sends the alert anywhere unless `ALERT_WEBHOOK_URL` is set, and nobody is named to read the weekly samples.
+- A run, user id and role in a report are still personal data about who did what, when.
+
+## Learned skills
+
+A skill is model output drawn from a user's run, and once approved it is put into the prompts of others.
+
+| Threat | Control |
+|---|---|
+| A skill that carries instructions, links or personal data into other people's prompts | An admin approves each version; approval refuses tags, links, override phrases, ids, personal data and unlisted tools; approved text cannot be edited; edit and approval lock the row, so what was checked is what is approved |
+| A skill that makes the agent break a rule | Policy and write approval are unchanged by any skill. The replay runs the critical cases with the skill forced in, and a failure on the current real model blocks that content |
+| Replay causing side effects | The draft is offered to the replay's own runs only, every approval is rejected (every write tool needs one), learning is off and the conversations are deleted |
+
+Not covered:
+
+- The lint is a list of patterns and can be worded around. It and the admin are the only checks that happen by
+  themselves: the replay is started by hand and is not required unless `SKILL_EVAL_REQUIRED=true`.
+- No replay has run on a real model. On the mock it only proves that the replay works.
+- The replay says that the critical cases still pass, not that the skill is correct or useful; experiences are not
+  replayed at all.
+- The admin who approves can also edit (which starts a new history) or change the setting, and a row inserted straight
+  into `skill_evals` counts. A changed prompt or tool description does not expire a result.
+- The baseline (`evals/baseline.json`) is a committed file that a developer can edit by hand, and an `LLM_MODEL` set in
+  a server's `.env` is checked by nothing.
 
 ## Not tested against a real model
 
