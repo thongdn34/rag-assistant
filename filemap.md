@@ -87,6 +87,9 @@
 - `backend/scripts/run_evals.py` — golden-set runner (`make eval`): web cases log in → run → SSE → auto approve/reject; Teams cases go to `eval_teams.py`; extract cases upload a seeded scan → `evals/report.{md,json}`; `--base-url`, `--only`, `--golden`, `--reset`; exit 1 on failure, 2 on a setup error
 - `backend/app/evals/checks.py` — invariants on stored runs (`run_checks`: approved writes, role tools, readable citations, salary figures, step limit)
 - `backend/app/evals/sampling.py` — text-free `TraceShape`, three strata, hash-ordered `sample`
+- `backend/app/evals/fingerprint.py` / `baseline.py` — hash of what the model is sent; `evals/baseline.json` model and merge rules
+- `backend/scripts/check_baseline.py` — the CI step; `--accept-unverified "<reason>"` (`make check-baseline`; `make eval-baseline` records a real-model run)
+- `evals/baseline.json` — the last real-model run (today `unverified`: none yet)
 - `backend/scripts/trace_eval.py` — `report --since 26h`: checks + rates + samples → `DATA_DIR/evals/trace-<time>.json`; exit 0/1/2; prunes its reports after 90 days (`make trace-eval`)
 - `backend/scripts/eval_teams.py` — Teams cases: the real `TeamsAdapter` in the runner process with `tests/teams_helpers.py` (signed token, fake connector); refuses a model other than the api's
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
@@ -100,6 +103,7 @@
 - `erp/` — the fictional ERP (`main.py`, standard library only: login, timesheet and material requisition forms with planted page injection and off-site subresources; in-memory entries), Dockerfile
 - `backend/tests/test_run_evals.py` — eval checks: `approval_args`, refusals, sent Teams text, extraction fields
 - `backend/tests/test_eval_cases.py` — lint of the committed cases (tags, expectations, no personal data beyond the seed); `tests/db/test_eval_teams_db.py` runs every Teams case on the mock; `tests/db/test_trace_eval_db.py` plants one break per invariant and checks the report holds no text
+- `backend/tests/test_fingerprint.py`, `test_check_baseline.py` — what changes the fingerprint; each way the gate fails
 - `backend/app/transcription/` — speech to text behind `TRANSCRIBER_PROVIDER`: `base.py` (`Transcriber`, `Transcript`, error messages), `mock.py` (seed sample → its script, else a placeholder line), `whisper.py` (HTTP client of the `transcriber` service), `audio.py` (magic-byte sniffing, WAV duration)
 - `backend/app/meetings/` — meeting minutes: `service.py` (access, register, background processing: transcribe → delete audio → budget → one structured call → code checks; minutes text for the tool), `linking.py` (pure: owner → employee, task → RFI, due date), `schema.py`, `mock.py` (mock minutes responder)
 - `backend/app/teams/` — Microsoft Teams adapter (off unless `TEAMS_ENABLED`): `auth.py` (Bot Framework token, key set cache, `serviceUrl` checks), `service.py` (`TeamsAdapter`: user map, chat runs, approval buttons, message extension), `cards.py` (Adaptive Cards), `connector.py` (bot token + outbound activities through the Teams SDK client), `factory.py` (built from settings)
