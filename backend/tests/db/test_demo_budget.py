@@ -1,25 +1,32 @@
 """Daily token budget inside a run and around failed calls; the alert webhook URL stays out of the logs."""
 
+import asyncio
 import logging
 import threading
 import uuid
 from collections.abc import AsyncIterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
+from langchain_core.messages import AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGenerationChunk
+from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.applications import Starlette
 
 from app.agent import graph
-from app.audit import DAILY_BUDGET_BLOCKED, record_usage
+from app.audit import DAILY_BUDGET_BLOCKED, record_usage, usage_counter
 from app.audit.usage import _post  # pyright: ignore[reportPrivateUsage]
 from app.core.logging import configure_logging
 from app.core.security import create_service_token
 from app.core.settings import get_settings
 from app.extraction.service import extract_acceptance_record
-from app.llm.structured import LLMError, StructuredRequest, StructuredResult
+from app.llm.chat import ChatModel
+from app.llm.mock_chat import MockChatModel
+from app.llm.structured import LLMError, StructuredRequest, StructuredResult, generate_structured
 from app.models import AuditLog, Document, DocumentPage, LlmUsage, Message, Rfi, RunStep
 from app.policy import UserContext
 from tests.db.agent_harness import ServiceFactory, _resume, _run  # pyright: ignore[reportPrivateUsage]
@@ -146,6 +153,62 @@ async def test_a_failed_extraction_is_still_counted(
         assert await _used(s) == 46_000
         await s.delete(await s.get_one(Document, document.id))
         await s.commit()
+
+
+class _Answer(BaseModel):
+    value: str
+
+
+class _Hanging:
+    async def generate(self, request: StructuredRequest) -> StructuredResult:  # type: ignore[type-arg]
+        await asyncio.sleep(30)
+        raise AssertionError("cancelled before this")
+
+
+async def test_a_timed_out_reflection_call_is_committed(
+    sessionmaker: async_sessionmaker[AsyncSession], session: AsyncSession, budget: None
+) -> None:
+    """The reflection timeout cancels the call; the count must still reach the database."""
+    call = generate_structured(
+        model="light",
+        system="s" * 300,
+        user="u" * 600,
+        schema=_Answer,
+        llm=_Hanging(),
+        on_usage=usage_counter(sessionmaker),
+    )
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(call, timeout=0.1)
+    assert await _used(session) == 300
+
+
+_STALLED = asyncio.Event()
+
+
+class _StallingModel(MockChatModel):
+    """Streams some text, then never finishes."""
+
+    async def _astream(
+        self, messages: list[BaseMessage], *args: Any, **kwargs: Any
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        yield ChatGenerationChunk(message=AIMessageChunk(content="Đang trả lời " * 20))
+        _STALLED.set()
+        await asyncio.sleep(30)
+
+
+async def test_a_turn_cancelled_by_shutdown_is_counted(
+    make_service: ServiceFactory,
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    budget: None,
+) -> None:
+    _STALLED.clear()
+    service = make_service()
+    service.deps.chat = ChatModel(model=_StallingModel(), model_id="mock")
+    await service.start_run(users["an.nguyen"], "Quy định về bê tông móng?")
+    await asyncio.wait_for(_STALLED.wait(), timeout=10)
+    await service.aclose()
+    assert await _used(session) > 0
 
 
 async def test_extract_tool_refuses_when_the_budget_is_spent(
