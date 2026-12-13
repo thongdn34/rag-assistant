@@ -19,10 +19,10 @@ everything.
 | Agent steps and their arguments | `run_steps` | admin | `RETENTION_CHAT_DAYS` |
 | Agent working state, unredacted tool results included | schema `langgraph` | operator | `RETENTION_CHECKPOINT_DAYS`, `RETENTION_CHAT_DAYS` |
 | Run totals: who, when, tokens, cost, status | `runs` | admin | kept |
-| Ratings and comments | `feedback` | admin | `RETENTION_CHAT_DAYS` |
+| Ratings and comments | `feedback` | operator; admin sees counts, and the experiences drafted from comments | `RETENTION_CHAT_DAYS` |
 | Audit trail: who did what, redacted arguments (names looked up, RFI texts, approval comments) | `audit_log` | admin | `RETENTION_AUDIT_DAYS` |
 | Tokens per day, no person | `llm_usage` | operator | kept |
-| Accounts, roles, projects, directory ids, last sign-in | `users` | admin, operator | kept |
+| Accounts, roles, projects, directory ids, last sign-in | `users` | the user (own profile); operator (`manage_users list`, access review) | kept |
 | Web sessions of company sign-on (hash of the cookie, user, times) | `auth_sessions` | operator | when expired |
 | Staff, departments, contacts | `employees`, `departments` | `hr.directory` (phone numbers for HR and admin) | kept |
 | Salaries and allowances | `salaries` | HR and admin | kept |
