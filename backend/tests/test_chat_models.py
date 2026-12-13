@@ -1,5 +1,7 @@
 """Chat models: the deterministic mock (scripts, streaming, usage) and the Anthropic path (fake HTTP)."""
 
+import asyncio
+import contextlib
 import json
 import uuid
 from collections.abc import Sequence
@@ -325,6 +327,44 @@ async def test_anthropic_gives_up_after_retries() -> None:
         await stream_turn(chat.model, [_system(), HumanMessage("Bê tông móng?")], tools=TOOLS)
     await http.aclose()
     assert len(fake.requests) == CHAT_MAX_RETRIES + 1
+
+
+async def _turn_usage(handler: Any, *, cancel_after: float | None = None) -> list[int]:
+    """What one turn over a fake transport reports to `on_usage`."""
+    counted: list[int] = []
+
+    async def on_usage(tokens: int) -> None:
+        counted.append(tokens)
+
+    http = anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handler))
+    chat = create_chat_model(_anthropic_settings(), http_async_client=http)
+    turn = stream_turn(chat.model, [_system(), HumanMessage("x" * 300)], tools=TOOLS, on_usage=on_usage)
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(turn, cancel_after)
+    await http.aclose()
+    return counted
+
+
+async def test_turn_usage_is_reported_when_the_stream_breaks_or_is_cancelled() -> None:
+    fake = FakeAnthropic(failures=0)
+    assert await _turn_usage(fake.handler) == [321 + 57]
+
+    # The stream ends in an error after some text: billed, but the usage never arrives.
+    until_text = ANTHROPIC_STREAM.split(b"event: content_block_stop")[0]
+    error = {"type": "error", "error": {"type": "overloaded_error", "message": "overloaded"}}
+    broken = until_text + _sse(error)
+    stream = {"content-type": "text/event-stream"}
+    [estimate] = await _turn_usage(lambda r: httpx2.Response(200, headers=stream, content=broken))
+    assert estimate > 100  # at least the 300-character question
+
+    async def hang(request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(30)
+        raise AssertionError("cancelled before this")
+
+    [estimate] = await _turn_usage(hang, cancel_after=0.2)
+    assert estimate > 100
+
+    assert await _turn_usage(FakeAnthropic(failures=10).handler) == []  # refused: the model never ran
 
 
 def _scripted(content: dict[str, Any], status: str = "success") -> Any:

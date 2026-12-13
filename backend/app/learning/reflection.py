@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.audit import daily_budget_spent, record_usage
+from app.audit import daily_budget_spent, usage_counter
 from app.core.logging import get_logger
 from app.embeddings import Embeddings
 from app.learning.retrieval import cosine_distance, embed_passage, skill_text
@@ -313,10 +313,8 @@ async def reflect(
         schema=ReflectionResult,
         context={"run_id": str(record.run_id), "tools": ",".join(step.tool for step in record.steps)},
         llm=llm,
+        on_usage=usage_counter(session_factory),
     )
-    async with session_factory() as session:
-        await record_usage(session, result.tokens_in + result.tokens_out)
-        await session.commit()
     value = result.value
     name = _clip(value.name, 120)
     steps_md = value.steps_md.strip()

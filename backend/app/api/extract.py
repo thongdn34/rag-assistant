@@ -18,7 +18,6 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.graph import DAILY_BUDGET_BLOCKED
 from app.api.deps import CurrentUser, DbSession
 from app.api.documents import (
     MAX_UPLOAD_BYTES,
@@ -28,7 +27,7 @@ from app.api.documents import (
     spool_upload,
 )
 from app.api.limits import limit_upload
-from app.audit import daily_budget_spent
+from app.audit import DAILY_BUDGET_BLOCKED, daily_budget_spent
 from app.audit import record as audit_record
 from app.core.errors import AccessDenied, Conflict, DomainError, InvalidInput, NotFound
 from app.core.settings import get_settings

@@ -4,6 +4,7 @@
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime
 
 import httpx
@@ -19,6 +20,7 @@ from app.models import LlmUsage
 log = get_logger(__name__)
 
 ALERT_PERCENTS = (50, 80, 100)
+DAILY_BUDGET_BLOCKED = "Bản demo đã dùng hết hạn mức mô hình hôm nay; vui lòng quay lại vào ngày mai."
 _alert_tasks: set[asyncio.Task[None]] = set()
 
 
@@ -57,6 +59,20 @@ async def record_usage(session: AsyncSession, tokens: int) -> None:
     for percent in crossed_percents(total - tokens, total, budget):
         log.warning("token_budget_alert", percent=percent, used=total, budget=budget, day=day.isoformat())
         _send_alert(f"MHC demo: {percent}% of the daily token budget used ({total}/{budget}, {day}).")
+
+
+def usage_counter(new_session: Callable[[], AsyncSession]) -> Callable[[int], Awaitable[None]]:
+    """Counts model tokens in a transaction of its own, so that a rollback by the caller (a failed or
+    cancelled request) cannot undo what was already billed."""
+
+    async def count(tokens: int) -> None:
+        if get_settings().daily_token_budget <= 0 or tokens <= 0:
+            return
+        async with new_session() as session:
+            await record_usage(session, tokens)
+            await session.commit()
+
+    return count
 
 
 def _send_alert(text: str) -> None:

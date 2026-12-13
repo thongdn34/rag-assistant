@@ -12,14 +12,18 @@ Providers (`LLM_PROVIDER`):
 
 `stream_turn(...)` binds the tool catalog (Anthropic tool format: `name`, `description`,
 `input_schema`), streams text chunks to a callback and returns the final `AIMessage` with its tool calls
-and token usage.
+and token usage. Billed tokens reach `on_usage` also when the stream breaks or is cancelled; Anthropic
+reports usage only at the end of a stream, so those are estimated.
 """
 
+import asyncio
+import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import anthropic
+import httpx2
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, message_chunk_to_message
@@ -29,7 +33,7 @@ from pydantic import SecretStr
 from app.core.logging import get_logger
 from app.core.settings import Settings, get_settings
 from app.llm.mock_chat import MockChatModel
-from app.llm.structured import MOCK_MODEL_ID, LLMError
+from app.llm.structured import MOCK_MODEL_ID, LLMError, UsageSink, estimate_tokens, report_usage
 
 log = get_logger(__name__)
 
@@ -99,6 +103,30 @@ def _bind(
     return model.bind_tools([dict(tool) for tool in tools], tool_choice=choice)
 
 
+def _estimate_interrupted(
+    messages: Sequence[BaseMessage],
+    tools: Sequence[ToolDefinition],
+    partial: AIMessageChunk | None,
+    error: BaseException,
+) -> int:
+    """Tokens a turn that did not finish was probably billed for; 0 when the model never ran (refused
+    request, no connection)."""
+    maybe_sent = isinstance(
+        error,
+        asyncio.CancelledError
+        | anthropic.APITimeoutError
+        | httpx2.ReadTimeout
+        | httpx2.ReadError
+        | httpx2.RemoteProtocolError,
+    )
+    if partial is None and not maybe_sent:
+        return 0
+    sent = [str(message.content) for message in messages]
+    sent.append(json.dumps([dict(tool) for tool in tools], ensure_ascii=False))
+    received = "" if partial is None else f"{partial.content}{partial.tool_call_chunks}"
+    return estimate_tokens(*sent, received)
+
+
 async def stream_turn(
     model: BaseChatModel,
     messages: Sequence[BaseMessage],
@@ -106,17 +134,22 @@ async def stream_turn(
     tools: Sequence[ToolDefinition] = (),
     allow_tools: bool = True,
     on_text: TextCallback | None = None,
+    on_usage: UsageSink | None = None,
 ) -> TurnResult:
     """One LLM call: stream text deltas to `on_text`, return the merged message and token usage."""
     runnable = _bind(model, tools, allow_tools)
     merged: AIMessageChunk | None = None
-    async for chunk in runnable.astream(list(messages)):
-        if not isinstance(chunk, AIMessageChunk):
-            continue
-        text = str(chunk.text)
-        if text and on_text is not None:
-            await on_text(text)
-        merged = chunk if merged is None else merged + chunk
+    try:
+        async for chunk in runnable.astream(list(messages)):
+            if not isinstance(chunk, AIMessageChunk):
+                continue
+            merged = chunk if merged is None else merged + chunk
+            text = str(chunk.text)
+            if text and on_text is not None:
+                await on_text(text)
+    except BaseException as exc:
+        await report_usage(on_usage, _estimate_interrupted(messages, tools, merged, exc))
+        raise
     if merged is None:
         raise LLMError("the model returned an empty stream")
     final = message_chunk_to_message(merged)
@@ -134,6 +167,8 @@ async def stream_turn(
         update: dict[str, Any] = {"tool_calls": [], "invalid_tool_calls": [], "content": content}
         final = final.model_copy(update=update)
     usage = final.usage_metadata
+    if usage:
+        await report_usage(on_usage, int(usage["input_tokens"]) + int(usage["output_tokens"]))
     stop_reason = final.response_metadata.get("stop_reason")
     return TurnResult(
         message=final,
