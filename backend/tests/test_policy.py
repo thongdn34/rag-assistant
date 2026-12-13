@@ -21,6 +21,7 @@ E, H, A = "engineer", "hr", "admin"
 EXPECTED: dict[str, tuple[frozenset[str], bool, bool]] = {
     "docs.search": (frozenset({E, H, A}), False, False),
     "docs.get_page": (frozenset({E, H, A}), False, False),
+    "docs.compare_contract": (frozenset({E, A}), False, False),
     "hr.directory": (frozenset({E, H, A}), False, False),
     "hr.my_leave_balance": (frozenset({E, H, A}), False, False),
     "hr.submit_leave_request": (frozenset({E, H, A}), True, True),

@@ -35,7 +35,7 @@ class ManifestDocument(BaseModel):
     file: str
     title: str
     project_code: str | None
-    doc_type: Literal["spec", "method_statement", "policy", "plan", "notice"]
+    doc_type: Literal["spec", "method_statement", "policy", "plan", "notice", "contract", "contract_template"]
     acl_group: str
 
 

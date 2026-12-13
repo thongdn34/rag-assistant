@@ -176,7 +176,7 @@ Left for the owner:
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
 | 26 | Browser agent on a fake ERP (Playwright): drafts timesheet or requisition entries, submits only after approval of the exact values, records each run | heavy | — | todo |
-| 27 | Contract compare: clause-level diff of a subcontract against the template, flagged deviations with citations | careful | — | todo |
+| 27 | Contract compare: clause-level diff of a subcontract against the template, flagged deviations with citations | careful | — | done |
 | 28 | Meeting audio → minutes (faster-whisper), action items linked to people and RFIs | careful | — | todo |
 | 29 | Teams adapter (bot + message extension) using the same API and approvals | heavy | — | todo |
 | 30 | Eval cases for every new feature, including injection through web pages, contracts and transcripts | medium | 26–29 | todo |

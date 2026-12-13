@@ -39,6 +39,8 @@ export const DOC_TYPE_LABELS: Record<string, string> = {
   notice: "Thông báo",
   plan: "Kế hoạch",
   acceptance_record: "Biên bản nghiệm thu",
+  contract: "Hợp đồng thầu phụ",
+  contract_template: "Mẫu hợp đồng",
   other: "Khác",
 };
 
@@ -48,6 +50,7 @@ export const docTypeLabel = (type: string) => DOC_TYPE_LABELS[type] ?? type;
 export const TOOL_LABELS: Record<string, string> = {
   "docs.search": "Tìm kiếm tài liệu",
   "docs.get_page": "Xem trang tài liệu",
+  "docs.compare_contract": "So sánh hợp đồng với mẫu",
   "hr.directory": "Tra cứu danh bạ nhân viên",
   "hr.my_leave_balance": "Xem số ngày phép còn lại",
   "hr.submit_leave_request": "Gửi đơn xin nghỉ phép",
@@ -66,6 +69,7 @@ export const toolLabel = (tool: string) => TOOL_LABELS[tool] ?? tool;
 export function toolActivity(tool: string): string {
   if (tool === "docs.search") return "Đang tìm kiếm tài liệu…";
   if (tool === "docs.get_page") return "Đang đọc tài liệu…";
+  if (tool === "docs.compare_contract") return "Đang so sánh hợp đồng…";
   if (tool.startsWith("project.")) return "Đang tra cứu dữ liệu dự án…";
   if (tool.startsWith("hr.")) return "Đang tra cứu dữ liệu nhân sự…";
   if (tool.startsWith("extract.")) return "Đang trích xuất biên bản…";

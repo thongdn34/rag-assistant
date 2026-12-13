@@ -164,6 +164,10 @@ def tool_summary(tool: str, result: McpResult) -> str:
         return f"{len(hits)} đoạn tài liệu; đầu tiên: {first.get('title')} (tr. {first.get('page_no')})"
     if tool == "docs.get_page":
         return f"{data.get('title')}, trang {data.get('page_no')}"
+    if tool == "docs.compare_contract":
+        findings = records(data.get("findings"))
+        high = sum(1 for item in findings if item.get("severity") == "high")
+        return f"{len(findings)} điểm khác biệt so với mẫu ({high} mức cao)"
     if tool in ("hr.directory", "hr.get_salary"):
         return f"{len(data.get('employees') or [])} nhân viên"
     if tool == "hr.my_leave_balance":
@@ -200,7 +204,7 @@ def collect_hits(tool: str, result: McpResult) -> list[Hit]:
     if not result.ok:
         return []
     data = result.data
-    if tool == "docs.search":
+    if tool in ("docs.search", "docs.compare_contract"):
         return [
             Hit(
                 document_id=str(item["document_id"]),

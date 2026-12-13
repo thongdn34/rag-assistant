@@ -9,6 +9,7 @@ _ENGINEER_TOOLS: frozenset[str] = frozenset(
     {
         "docs.search",
         "docs.get_page",
+        "docs.compare_contract",
         "project.get_project",
         "project.list_rfis",
         "project.get_progress",

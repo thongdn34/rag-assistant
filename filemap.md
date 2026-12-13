@@ -49,7 +49,7 @@
 - `backend/app/api/extract.py` — `POST /extract/acceptance-record` (sync ingest + extraction) and `…/{document_id}/save` (SPEC §7), audited with `source="api"`
 - `backend/app/llm/structured.py` — `generate_structured(model=main|light, system, user, schema)` → `StructuredResult` (value, tokens, model); Anthropic structured outputs (`messages.parse`) or mock responders registered per schema
 - `backend/app/mcp_servers/common.py` — `ToolServer` (FastMCP capturing raw call arguments), `ToolRunner` (bearer auth from the request → `check_tool` → approval claim bound to the tool and the exact arguments → handler → audit), result/error shapes, name mapping, transport security
-- `backend/app/mcp_servers/{docs,hr,project,extract}.py` — the four FastMCP servers and their LLM-facing tool descriptions
+- `backend/app/mcp_servers/{docs,hr,project,extract}.py` — the four FastMCP servers and their LLM-facing tool descriptions (`docs` also serves `compare_contract`)
 - `backend/app/agent/graph.py` — LangGraph `StateGraph` (SPEC §8): `guard` (user, budget) → `load_context` (history, profile, learning hook) → `agent` (streamed LLM turn) ⇄ `approval_gate` (`interrupt()` per write call) → `tools` (policy, MCP call, events, steps, hits) → `verify` (one citation repair) → `respond`; `AgentState`, `AgentDeps`
 - `backend/app/agent/service.py` — `AgentService`: start/resume runs as background tasks (registry), run row accounting (steps, tokens, cost, latency), `approval.required`/`approval.resolved`, orphan recovery, inline reflection (`after_run`, 20 s timeout) → `learning.proposed` before `run.completed`
 - `backend/app/agent/tools.py` — LLM tool names (`docs__search` ↔ `docs.search`), cached MCP catalog, `McpToolClient` (one streamable-HTTP session + bearer token per call; injectable transport)
@@ -81,6 +81,8 @@
 - `backend/scripts/admin_cli.py` — `python -m scripts.admin_cli skills|approve-skill <id>|reject-skill <id>|experiences|approve-experience <id>|metrics|costs|runs`: admin API from the terminal (logs in as `minh.le`)
 - `backend/scripts/run_evals.py` — golden-set runner (`make eval`): per case login → run → SSE → auto approve/reject → checks (tools, denials, citations, text, steps, approvals) → `evals/report.{md,json}`; `--base-url`, `--only`, `--reset`; exit 1 on failure
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
+- `backend/app/contracts/` — contract comparison (`docs.compare_contract`): `segment.py` (clause split + pairing, pure), `service.py` (ACL, admin-uploaded company template, budget, one judgement call, reporting rule, fenced result + citation hits), `schema.py`, `mock.py`
+- `backend/tests/test_contract_segment.py`, `backend/tests/db/test_contract_db.py` — segmentation/pairing on the seed contracts; ACL, budget, injection and the agent path
 - `backend/app/extraction/schema.py` — `AcceptanceRecord` / `Participant` (ground truth + saved record), `RecordReading` + `FieldConfidences` + `AcceptanceExtraction` (LLM output schema), `AcceptanceRecordDraft` / `ExtractionResult` (API result)
 - `backend/app/extraction/checks.py` — pure post-checks: diacritic-insensitive OCR-tolerant `fuzzy_contains`, `parse_date`, `date_in_text`, `result_in_text`
 - `backend/app/extraction/mock.py` — mock responder: seed scan (or its text original) sha256 → ground truth, 0.95 confidences (002 `location` 0.65)

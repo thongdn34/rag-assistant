@@ -43,6 +43,7 @@ TOOLS: dict[str, ToolSpec] = {
     for spec in (
         _spec("docs.search", "Tìm kiếm tài liệu"),
         _spec("docs.get_page", "Xem trang tài liệu"),
+        _spec("docs.compare_contract", "So sánh hợp đồng với mẫu"),
         _spec("hr.directory", "Tra cứu danh bạ nhân viên"),
         _spec("hr.my_leave_balance", "Xem số ngày phép còn lại"),
         _spec("hr.submit_leave_request", "Gửi đơn xin nghỉ phép", write=True, requires_approval=True),
