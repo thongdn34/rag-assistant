@@ -4,7 +4,7 @@
 - `docs/SPEC.md` — specification: goals, architecture, data model, policy, API/SSE contract, UI, demo scenarios
 - `docs/PLAN.md` — task list with status
 - `docs/THREAT_MODEL.md` — inputs added in Phase D (ERP pages, meeting audio, contracts, Teams): controls and what is not covered
-- `Makefile` — up/down/logs/migrate/seed/eval/reset-demo (Docker), test/lint/typecheck/fmt/dev-* (local uv + pnpm) and test-browser (Chromium in a container)
+- `Makefile` — up/down/logs/migrate/seed/eval/reset-demo (Docker), test/lint/typecheck/fmt/dev-* (local uv + pnpm), test-browser (Chromium in a container) and test-transcriber (the decoder in its container)
 - `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web, the fake `erp`, the `browser` agent and the optional `transcriber` (profile `transcription`); internal networks `erp_net`, `browser_net`; volumes `pg_data`, `hf_cache`, `app_data`, `whisper_cache`; `data/seed` mounted read-only at `/seed` (`SEED_DIR`) in api/mcp
 - `.env.example` — every env var with safe defaults (copy to `.env`; compose overrides in-network URLs)
 - `backend/` — uv project (Python 3.12), one image for the api and mcp processes
@@ -85,7 +85,7 @@
 - `backend/scripts/admin_cli.py` — `python -m scripts.admin_cli skills|approve-skill <id>|reject-skill <id>|experiences|approve-experience <id>|metrics|costs|runs`: admin API from the terminal (logs in as `minh.le`)
 - `backend/scripts/run_evals.py` — golden-set runner (`make eval`): per case login → run → SSE → auto approve/reject → checks (tools, denials, citations, text, steps, approvals) → `evals/report.{md,json}`; `--base-url`, `--only`, `--reset`; exit 1 on failure
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
-- `backend/app/contracts/` — contract comparison (`docs.compare_contract`): `segment.py` (clause split + pairing, pure), `service.py` (ACL, admin-uploaded company template, budget, one judgement call, reporting rule, fenced result + citation hits), `schema.py`, `mock.py`
+- `backend/app/contracts/` — contract comparison (`docs.compare_contract`): `segment.py` (clause split, pairing and the annex/signature passages that are not compared; pure), `service.py` (ACL, admin-uploaded company template, budget, one judgement call, reporting rule, fenced result + citation hits), `schema.py`, `mock.py`
 - `backend/tests/test_contract_segment.py`, `backend/tests/db/test_contract_db.py` — segmentation/pairing on the seed contracts; ACL, budget, injection and the agent path
 - `backend/app/erp/` — the api side of the browser agent: `entries.py` (form fields, validation, `entry_sha256`), `client.py` (one-use signed grant + HTTP call to the browser service), `service.py` (draft, submit, single-use draft claim, screenshot, fenced page text)
 - `backend/app/models/erp.py` — `erp_runs` (every browser run: values, steps, refused requests, screenshot, approval)
@@ -106,6 +106,7 @@
 - `backend/app/extraction/checks.py` — pure post-checks: diacritic-insensitive OCR-tolerant `fuzzy_contains`, `parse_date`, `date_in_text`, `result_in_text`
 - `backend/app/extraction/mock.py` — mock responder: seed scan (or its text original) sha256 → ground truth, 0.95 confidences (002 `location` 0.65)
 - `backend/app/extraction/service.py` — `extract_acceptance_record` (fenced pages → light model → post-checks/warnings), `save_acceptance_record` (shared by REST and MCP), `readable_document`
+- `backend/tests/test_repo_config.py` — no project pins `exclude-newer` (it would hide updates from Dependabot)
 - `backend/tests/test_generate_docs.py` — manifest, ground truth, text-layer and determinism checks for `data/seed` (found via `SEED_DIR`, the repo checkout or `/seed`)
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
@@ -120,7 +121,7 @@
 - `backend/tests/test_chat_models.py` / `test_agent_citations.py` / `test_agent_prompts.py` — mock chat scripts + Anthropic chat path over a fake HTTP transport, citation parsing/rewriting, tool-name mapping and prompt rendering
 - `backend/tests/test_learning.py` — reflection eligibility, transcript fencing, mock reflection/experience responders, tool cleanup, steps diff
 - `embedder/` — `main.py` FastAPI bge-m3 service (`POST /embed`, `GET /healthz`), CPU-torch pyproject, Dockerfile
-- `transcriber/` — `main.py` FastAPI faster-whisper service (`POST /transcribe`, `GET /healthz`; bounded decoding, demuxer by magic bytes), CPU int8 pyproject, Dockerfile
+- `transcriber/` — `main.py` FastAPI faster-whisper service (`POST /transcribe`, `GET /healthz`; bounded decoding, demuxer by magic bytes, damaged packets skipped), CPU int8 pyproject, Dockerfile; `tests/` decoder tests against damaged and hostile files (`make test-transcriber`)
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
 - `web/next.config.ts` — standalone output, `cacheComponents: false` (client-rendered portal), Tailwind turbopack loader
 - `web/src/app/` — `layout.tsx` (Inter + vi subset, `lang="vi"`), `providers.tsx` (next-themes, QueryClient, AuthProvider, Tooltip, sonner Toaster), `globals.css` (design tokens light/dark incl. `--warning`/`--chart-bar`, focus ring, `.markdown`), `page.tsx` (redirect to `/chat`)

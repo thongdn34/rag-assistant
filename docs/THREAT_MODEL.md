@@ -46,8 +46,9 @@ The file and everything said in it are untrusted. The seeded recording contains 
 
 | Threat | Control |
 |---|---|
-| Crafted file aimed at the decoder | Type sniffed from magic bytes, demuxer fixed from them (no playlists or URLs); 25 MB and duration limits; the decoder runs in its own non-root container and writes nothing to disk |
-| Flooding or cost abuse | Upload rate limit; one recording in processing per user, also under concurrent requests; daily token budget; public demo caps on size, length and count |
+| Crafted file aimed at the decoder | Type sniffed from magic bytes, demuxer fixed from them (no playlists or URLs); 25 MB and duration limits; the decoder runs in its own non-root container and writes nothing to disk; its tests run against damaged and hostile files in that image |
+| A damaged spot that silently cuts the recording short | Damaged packets are skipped and decoding goes on; a file with more than 300 of them is refused |
+| Flooding or cost abuse | Upload rate limit; one recording in processing per user, also under concurrent requests; daily token budget, counted as soon as the model has answered, whatever happens to the minutes; public demo caps on size, length and count |
 | Spoken instructions to the assistant | One structured model call without tools over the fenced transcript; the pipeline can write only the meeting record; acting on an item goes through chat and approval |
 | Invented or misattributed items | Code drops owners and due phrases that are not in the transcript, leaves ambiguous names unlinked, and links RFIs only by a spoken number or a matching title |
 | Another project's meeting | `engineer` and `admin` only, project access checked on upload, read and in the tool; unreadable meetings are 404 and audited |
@@ -58,6 +59,10 @@ Not covered:
 - The summary and the text of decisions and tasks are model output. Code does not check them against the transcript,
   so speech (or a transcription error) can put a false statement into the minutes. There is no review or sign-off step.
 - No speaker identification, and no record that participants agreed to be recorded.
+- What a skipped packet held is lost and the minutes do not say so (the transcriber only logs the count); 300
+  packets are several seconds. Damage in a WebM file can cost a whole cluster (about 5 s).
+- A model call that ends in a refusal or in a truncated or invalid answer is billed but not counted towards the
+  daily budget (minutes and contract comparison).
 - Transcripts are stored unredacted, with no retention period.
 - The `transcriber` container is on the default network (it downloads its model), so a decoder exploit there would
   have network access. It has no authentication of its own; its port is bound to localhost and unpublished in
@@ -73,15 +78,19 @@ The contract is written by the other party. The seeded subcontract contains an i
 |---|---|
 | Text that talks a deviation away | Code pairs the clauses; a missing or added clause or a changed figure (heading included) is a finding whatever the model says |
 | A difference hidden by layout: an amount at the start of a wrapped line, text on the heading line, a long clause | Only the clause's own sub-numbers are ignored; headings are compared; a clause is judged whole or reported for manual review |
+| Terms placed after a `PHỤ LỤC` or `ĐẠI DIỆN` line, which ends the clause | Every passage outside the clauses that the other document does not have word for word is listed in the result as not compared, with its pages; code also writes the count into the step the user sees |
+| A long contract of unlike clauses, to stall the tool server | Pairing runs off the event loop and reads at most the first 4,000 characters of a body |
 | A sentence repeated on every page to pass as a footer | Digits are compared exactly; repeated lines the template lacks are listed in the result as not compared |
 | Replacing the yardstick | The default template is the newest company-wide one uploaded by an admin; a chosen template must have the template type, is named in the result and is flagged when it is not such a one |
 | Reading a document the user may not read | Document ACL on both sides; `engineer` and `admin` only; read-only tool |
 
 Not covered:
 
-- The preamble (parties, value), annexes and signature blocks are not compared.
-- A line starting with `PHỤ LỤC` or `ĐẠI DIỆN` in capitals ends the current clause; text after it, up to the next
-  heading, is ignored without a notice.
+- The preamble (parties, value) is not compared. Annexes and signature blocks are only matched word for word:
+  the differing ones are listed for a person to read and get no judgement or severity. One that is identical but
+  moved elsewhere counts as the same.
+- The text of what was not compared reaches the user through the model's answer; code guarantees only the count
+  in the trace step.
 - A change of wording only (no figure), or a figure written in words, depends on the model's judgement, which text in
   the contract may influence.
 - The comparison reads the extracted text. An image on a page that has a text layer is not read, a text layer may
