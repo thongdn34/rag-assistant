@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.cost import BUDGET_TZ
+from app.core.sql import among
 from app.evals.cases import Stratum
 from app.evals.checks import Window, runs_in
 from app.models import Document, Feedback, Message, Run, RunEvent, User
@@ -170,7 +171,7 @@ async def sample(
     """Up to `per_stratum` shapes of each stratum; a run belongs to the first stratum that fits."""
     every = set(await session.scalars(runs_in(window)))
     negative = await _negative_runs(session, window)
-    existing = set(await session.scalars(select(Run.id).where(Run.id.in_(violating))))
+    existing = set(await session.scalars(select(Run.id).where(among(Run.id, violating))))
     members: dict[Stratum, set[uuid.UUID]] = {
         "violation": existing,
         "negative": negative - existing,

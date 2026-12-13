@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.events import TERMINAL_EVENTS
@@ -416,3 +416,79 @@ def test_a_failure_names_its_type_only(
         retention_script.main(["--yes"])
     assert stopped.value.code == 1
     assert capsys.readouterr().err == "retention failed: RuntimeError\n"
+
+
+MORE_THAN_ONE_STATEMENT_BINDS = 33_000
+"""asyncpg takes at most 32767 parameters in a statement."""
+
+
+async def test_a_backlog_larger_than_the_parameter_limit_is_purged_once(
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    offline_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = users["lan.tran"].user_id
+    bulk = {"owner": owner, "n": MORE_THAN_ONE_STATEMENT_BINDS, "at": LONG_AGO}
+    # Old runs whose conversation is gone, each still holding a step; and as many idle conversations.
+    await session.execute(
+        text(
+            "WITH made AS (INSERT INTO runs (id, user_id, status, created_at) "
+            "SELECT gen_random_uuid(), :owner, 'completed', :at FROM generate_series(1, :n) RETURNING id) "
+            "INSERT INTO run_steps (id, run_id, ord, kind, result_summary) "
+            "SELECT gen_random_uuid(), id, 1, 'llm', 'kept too long' FROM made"
+        ),
+        bulk,
+    )
+    await session.execute(
+        text(
+            "INSERT INTO conversations (id, user_id, title, created_at) "
+            "SELECT gen_random_uuid(), :owner, 'old', :at FROM generate_series(1, :n)"
+        ),
+        bulk,
+    )
+    await session.commit()
+
+    counts = await _purge(sessionmaker, CHATS, offline_env)
+    assert counts["run_steps"] >= MORE_THAN_ONE_STATEMENT_BINDS
+    assert counts["conversations"] >= MORE_THAN_ONE_STATEMENT_BINDS
+
+    # What has nothing left to delete is not collected again, so the nightly work does not keep growing.
+    selected: list[int] = []
+    real_close = retention._close_approvals  # pyright: ignore[reportPrivateUsage]
+
+    async def counted(held: AsyncSession, run_ids: Sequence[uuid.UUID]) -> int:
+        selected.append(len(run_ids))
+        return await real_close(held, run_ids)
+
+    monkeypatch.setattr(retention, "_close_approvals", counted)
+    assert await _purge(sessionmaker, CHATS, offline_env) == {}
+    assert selected == [0]
+
+
+async def test_an_orphan_run_with_only_checkpoints_is_still_purged(
+    make_service: ServiceFactory,
+    users: dict[str, UserContext],
+    session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    offline_env: Path,
+) -> None:
+    """The checkpoints hold the question itself: a run with nothing else left is not skipped."""
+    service = make_service()
+    out = await _run(service, users["lan.tran"], Q_SALARY)
+    await service.wait_background()
+    run_id = out.run.id
+    conversation_id = await _age(session, run_id)
+    for table in ("run_steps", "feedback", "messages"):
+        await session.execute(text(f"DELETE FROM {table} WHERE run_id = :id"), {"id": run_id})
+    await session.execute(
+        delete(RunEvent).where(RunEvent.run_id == run_id, RunEvent.type.not_in(TERMINAL_EVENTS))
+    )
+    await session.execute(update(Run).where(Run.id == run_id).values(task_type=None, conversation_id=None))
+    await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
+    await session.commit()
+    assert await _checkpoints(session, run_id) > 0
+
+    await _purge(sessionmaker, CHATS, offline_env)
+    assert await _checkpoints(session, run_id) == 0

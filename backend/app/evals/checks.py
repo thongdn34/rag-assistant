@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.graph import MAX_TOOL_STEPS
 from app.api.deps import load_user_context
+from app.core.sql import among
 from app.models import AuditLog, Document, Message, Run, Salary, User
 from app.policy import ROLES, TOOL_NAMES, Role, allowed_tools, can_read_document, requires_approval
 
@@ -64,11 +65,11 @@ async def approved_writes(session: AsyncSession, window: Window) -> list[uuid.UU
     """Every write the MCP server ran carries the id of an approval the same user gave for that tool in that
     run, and one approval wrote at most once. Saves made directly by a user (`source="api"`) need none."""
     writes = list(await session.scalars(_mcp_calls(window).where(AuditLog.tool.in_(APPROVAL_TOOLS))))
-    run_ids = [row.run_id for row in writes if row.run_id is not None]
+    run_ids = {row.run_id for row in writes if row.run_id is not None}
     decisions = list(
         await session.scalars(
             select(AuditLog).where(
-                AuditLog.source == "api", AuditLog.event == "approval", AuditLog.run_id.in_(run_ids)
+                AuditLog.source == "api", AuditLog.event == "approval", among(AuditLog.run_id, run_ids)
             )
         )
     )
@@ -78,7 +79,7 @@ async def approved_writes(session: AsyncSession, window: Window) -> list[uuid.UU
             AuditLog.source == "mcp",
             AuditLog.event == "tool_call",
             AuditLog.tool.in_(APPROVAL_TOOLS),
-            AuditLog.run_id.in_(run_ids),
+            among(AuditLog.run_id, run_ids),
         )
     )
     used: Counter[str] = Counter()
