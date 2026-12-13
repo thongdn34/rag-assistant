@@ -1,3 +1,7 @@
+https://github.com/user-attachments/assets/c77fd05b-262f-4e54-8cdc-38500e058d94
+
+
+
 # MHC Trợ lý: an internal AI agent platform for a construction company
 
 A working demo of an internal AI assistant for a mid-sized construction company. The company, its people,
