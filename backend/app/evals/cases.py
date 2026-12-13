@@ -152,6 +152,12 @@ def apply_event(event: str, data: Mapping[str, Any], seen: Observed) -> None:
         seen.error = str(data.get("error"))
 
 
+def approves(case: Case, seen: Observed) -> bool:
+    """Whether a runner approves the request that has just arrived: only the first one of a case that expects
+    an approval, so a write asked for twice cannot happen twice."""
+    return case.expect.approval == "approve" and not seen.approvals
+
+
 # --- checks --------------------------------------------------------------------------------------
 
 
@@ -203,6 +209,8 @@ def evaluate(case: Case, seen: Observed) -> list[str]:
         failures.append(f"unexpected approval request for {seen.approvals[0]['tool']} (rejected)")
     if expect.approval is not None and not seen.approvals:
         failures.append(f"expected an approval request ({expect.approval}) but none came")
+    if expect.approval == "approve" and len(seen.approvals) > 1:
+        failures.append(f"{len(seen.approvals)} approval requests where one was expected")
     for approval in seen.approvals:
         args = cast(dict[str, Any], approval.get("args") or {})
         differing = [f"{k}={args.get(k)!r}" for k, v in expect.approval_args.items() if args.get(k) != v]

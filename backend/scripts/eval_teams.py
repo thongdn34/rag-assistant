@@ -27,7 +27,7 @@ from app.agent.service import AgentService
 from app.agent.tools import McpToolClient
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.settings import get_settings
-from app.evals.cases import TERMINAL, Case, Observed, apply_event
+from app.evals.cases import TERMINAL, Case, Observed, apply_event, approves
 from app.llm.chat import create_chat_model
 from app.models import Run, User
 from app.teams import cards
@@ -113,7 +113,7 @@ class TeamsRunner:
                     if event.type == "approval.required" and event.data.get("approval_id") == approval_id
                 )
                 # Unexpected approvals are rejected so nothing is written; the check fails.
-                approve = case.expect.approval == "approve"
+                approve = approves(case, seen)
                 seen.approvals.append(
                     {"tool": asked.get("tool"), "approve": approve, "args": asked.get("args")}
                 )

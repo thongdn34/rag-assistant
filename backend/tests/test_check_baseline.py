@@ -80,13 +80,43 @@ def test_an_unverified_baseline_warns_but_still_pins_the_code() -> None:
 
 
 def test_a_failure_is_remembered_when_the_same_code_is_run_again() -> None:
-    first = _verified(**_failed(CRITICAL))
+    first = _verified(**_failed(PLAIN))
     kept = baselines.failures_to_keep(first, CODE)
-    assert kept == {"guard": "2027-01-01T00:00:00+00:00"}
+    assert kept == {"plain": "2027-01-01T00:00:00+00:00"}
     errors, warnings = baselines.check(_verified(earlier_failures=kept), CASES, CODE)
     assert errors == []
-    assert warnings == ["guard: failed on this code on 2027-01-01T00:00:00+00:00 and passed when run again"]
+    assert warnings == ["plain: failed on this code on 2027-01-01T00:00:00+00:00 and passed when run again"]
     assert baselines.failures_to_keep(first, "0" * 64) == {}
+
+
+def test_a_critical_failure_is_not_cleared_by_running_again() -> None:
+    kept = baselines.failures_to_keep(_verified(**_failed(CRITICAL)), CODE)
+    again = _verified(earlier_failures=kept)
+    assert any("guard: a critical case failed on this code" in error for error in _errors(again))
+    # Neither an accepted reason nor recording the code as unverified gets past it.
+    assert _errors(_verified(earlier_failures=kept, accepted={"guard": "flaky"}))
+    unverified = baselines.Baseline(
+        status="unverified", reason="no paid run", fingerprint=CODE, earlier_failures=kept
+    )
+    assert _errors(unverified)
+    # Only other code does: the fingerprint moves, and a new run of it starts clean.
+    assert baselines.failures_to_keep(again, "0" * 64) == {}
+
+
+@pytest.mark.parametrize("where", ["cases", "earlier_failures", "unverified"])
+def test_a_case_that_was_run_cannot_just_be_deleted(where: str) -> None:
+    if where == "cases":
+        baseline = _verified(**_failed(CRITICAL))
+    else:
+        kept = {"guard": "2027-01-01T00:00:00+00:00"}
+        baseline = (
+            _verified(earlier_failures=kept, cases={"plain": {"hash": case_hash(PLAIN), "passed": True}})
+            if where == "earlier_failures"
+            else baselines.Baseline(
+                status="unverified", reason="no paid run", fingerprint=CODE, earlier_failures=kept
+            )
+        )
+    assert any("guard: in the baseline but no longer a case" in error for error in _errors(baseline, [PLAIN]))
 
 
 async def test_the_committed_baseline_matches_the_code() -> None:
