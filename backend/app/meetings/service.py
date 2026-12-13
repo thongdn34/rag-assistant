@@ -10,6 +10,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from app.core.errors import AccessDenied, InvalidInput, NotFound
 from app.core.fencing import MEETING_NOTICE, fence_untrusted
 from app.core.logging import get_logger
 from app.core.settings import Settings, get_settings
+from app.core.text import storable
 from app.extraction.checks import normalize
 from app.llm.structured import LLMError, StructuredLLM, generate_structured, register_mock_responder
 from app.meetings.linking import OpenRfi, Person, match_person, match_rfis, resolve_due, rfi_numbers, said
@@ -352,7 +354,9 @@ async def process_meeting(
             )
         finally:
             await asyncio.to_thread(audio.unlink, True)
-        segments = [s for s in transcript.segments if s.text.strip()]
+        # The transcriber and the model are not the request: what they return is cleaned before it is stored.
+        cleaned = [replace(s, text=storable(s.text)) for s in transcript.segments]
+        segments = [s for s in cleaned if s.text.strip()]
         if not segments:
             await _fail(session_factory, meeting_id, NO_SPEECH)
             return
@@ -396,7 +400,7 @@ async def process_meeting(
             if meeting is None:
                 return
             minutes = assemble_minutes(
-                result.value,
+                MinutesDraft.model_validate(storable(result.value.model_dump())),
                 segments,
                 meeting_date=meeting_date,
                 people=await directory(session),

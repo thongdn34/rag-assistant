@@ -21,6 +21,7 @@ from app.audit.cost import BUDGET_TZ
 from app.core.errors import AccessDenied, Conflict, DomainError, InvalidInput, NotFound
 from app.core.fencing import fence_untrusted
 from app.core.logging import get_logger
+from app.core.text import storable
 from app.erp.client import Action, BrowserClient, BrowserError, BrowserResult
 from app.erp.entries import CODE_RE, FIELD_LABELS, Kind, entry_sha256, form_fields
 from app.ingestion.pipeline import data_dir
@@ -127,6 +128,11 @@ def _save_screenshot(erp_run_id: uuid.UUID, encoded: str | None) -> str | None:
     return relative
 
 
+def _clean(result: BrowserResult) -> BrowserResult:
+    """The browser's report quotes the ERP pages: what the database cannot store is removed before use."""
+    return BrowserResult.model_validate(storable(result.model_dump()))
+
+
 def _record(row: ErpRun, result: BrowserResult) -> None:
     row.steps = [
         {
@@ -177,7 +183,7 @@ async def draft(
     session.add(row)
     await session.commit()
     try:
-        result = await browser.run("draft", kind, fields, run_id=run_id)
+        result = _clean(await browser.run("draft", kind, fields, run_id=run_id))
     except BrowserError as exc:
         log.warning("browser_unavailable", action="draft", error=str(exc))
         result = BrowserResult(ok=False, error="browser_unavailable")
@@ -291,7 +297,7 @@ async def _send(
         await session.execute(update(ErpRun).where(ErpRun.id == draft_id).values(consumed_by=None))
 
     try:
-        result = await browser.run("submit", kind, fields, run_id=run_id, approval_id=approval_id)
+        result = _clean(await browser.run("submit", kind, fields, run_id=run_id, approval_id=approval_id))
     except BrowserError as exc:
         log.warning("browser_unavailable", action="submit", error=str(exc), maybe_sent=exc.maybe_sent)
         row.finished_at = _now()

@@ -276,6 +276,25 @@ async def test_an_unconfirmed_submit_is_never_repeated(
     assert len(browser.submits()) == (2 if resendable else 1)
 
 
+async def test_a_page_quoting_unstorable_text_is_cleaned(
+    mcp_app: Starlette, browser: FakeBrowser, engineer: UserContext, session: AsyncSession
+) -> None:
+    args = _submit_args(await _draft(mcp_app, engineer))
+    browser.next_submit = BrowserResult(
+        ok=True,
+        sent=True,
+        reference="TS-0008\x00",
+        page_text="Đã ghi\x00",
+        steps=[{"name": "submit\x00", "ok": True, "detail": "xong\x00"}],
+        blocked=[{"method": "GET", "url": "http://example.net/\x00", "reason": "off_origin"}],
+    )
+    result = await _call(mcp_app, engineer, "submit_timesheet", args, approved=True)
+    assert not result.isError, text_of(result)
+    row = (await _erp_runs(session))[-1]
+    assert (row.status, row.reference) == ("submitted", "TS-0008")
+    assert row.steps == [{"name": "submit", "ok": True, "detail": "xong"}]
+
+
 async def test_roles_projects_and_values(
     mcp_app: Starlette, browser: FakeBrowser, engineer: UserContext, session: AsyncSession
 ) -> None:

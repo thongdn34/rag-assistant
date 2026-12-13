@@ -40,6 +40,7 @@ from app.core.errors import Conflict, NotFound
 from app.core.logging import get_logger
 from app.core.ratelimit import limiter
 from app.core.security import create_service_token
+from app.core.text import storable
 from app.models import Conversation, Department, Document, Run, RunEvent, User
 from app.policy import UserContext, can_quote_outside, check_teams_conversation, check_tool
 from app.teams import cards
@@ -160,10 +161,11 @@ class TeamsAdapter:
         try:
             token = await self._verifier.verify_header(authorization)
             try:
-                body: Any = json.loads(await read_body())
+                # Cleaned like a web request body: a NUL or a lone surrogate could not be stored.
+                body: Any = storable(json.loads(await read_body()))
             except BodyTooLarge:
                 return Reply(413)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return Reply(400)
             if not isinstance(body, dict):
                 return Reply(400)
