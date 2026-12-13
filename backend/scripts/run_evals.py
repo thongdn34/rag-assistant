@@ -31,7 +31,9 @@ from typing import Any
 
 import httpx
 
-from app.evals.cases import TERMINAL, Case, Expect, Observed, apply_event, evaluate, load_cases
+from app.evals import baseline as baselines
+from app.evals.cases import TERMINAL, Case, Expect, Observed, apply_event, case_hash, evaluate, load_cases
+from app.evals.fingerprint import fingerprint
 
 __all__ = ["Case", "CaseResult", "Expect", "Observed", "evaluate", "main"]
 
@@ -39,6 +41,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_GOLDEN = REPO_ROOT / "evals" / "golden.yaml"
 DEFAULT_REGRESSION = REPO_ROOT / "evals" / "regression.yaml"
 DEFAULT_OUT_DIR = REPO_ROOT / "evals"
+DEFAULT_BASELINE = REPO_ROOT / "evals" / "baseline.json"
 RESET_COMMAND = ["docker", "compose", "exec", "-T", "api", "python", "-m", "scripts.reset_demo", "--yes"]
 SETTINGS_COMMAND = [
     "docker",
@@ -49,6 +52,18 @@ SETTINGS_COMMAND = [
     "python",
     "-c",
     "from app.core.settings import get_settings as g; s = g(); print(s.llm_provider, s.llm_model)",
+]
+BASELINE_COMMAND = [
+    "docker",
+    "compose",
+    "exec",
+    "-T",
+    "api",
+    "python",
+    "-c",
+    "import asyncio, json; from app.core.settings import get_settings as g; "
+    "from app.evals.fingerprint import fingerprint as f; s = g(); "
+    "print(json.dumps([s.llm_provider, s.llm_model, s.llm_light_model, asyncio.run(f())]))",
 ]
 SEED_DIR = REPO_ROOT / "data" / "seed"
 
@@ -209,6 +224,73 @@ def reset_demo() -> None:
     subprocess.run(RESET_COMMAND, cwd=REPO_ROOT, check=True, stdout=subprocess.DEVNULL)
 
 
+# --- baseline ------------------------------------------------------------------------------------
+
+
+class BaselineRefused(Exception):
+    pass
+
+
+def baseline_refusal(args: argparse.Namespace) -> str | None:
+    """Why these options cannot produce a baseline: it must be a whole run on a fresh database."""
+    if args.only or args.golden or args.skip_needs_bge:
+        return "--write-baseline needs every case: drop --only, --golden and --skip-needs-bge"
+    if not args.reset:
+        return "--write-baseline needs --reset, so no learned skill or earlier upload changes a result"
+    if args.provider:
+        return "--write-baseline reads the model from the api container: drop --provider"
+    return None
+
+
+def container_model_and_fingerprint() -> tuple[str, str, str, str]:
+    """`(provider, model, light model, fingerprint)` of the running api container."""
+    try:
+        out = subprocess.run(BASELINE_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
+        provider, model, light, found = json.loads(out.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+        raise BaselineRefused("could not read the model from the api container") from exc
+    return str(provider), str(model), str(light), str(found)
+
+
+async def check_stack_for_baseline() -> tuple[str, str, str]:
+    """`(model, light model, fingerprint)` to record, or `BaselineRefused` before anything is spent."""
+    provider, model, light, found = container_model_and_fingerprint()
+    if provider == "mock":
+        raise BaselineRefused("the api uses the mock model: a baseline needs LLM_PROVIDER=anthropic")
+    if found != await fingerprint():
+        raise BaselineRefused("the api container runs other prompts or tools than this checkout: `make up`")
+    return model, light, found
+
+
+def write_baseline(
+    path: Path, stack: tuple[str, str, str], cases: list[Case], results: list[CaseResult]
+) -> None:
+    model, light, current = stack
+    previous = baselines.load(path) if path.is_file() else None
+    hashes = {case.id: case_hash(case) for case in cases}
+    baselines.save(
+        path,
+        baselines.Baseline(
+            status="verified",
+            fingerprint=current,
+            model=model,
+            light_model=light,
+            ran_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            cases={
+                r.id: baselines.CaseBaseline(
+                    hash=hashes[r.id],
+                    passed=r.passed,
+                    tokens_in=r.observed.tokens_in,
+                    tokens_out=r.observed.tokens_out,
+                    cost_usd=r.observed.cost_usd,
+                )
+                for r in results
+            },
+            earlier_failures=baselines.failures_to_keep(previous, current),
+        ),
+    )
+
+
 # --- report --------------------------------------------------------------------------------------
 
 
@@ -344,12 +426,22 @@ async def main(args: argparse.Namespace) -> int:
             return 2
         cases = [c for c in cases if c.id in wanted]
     cases, skipped = split_skipped(cases, skip_needs_bge=args.skip_needs_bge)
+    if args.write_baseline and (refusal := baseline_refusal(args)):
+        print(refusal, file=sys.stderr)
+        return 2
     try:
         async with httpx.AsyncClient(base_url=args.base_url, timeout=10) as client:
             (await client.get("/healthz")).raise_for_status()
     except httpx.HTTPError as exc:
         print(f"api not reachable at {args.base_url}: {exc} (is the stack up? `make up`)", file=sys.stderr)
         return 2
+    stack: tuple[str, str, str] | None = None
+    if args.write_baseline:
+        try:
+            stack = await check_stack_for_baseline()
+        except BaselineRefused as exc:
+            print(f"no baseline: {exc}", file=sys.stderr)
+            return 2
     if args.reset:
         reset_demo()
     provider, model = (args.provider, args.model) if args.provider else detect_model()
@@ -398,6 +490,9 @@ async def main(args: argparse.Namespace) -> int:
         "totals": totals(results),
     }
     write_reports(args.out_dir, meta, results)
+    if stack is not None:
+        write_baseline(args.baseline, stack, cases, results)
+        print(f"baseline written to {args.baseline}: review and commit it")
     total = meta["totals"]
     if skipped:
         print(f"{len(skipped)} skipped (needs-bge), not counted: {', '.join(skipped)}")
@@ -424,6 +519,10 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-needs-bge", action="store_true", help="leave out cases tagged needs-bge (hash embeddings)"
     )
+    parser.add_argument(
+        "--write-baseline", action="store_true", help="record this real-model run in evals/baseline.json"
+    )
+    parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE, help=argparse.SUPPRESS)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--timeout", type=float, default=180, help="seconds per case")
     parser.add_argument("--provider", help="label for the report (default: read from the api container)")

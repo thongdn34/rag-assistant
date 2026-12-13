@@ -199,6 +199,8 @@ make test-transcriber # the speech-to-text decoder against damaged files, in its
 make eval        # golden set against the running stack → evals/report.md + report.json
 make eval EVAL_ARGS="--reset --only s4-engineer-salary-denied,s4-hr-salary-allowed"
 make trace-eval  # check the runs stored in the running stack; a report with no text in it
+make check-baseline  # does evals/baseline.json still describe the prompts, tools and models? (offline)
+make eval-baseline   # the whole set on the real model, recorded in evals/baseline.json (spends API money)
 ```
 
 The golden set ([evals/golden.yaml](evals/golden.yaml)) covers the demo scenarios, approve and reject paths, salary
@@ -211,6 +213,10 @@ exits non-zero on any failure. The committed [evals/report.md](evals/report.md) 
 ERP cases were added (23 cases; the Teams and extraction cases have never run on a real model); the whole set runs on the mock with `LLM_PROVIDER=mock`. CI (`.github/workflows/ci.yml`) runs lint, type checks and tests
 for the backend and the web, and the golden set against the built stack, with mock providers and no calls to model
 APIs; it also builds the images on `main`.
+
+**Real-model gate.** CI also fails when the prompts, tool definitions or default model ids differ from what
+[evals/baseline.json](evals/baseline.json) records. Today that file says **unverified**: no baseline run has been
+paid for, so the gate only forces the change to be seen and explained. See SPEC section 12.
 
 ## Deployment
 

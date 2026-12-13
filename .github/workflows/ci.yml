@@ -81,6 +81,11 @@ jobs:
       - name: Pytest (mock LLM, hash embeddings, Postgres)
         run: uv run pytest -rs
 
+      # A change to what the model is sent needs a real-model run (made by a developer, committed) or a written
+      # reason. No model is called here.
+      - name: Eval baseline matches the code
+        run: uv run python -m scripts.check_baseline
+
   # The golden set against the built stack on the mock model and hash embeddings: policy, ACL, approvals, the
   # ERP guard and the plumbing. The mock ignores prompts and injected text, so it says nothing about how a real
   # model behaves (evals/baseline.json covers that). A failed case is not retried.

@@ -118,6 +118,10 @@ docker image prune -f
 After updating a deployment set up before this runbook told you to leave `PUBLIC_DEMO` and `DAILY_TOKEN_BUDGET`
 commented out, remove those lines from `.env` (section 3) and run `dcp up -d`.
 
+**Before changing `LLM_MODEL` or `LLM_LIGHT_MODEL`:** run the eval set on the new model on a local stack
+(`make eval-baseline`, about $3.5 by estimate; never against this server). CI checks the code's default model ids
+against `evals/baseline.json`, but nothing checks a value set in this server's `.env`.
+
 ## 6. Backups and the nightly reset
 
 All state lives in named volumes: `pg_data` (database), `app_data` (uploads, page images), `caddy_data`
