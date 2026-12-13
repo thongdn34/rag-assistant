@@ -220,11 +220,12 @@ Still open:
 |---|---|---|---|---|
 | 31 | Entra ID / OIDC SSO, roles and ACL groups mapped from directory groups; remove demo login from production builds | heavy | — | in progress: built and checked against a mock identity provider only; not tried with Entra (below) |
 | 32 | Continuous evals on sampled production traces, regression gates on model, prompt and skill changes | careful | 30 | in progress: built and checked offline; no real-model baseline, no production traffic (below) |
-| 33 | Operations: HA Postgres, secrets in a manager instead of `.env`, log retention and PII policy, key rotation | heavy | 31 | todo |
-| 34 | Governance: data-processing review, access reviews each quarter, AI usage policy (see `docs/ROADMAP.md`) | medium | 31 | todo |
+| 33 | Operations: HA Postgres, secrets in a manager instead of `.env`, log retention and PII policy, key rotation | heavy | 31 | in progress: **partly done** (no HA, no secrets manager, only the JWT key rotation is tooled, policy not approved; below) |
+| 34 | Governance: data-processing review, access reviews each quarter, AI usage policy (see `docs/ROADMAP.md`) | medium | 31 | in progress: **drafts and report ready, not approved**; no review of a live system (below) |
 
 **Gate E:** an external penetration test of auth, policy and approval flows with every high finding fixed; a
 recurring security check each quarter (dependency and image scans, access review, audit-log sampling, injection evals).
+**Status: open.** No penetration test has been done or arranged.
 
 ### Tasks 30 and 32, 2026-12-14 (branch `phase-e`)
 
@@ -272,3 +273,28 @@ steps are in `deploy/README.md` section 10.
 | Stack, demo | The public-demo configuration behind Caddy in the same browser: demo and admin sign-in, approval, page image, logout; `/auth/oidc/*` 404 |
 | Seen | zod's `eval` probe is reported as a CSP violation (and caught) in both builds; not changed |
 | Not run | CI on GitHub; Trivy; any real tenant; a public host; Firefox or Safari; a phone |
+
+### Tasks 33 and 34 and the Gate E reminder, 2026-12-14 (branch `phase-e`)
+
+| Asked for | State |
+|---|---|
+| HA Postgres | **Not built.** `docs/operations/postgres-ha.md` is a draft of what it needs. Done instead: both connection pools replace dead connections |
+| Secrets in a manager | **No manager.** Optional Compose file secrets (`docker-compose.secrets.yml`, `deploy/secrets.sh`): plaintext files on the host |
+| Key rotation | JWT signing key: tooled, with a previous key accepted for one token lifetime, and an emergency form. Every other secret: by hand (`deploy/README.md` 7.3) |
+| Log retention | Container logs capped by **size** (50 MB a service), not by age |
+| Data retention | `scripts/retention.py`, run by `nightly.sh` after a backup. **Every period is off** until someone approves and sets it. Backups and data held by providers are not reached |
+| PII and AI usage policy, data-processing review | Drafts in `docs/governance/`. **Nobody has reviewed or approved them**; no legal review |
+| Quarterly access review | `make review QUARTER=…` writes it from the database with a blank sign-off. It has only seen test data |
+| Recurring security check (Gate E) | A workflow that opens a reminder issue with an unchecked list. It runs no scan, review or evaluation itself and has never run on GitHub |
+| External penetration test (Gate E) | **Not done, not prepared** |
+
+To do, by a person: decide between a secrets manager and the file secrets; provide a highly available Postgres with
+agreed RPO and RTO and test a failover; have the three drafts reviewed and approved and the retention periods set;
+give the backup remote a lifecycle rule; run and sign the first access review on a live system; rotate the real keys;
+merge the workflow to the default branch, trigger it once and keep a calendar reminder; arrange the penetration test.
+
+| Check | Result |
+|---|---|
+| Static and tests | ruff check and format (backend, embedder, transcriber, browser, erp), pyright 0 errors (backend, browser, transcriber), `check_baseline` (no real-model baseline); backend 960 passed, 10 skipped on the host (OCR, font and Linux-only tests); browser tests 72 passed on the host and in their image; web lint, typecheck, 62 tests, demo and SSO builds |
+| Stack | A separate Compose project, the production and secrets files, mock model and hash embeddings, `api`, `mcp`, `erp`, `browser`, `postgres` (no web, Caddy or embedder): no secret value in any container's environment; eval 37/37 (run from the host, with the Teams and injection cases); `backup.sh` with age 1.2 and rclone to a local directory; `restore.sh --check` and `--yes`; `nightly.sh` with retention on rows aged by hand, with the reset on, off, and with a failed copy; routine and emergency key rotation, and the manual one for `.env`; `make review`; requests after a database restart |
+| Not run | A server, TLS or cron; a real backup remote; the SSO files together with the secrets file as a running stack (rendered in tests only); CI and both workflows on GitHub; the backend tests inside the backend image; any real model; any Entra or Teams tenant |
