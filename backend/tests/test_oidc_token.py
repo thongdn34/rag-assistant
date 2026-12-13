@@ -17,8 +17,14 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.auth.oidc import OidcClient, OidcError, OidcUnavailable, code_challenge
-from app.core.jwks import KEYS_RETRY_SECONDS, KEYS_TTL_SECONDS
+from app.auth.oidc import (
+    KEYS_ROTATED_RETRY_SECONDS,
+    OidcClient,
+    OidcError,
+    OidcUnavailable,
+    code_challenge,
+)
+from app.core.jwks import KEYS_TTL_SECONDS
 from devtools.mock_idp import CLIENT_ID, CLIENT_SECRET, MockIdp
 
 REDIRECT = "https://portal.test/api/auth/oidc/callback"
@@ -145,6 +151,17 @@ async def test_a_short_signing_key_is_refused(idp: MockIdp, client: OidcClient) 
         await client.validate_id_token(idp.id_token("engineer", NONCE), nonce=NONCE)
 
 
+async def test_a_rotated_key_is_accepted_seconds_after_the_last_download(
+    idp: MockIdp, client: OidcClient, clock: Clock
+) -> None:
+    """Keycloak signs with a new key from the moment it has one: sign-in must not stay broken for minutes."""
+    await client.validate_id_token(idp.id_token("engineer", NONCE), nonce=NONCE)
+    idp.rotate_key()
+    clock.now += 15
+    await client.validate_id_token(idp.id_token("engineer", NONCE), nonce=NONCE)
+    assert idp.key_fetches == 2
+
+
 async def test_keys_rotate_without_a_fetch_flood(idp: MockIdp, client: OidcClient, clock: Clock) -> None:
     await client.validate_id_token(idp.id_token("engineer", NONCE), nonce=NONCE)
     assert idp.key_fetches == 1
@@ -155,7 +172,7 @@ async def test_keys_rotate_without_a_fetch_flood(idp: MockIdp, client: OidcClien
         with pytest.raises(OidcError, match="unknown signing key"):
             await client.validate_id_token(token, nonce=NONCE)
     assert idp.key_fetches == 1
-    clock.now += KEYS_RETRY_SECONDS
+    clock.now += KEYS_ROTATED_RETRY_SECONDS
     await client.validate_id_token(token, nonce=NONCE)
     assert idp.key_fetches == 2
     unknown = _signed(idp, idp.claims("engineer", NONCE), headers={"kid": "nobody"})
@@ -163,7 +180,7 @@ async def test_keys_rotate_without_a_fetch_flood(idp: MockIdp, client: OidcClien
         with pytest.raises(OidcError):
             await client.validate_id_token(unknown, nonce=NONCE)
     assert idp.key_fetches == 2
-    clock.now += KEYS_RETRY_SECONDS
+    clock.now += KEYS_ROTATED_RETRY_SECONDS
     for _ in range(5):
         with pytest.raises(OidcError):
             await client.validate_id_token(unknown, nonce=NONCE)
