@@ -144,6 +144,11 @@ then re-seeds. Log in by clicking a user card. The demo users are **an.nguyen** 
   redacted arguments and a hash of the result, never raw results.
 - **SSRF:** not applicable. The agent has no URL-fetching tool; documents arrive only as uploads (PDF/PNG/JPEG
   ≤ 25 MB, type sniffed).
+- **Limits.** Login is rate limited per client IP, chat and uploads per user (429). The api refuses to start with a
+  placeholder or short `JWT_SECRET` unless `APP_ENV=dev`.
+- **Browser.** The portal sends a nonce-based Content-Security-Policy; links inside answers are shown, not
+  clickable. Local Compose ports listen on `127.0.0.1` only (`BIND_ADDR`).
+- **Supply chain.** CI scans dependencies, git history and images, and runs weekly; actions are pinned to commits.
 - **Demo login.** Login is a demo user picker. Put the site behind SSO or a VPN before loading real data (see the
   roadmap).
 
