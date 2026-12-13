@@ -2,7 +2,8 @@
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 # As it is, this is the public demo. For sign-in with a company account add docker-compose.sso.yml after it.
 # Only Caddy publishes ports (80/443); every other service is reachable on the compose network only.
-# Requires in .env: DOMAIN, JWT_SECRET, POSTGRES_PASSWORD, ANTHROPIC_API_KEY, ERP_PASSWORD, BROWSER_SERVICE_KEY.
+# Requires in .env: DOMAIN, and JWT_SECRET, POSTGRES_PASSWORD, ANTHROPIC_API_KEY, ERP_PASSWORD,
+# BROWSER_SERVICE_KEY, unless docker-compose.secrets.yml (added last) supplies those as files.
 
 x-prod-backend-env: &prod-backend-env
   APP_ENV: prod
@@ -11,8 +12,10 @@ x-prod-backend-env: &prod-backend-env
   # A public host never stores simulated transcripts by accident: without the transcriber service, an upload
   # fails with a clear message.
   TRANSCRIBER_PROVIDER: ${TRANSCRIBER_PROVIDER:-whisper}
-  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
-  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
+  # Secrets are not required here, so that docker-compose.secrets.yml can supply them as files (a `:?` fails at
+  # interpolation even when an overlay replaces the value). An empty one still stops the process that needs it.
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  JWT_SECRET: ${JWT_SECRET:-}
   CORS_ORIGINS: https://${DOMAIN:?set DOMAIN in .env}
   AUTH_MODE: demo
   # Demo accounts on a production host are for a public demo only: the api refuses to start with PUBLIC_DEMO=false.
@@ -20,10 +23,10 @@ x-prod-backend-env: &prod-backend-env
   DAILY_TOKEN_BUDGET: ${DAILY_TOKEN_BUDGET:-500000}
 
 x-prod-erp-login: &prod-erp-login
-  ERP_PASSWORD: ${ERP_PASSWORD:?set ERP_PASSWORD in .env (openssl rand -hex 16)}
+  ERP_PASSWORD: ${ERP_PASSWORD:-}
 
 x-prod-browser-key: &prod-browser-key
-  BROWSER_SERVICE_KEY: ${BROWSER_SERVICE_KEY:?set BROWSER_SERVICE_KEY in .env (openssl rand -hex 32)}
+  BROWSER_SERVICE_KEY: ${BROWSER_SERVICE_KEY:-}
 
 services:
   erp:

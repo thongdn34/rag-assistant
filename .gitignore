@@ -27,3 +27,7 @@ out/
 /deploy/backup.env
 # The company's group ids (copy deploy/directory-map.example.yml)
 /deploy/directory-map.yml
+# Secret files of docker-compose.secrets.yml (deploy/secrets.sh)
+/secrets/
+# Access reviews hold names (make review)
+/reviews/

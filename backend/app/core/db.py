@@ -11,7 +11,8 @@ from app.core.settings import get_settings
 
 @lru_cache
 def get_engine() -> AsyncEngine:
-    return create_async_engine(get_settings().database_url, pool_pre_ping=True)
+    # Errors are logged with their text (`log.exception`): it must not carry the statement's bound values.
+    return create_async_engine(get_settings().db_url, pool_pre_ping=True, hide_parameters=True)
 
 
 @lru_cache

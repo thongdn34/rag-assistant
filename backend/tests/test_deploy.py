@@ -6,9 +6,14 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
+
+from app.core.settings import Settings
+from app.llm.chat import create_chat_model
+from app.llm.structured import LLMError
 
 _REPO = Path(__file__).resolve().parents[2]
 _REQUIRED = {
@@ -46,13 +51,21 @@ def _docker() -> str:
     return docker
 
 
-def _render(tmp_path: Path, *files: str, extra_env: str = "") -> subprocess.CompletedProcess[str]:
+def _render(
+    tmp_path: Path,
+    *files: str,
+    extra_env: str = "",
+    values: dict[str, str] | None = None,
+    remove: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[str]:
     """`docker compose config` of these files, with .env filled in the way deploy/README.md says."""
     docker = _docker()
     env_text = (_REPO / ".env.example").read_text(encoding="utf-8")
-    for name, value in _REQUIRED.items():
+    for name, value in (_REQUIRED if values is None else values).items():
         env_text, found = re.subn(rf"(?m)^(?:# )?{name}=.*$", f"{name}={value}", env_text)
         assert found == 1, f"{name} is missing from .env.example"
+    for name in remove:
+        env_text = re.sub(rf"(?m)^{name}=.*\n", "", env_text)
     (tmp_path / ".env").write_text(f"{env_text}\n{extra_env}", encoding="utf-8")
     command = [docker, "compose"]
     for name in files:
@@ -97,7 +110,8 @@ OIDC_TENANT_ID=11111111-1111-4111-8111-111111111111
 OIDC_CLIENT_ID=not-a-real-client
 OIDC_CLIENT_SECRET=not-a-real-client-secret
 """
-_SSO_FILES = ("docker-compose.yml", "docker-compose.prod.yml", "docker-compose.sso.yml")
+_PROD_FILES = ("docker-compose.yml", "docker-compose.prod.yml")
+_SSO_FILES = (*_PROD_FILES, "docker-compose.sso.yml")
 
 
 def test_local_config_signs_in_with_the_demo_accounts(tmp_path: Path) -> None:
@@ -148,6 +162,9 @@ def test_sso_config_without_the_app_registration_is_refused(tmp_path: Path, name
 _COMPOSE_STUB = """#!/usr/bin/env bash
 echo "$*" >>"$STUB_LOG"
 case "$*" in
+  config) echo "${STUB_CONFIG:-JWT_SECRET_FILE: /run/secrets/jwt_secret}" ;;
+  *jwt_ttl_minutes*) echo "${STUB_TTL:-480}" ;;
+  *--force-recreate*) echo "  files: $(cat secrets/jwt_secret)" >>"$STUB_LOG" ;;
   *get_settings*) echo "$STUB_PUBLIC_DEMO" ;;
   *scripts.reset_demo*) exit "${STUB_RESET_EXIT:-0}" ;;
   *scripts.trace_eval*) exit "${STUB_TRACE_EXIT:-0}" ;;
@@ -332,3 +349,244 @@ def test_restore_swaps_the_new_database_in_and_restarts(tmp_path: Path) -> None:
     assert deploy.calls("stop api mcp") == 1
     assert deploy.calls("ALTER DATABASE mhc_restore RENAME TO mhc") == 1
     assert deploy.calls("start api mcp") == 1
+
+
+# --- docker-compose.secrets.yml and deploy/secrets.sh ---
+
+_SECRET_FILES = (*_PROD_FILES, "docker-compose.secrets.yml")
+_BACKEND_KEYS = {
+    "postgres_password",
+    "jwt_secret",
+    "jwt_secret_previous",
+    "jwt_secret_previous_expires_at",
+    "anthropic_api_key",
+    "alert_webhook_url",
+}
+_MOUNTED = {
+    "postgres": {"postgres_password"},
+    "api": _BACKEND_KEYS
+    | {"admin_password", "langfuse_secret_key", "teams_app_password", "oidc_client_secret"},
+    "mcp": _BACKEND_KEYS | {"browser_service_key"},
+    "erp": {"erp_password"},
+    "browser": {"erp_password", "browser_service_key"},
+}
+"""Least privilege: web, embedder, transcriber and caddy mount none."""
+
+
+_SECRET_LINES = ("JWT_SECRET", "POSTGRES_PASSWORD", "ANTHROPIC_API_KEY", "ADMIN_PASSWORD")
+
+
+def _secret_services(tmp_path: Path, *files: str, extra_env: str = "") -> dict:
+    """The rendered stack with `.env` as the runbook leaves it: no secret line."""
+    values = {"DOMAIN": "agent.example.com"}
+    rendered = _render(tmp_path, *files, values=values, remove=_SECRET_LINES, extra_env=extra_env)
+    return _services(rendered)
+
+
+def _init_secrets(tmp_path: Path) -> Path:
+    (tmp_path / "deploy").mkdir(exist_ok=True)
+    script = tmp_path / "deploy" / "secrets.sh"
+    shutil.copy(_REPO / "deploy" / "secrets.sh", script)
+    result = subprocess.run([str(script), "init"], env=_env(), capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return tmp_path / "secrets"
+
+
+def test_secrets_init_creates_every_mounted_file_once(tmp_path: Path) -> None:
+    secrets = _init_secrets(tmp_path)
+    declared = set.union(*_MOUNTED.values())
+    assert {path.name for path in secrets.iterdir()} == declared
+    assert secrets.stat().st_mode & 0o777 == 0o700
+    assert {path.stat().st_mode & 0o777 for path in secrets.iterdir()} == {0o444}
+    generated = {"jwt_secret", "postgres_password", "admin_password", "erp_password", "browser_service_key"}
+    content = {path.name: path.read_text() for path in secrets.iterdir()}
+    assert all(len(content[name]) >= 32 for name in generated)
+    assert len(set(content[name] for name in generated)) == len(generated)
+    assert all(content[name] == "" for name in declared - generated)
+    (secrets / "anthropic_api_key").chmod(0o600)
+    (secrets / "anthropic_api_key").write_text("put-there-by-hand")
+    _init_secrets(tmp_path)
+    after = {path.name: path.read_text() for path in secrets.iterdir()}
+    assert after == {**content, "anthropic_api_key": "put-there-by-hand"}
+
+
+def test_secrets_init_names_what_env_still_sets_and_prints_no_value(tmp_path: Path) -> None:
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy" / "secrets.sh").write_text((_REPO / "deploy" / "secrets.sh").read_text())
+    (tmp_path / ".env").write_text("POSTGRES_PASSWORD=marker-in-env\nDOMAIN=x\nALERT_WEBHOOK_URL=\n")
+    result = subprocess.run(
+        ["bash", str(tmp_path / "deploy" / "secrets.sh"), "init"], env=_env(), capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert ".env still sets: POSTGRES_PASSWORD" in result.stdout
+    printed = result.stdout + result.stderr
+    assert "marker-in-env" not in printed
+    assert (tmp_path / "secrets" / "jwt_secret").read_text() not in printed
+
+
+@pytest.mark.parametrize("sso", [False, True])
+def test_secrets_overlay_puts_no_value_in_any_environment(tmp_path: Path, sso: bool) -> None:
+    secrets = _init_secrets(tmp_path)
+    files = _SECRET_FILES
+    extra = "POSTGRES_PASSWORD=left-in-env-by-mistake\n"
+    if sso:
+        files = (*_SSO_FILES, "docker-compose.secrets.yml")
+        extra += "OIDC_TENANT_ID=11111111-1111-4111-8111-111111111111\nOIDC_CLIENT_ID=client\n"
+    services = _secret_services(tmp_path, *files, extra_env=extra)
+    values = [path.read_text() for path in secrets.iterdir() if path.read_text()]
+    for name, service in services.items():
+        environment = service.get("environment") or {}
+        rendered = json.dumps(service)
+        assert not [value for value in values if value in rendered], name
+        mounted = {entry["source"] for entry in service.get("secrets", [])}
+        assert mounted == _MOUNTED.get(name, set()), name
+        # Every mounted file is read through one `_FILE` variable, and every variable has its mount.
+        read = {
+            value.removeprefix("/run/secrets/")
+            for key, value in environment.items()
+            if key.endswith("_FILE") and value.startswith("/run/secrets/")
+        }
+        assert read == mounted, name
+    for name in ("api", "mcp"):
+        environment = services[name]["environment"]
+        for key in ("DATABASE_URL", "DATABASE_URL_SYNC"):
+            assert environment[key].endswith("://mhc@postgres:5432/mhc"), key
+        for key in ("JWT_SECRET", "ANTHROPIC_API_KEY"):
+            assert environment[key] == "", key
+    assert services["postgres"]["environment"]["POSTGRES_PASSWORD"] == ""
+
+
+def _as_process(monkeypatch: pytest.MonkeyPatch, environment: dict[str, str], secrets: Path) -> Settings:
+    """The settings a container with this rendered environment would load, its mounts read from `secrets`."""
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value.replace("/run/secrets", str(secrets)) if value else "")
+    return Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+
+def _write(path: Path, value: str) -> None:
+    path.chmod(0o600)
+    path.write_text(value)
+
+
+@pytest.mark.parametrize("name", ["api", "mcp"])
+def test_the_rendered_backend_refuses_missing_secrets_and_starts_with_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The compose file no longer requires the secrets (`:-`), so the process itself has to."""
+    secrets = _init_secrets(tmp_path)
+    environment = _secret_services(tmp_path, *_SECRET_FILES)[name]["environment"]
+    settings = _as_process(monkeypatch, environment, secrets)
+    assert settings.jwt_secret.get_secret_value() == (secrets / "jwt_secret").read_text()
+    assert settings.db_url.password == (secrets / "postgres_password").read_text()
+    # No model key yet: the api builds its model at start-up and stops there.
+    with pytest.raises(LLMError, match="ANTHROPIC_API_KEY is not set"):
+        create_chat_model(settings)
+    _write(secrets / "anthropic_api_key", "not-a-real-key")
+    create_chat_model(_as_process(monkeypatch, environment, secrets))
+    _write(secrets / "jwt_secret", "")
+    with pytest.raises(ValueError, match="JWT_SECRET is a placeholder or shorter"):
+        _as_process(monkeypatch, environment, secrets)
+
+
+def test_a_secret_line_left_in_env_stops_the_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    secrets = _init_secrets(tmp_path)
+    rendered = _render(tmp_path, *_SECRET_FILES, values={"DOMAIN": "agent.example.com"})
+    environment = _services(rendered)["api"]["environment"]
+    with pytest.raises(ValueError, match="JWT_SECRET and JWT_SECRET_FILE are both set"):
+        _as_process(monkeypatch, environment, secrets)
+
+
+def test_without_secrets_production_gets_empty_values_not_the_local_defaults(tmp_path: Path) -> None:
+    services = _secret_services(tmp_path, *_PROD_FILES)
+    assert services["api"]["environment"]["JWT_SECRET"] == ""
+    assert services["mcp"]["environment"]["JWT_SECRET"] == ""
+    assert services["mcp"]["environment"]["BROWSER_SERVICE_KEY"] == ""
+    assert services["erp"]["environment"]["ERP_PASSWORD"] == ""
+    assert services["browser"]["environment"]["ERP_PASSWORD"] == ""
+    assert services["browser"]["environment"]["BROWSER_SERVICE_KEY"] == ""
+
+
+def _rotation(tmp_path: Path) -> tuple[Deploy, Path]:
+    deploy = Deploy(tmp_path, "secrets.sh")
+    return deploy, _init_secrets(tmp_path)
+
+
+_RECREATE = "up -d --no-deps --force-recreate --wait "
+
+
+def test_rotate_jwt_keeps_the_old_key_and_recreates_mcp_first(tmp_path: Path) -> None:
+    deploy, secrets = _rotation(tmp_path)
+    old = (secrets / "jwt_secret").read_text()
+    before = int(time.time())
+    result = deploy.run("rotate-jwt", STUB_TTL="30")
+    assert result.returncode == 0, result.stderr
+    new = (secrets / "jwt_secret").read_text()
+    assert new != old and len(new) == 64
+    assert (secrets / "jwt_secret_previous").read_text() == old
+    end = int((secrets / "jwt_secret_previous_expires_at").read_text())
+    assert before + 30 * 60 <= end <= int(time.time()) + 30 * 60
+    assert (secrets / "jwt_secret").stat().st_mode & 0o777 == 0o444
+    lines = deploy.log.read_text().splitlines()
+    recreated = [line for line in lines if "--force-recreate" in line]
+    assert recreated == [f"{_RECREATE}mcp", f"{_RECREATE}api"]
+    # The containers are recreated only after the files hold the new key.
+    assert lines.count(f"  files: {new}") == 2
+    assert deploy.calls("revoke") == 0
+    assert old not in result.stdout + result.stderr and new not in result.stdout + result.stderr
+
+
+def test_rotate_jwt_twice_is_refused_while_the_first_old_key_is_accepted(tmp_path: Path) -> None:
+    deploy, secrets = _rotation(tmp_path)
+    assert deploy.run("rotate-jwt").returncode == 0
+    held = {path.name: path.read_text() for path in secrets.iterdir()}
+    result = deploy.run("rotate-jwt")
+    assert result.returncode == 1
+    assert "still accepted" in result.stderr
+    assert {path.name: path.read_text() for path in secrets.iterdir()} == held
+    assert deploy.calls("--force-recreate") == 0
+
+
+def test_rotate_jwt_emergency_drops_the_old_key_and_ends_sessions(tmp_path: Path) -> None:
+    deploy, secrets = _rotation(tmp_path)
+    assert deploy.run("rotate-jwt").returncode == 0
+    old = (secrets / "jwt_secret").read_text()
+    result = deploy.run("rotate-jwt", "--emergency")
+    assert result.returncode == 0, result.stderr
+    assert (secrets / "jwt_secret").read_text() != old
+    assert (secrets / "jwt_secret_previous").read_text() == ""
+    assert (secrets / "jwt_secret_previous_expires_at").read_text() == ""
+    lines = deploy.log.read_text().splitlines()
+    assert lines[-1] == "run --rm --no-deps -T api python -m scripts.manage_users revoke --all"
+    assert deploy.calls("--force-recreate") == 2
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"STUB_CONFIG": "services: {}"}, "does not mount the secret files"),
+        ({"STUB_TTL": "Traceback"}, "could not read JWT_TTL_MINUTES"),
+    ],
+)
+def test_rotate_jwt_changes_nothing_when_it_cannot_be_applied(
+    tmp_path: Path, env: dict[str, str], message: str
+) -> None:
+    deploy, secrets = _rotation(tmp_path)
+    held = {path.name: path.read_text() for path in secrets.iterdir()}
+    result = deploy.run("rotate-jwt", **env)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert {path.name: path.read_text() for path in secrets.iterdir()} == held
+    assert deploy.calls("--force-recreate") == 0
+
+
+def test_rotate_jwt_needs_the_deployments_compose_command(tmp_path: Path) -> None:
+    _deploy, secrets = _rotation(tmp_path)
+    held = (secrets / "jwt_secret").read_text()
+    result = subprocess.run(
+        [str(tmp_path / "deploy" / "secrets.sh"), "rotate-jwt"], env=_env(), capture_output=True, text=True
+    )
+    assert result.returncode != 0
+    assert "set COMPOSE" in result.stderr
+    assert (secrets / "jwt_secret").read_text() == held
