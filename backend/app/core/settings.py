@@ -1,5 +1,6 @@
 """Application settings from environment variables (see .env.example); secrets also from files (SPEC §13)."""
 
+import logging
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -8,7 +9,6 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import SplitResult, urlsplit
 
-import structlog
 from psycopg.conninfo import make_conninfo
 from pydantic import AwareDatetime, Field, SecretStr, field_validator, model_validator
 from pydantic.fields import FieldInfo
@@ -286,7 +286,8 @@ class Settings(BaseSettings):
                 "JWT_SECRET_PREVIOUS_EXPIRES_AT is more than JWT_TTL_MINUTES plus one hour from now."
             )
         if expires <= now:
-            structlog.get_logger(__name__).warning("previous_jwt_key_expired")
+            # The standard logger: a script's answer on stdout (`deploy/*.sh` read it) must stay clean.
+            logging.getLogger(__name__).warning("previous_jwt_key_expired: the previous key is ignored")
             return self
         value = previous.get_secret_value()
         if value == self.jwt_secret.get_secret_value():

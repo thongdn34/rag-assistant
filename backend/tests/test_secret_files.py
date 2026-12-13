@@ -1,5 +1,8 @@
 """Secrets from files (`<NAME>_FILE`) and the previous signing key of a rotation (SPEC §4, §13)."""
 
+import os
+import subprocess
+import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,6 +27,7 @@ from tests.factories import ENGINEER
 _STRONG = "f1" * 32
 _OLD = "0a" * 32
 _NEW = "b7" * 32
+_BACKEND = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(autouse=True)
@@ -246,3 +250,21 @@ def test_the_end_time_reads_as_epoch_seconds_from_a_file(
     settings = _load()
     assert settings.jwt_secret_previous_expires_at == datetime.fromtimestamp(end, UTC)
     assert settings.accepted_previous_jwt_secret == _OLD
+
+
+def test_an_ended_previous_key_is_reported_on_stderr_not_stdout() -> None:
+    """`nightly.sh` and `secrets.sh` read a setting from a one-off process's stdout."""
+    environment = {
+        "PATH": os.environ["PATH"],
+        "APP_ENV": "dev",
+        "JWT_SECRET": _NEW,
+        "JWT_SECRET_PREVIOUS": _OLD,
+        "JWT_SECRET_PREVIOUS_EXPIRES_AT": "1000000000",
+    }
+    code = "from app.core.settings import get_settings as s; print(s().jwt_ttl_minutes)"
+    ran = subprocess.run(
+        [sys.executable, "-c", code], cwd=_BACKEND, env=environment, capture_output=True, text=True
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "480\n"
+    assert "previous_jwt_key_expired" in ran.stderr
