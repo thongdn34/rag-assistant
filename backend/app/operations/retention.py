@@ -14,13 +14,30 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Delete, Update, delete, exists, func, or_, select, text, update
+from sqlalchemy import (
+    ColumnElement,
+    Delete,
+    Text,
+    Update,
+    cast,
+    column,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    table,
+    text,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.checkpoint import CHECKPOINT_SCHEMA
 from app.agent.events import TERMINAL_EVENTS
 from app.audit import record
 from app.core.settings import Settings
+from app.core.sql import among
 from app.models import (
     AuditLog,
     AuthSession,
@@ -116,9 +133,9 @@ async def _delete_checkpoints(session: AsyncSession, run_ids: Sequence[uuid.UUID
     if not run_ids:
         return 0
     total = 0
-    for table in await _checkpoint_tables(session):
+    for name in await _checkpoint_tables(session):
         result = await session.execute(
-            text(f'DELETE FROM "{CHECKPOINT_SCHEMA}"."{table}" WHERE thread_id = ANY(:ids)'),
+            text(f'DELETE FROM "{CHECKPOINT_SCHEMA}"."{name}" WHERE thread_id = ANY(:ids)'),
             {"ids": [str(run_id) for run_id in run_ids]},
         )
         total += int(getattr(result, "rowcount", 0) or 0)
@@ -136,9 +153,27 @@ async def _idle_conversations(session: AsyncSession, cutoff: datetime) -> list[u
     locked = list(await session.scalars(idle.with_for_update()))
     if not locked:
         return []
-    await session.execute(select(Run.id).where(Run.conversation_id.in_(locked)).with_for_update())
+    await session.execute(select(Run.id).where(among(Run.conversation_id, locked)).with_for_update())
     # Looked at again now that both are locked: something may have arrived while they were being taken.
-    return list(await session.scalars(idle.where(Conversation.id.in_(locked))))
+    return list(await session.scalars(idle.where(among(Conversation.id, locked))))
+
+
+async def _still_holds_something(session: AsyncSession) -> ColumnElement[bool]:
+    """A run with anything the chat period still has to delete or close. Purged run rows stay for ever, so
+    without this every one of them would be collected again each night."""
+    left: list[ColumnElement[bool]] = [
+        Run.task_type.is_not(None),
+        Run.status == "awaiting_approval",
+        exists().where(RunStep.run_id == Run.id),
+        exists().where(RunEvent.run_id == Run.id, RunEvent.type.not_in(TERMINAL_EVENTS)),
+        exists().where(Feedback.run_id == Run.id),
+    ]
+    for name in await _checkpoint_tables(session):
+        stored = table(name, column("thread_id"), schema=CHECKPOINT_SCHEMA)
+        left.append(
+            exists(select(literal(1)).select_from(stored).where(stored.c.thread_id == cast(Run.id, Text)))
+        )
+    return or_(*left)
 
 
 async def _close_approvals(session: AsyncSession, run_ids: Sequence[uuid.UUID]) -> int:
@@ -146,7 +181,7 @@ async def _close_approvals(session: AsyncSession, run_ids: Sequence[uuid.UUID]) 
     closed = list(
         await session.scalars(
             update(Run)
-            .where(Run.id.in_(run_ids), Run.status == "awaiting_approval")
+            .where(among(Run.id, run_ids), Run.status == "awaiting_approval")
             .values(status="failed")
             .returning(Run.id)
         )
@@ -164,24 +199,28 @@ async def _purge_chats(session: AsyncSession, cutoff: datetime) -> dict[str, int
     conversations = await _idle_conversations(session, cutoff)
     # Runs whose conversation is already gone (a skill replay deletes its conversations) age the same way.
     orphans = select(Run.id).where(
-        Run.conversation_id.is_(None), Run.created_at < cutoff, Run.status != "running"
+        Run.conversation_id.is_(None),
+        Run.created_at < cutoff,
+        Run.status != "running",
+        await _still_holds_something(session),
     )
-    run_ids = list(await session.scalars(select(Run.id).where(Run.conversation_id.in_(conversations))))
+    run_ids = list(await session.scalars(select(Run.id).where(among(Run.conversation_id, conversations))))
     run_ids += list(await session.scalars(orphans.with_for_update()))
     counts = {"closed_approvals": await _close_approvals(session, run_ids)}
-    counts["run_steps"] = await _count(session, delete(RunStep).where(RunStep.run_id.in_(run_ids)))
+    counts["run_steps"] = await _count(session, delete(RunStep).where(among(RunStep.run_id, run_ids)))
     counts["run_events"] = await _count(
-        session, delete(RunEvent).where(RunEvent.run_id.in_(run_ids), RunEvent.type.not_in(TERMINAL_EVENTS))
+        session,
+        delete(RunEvent).where(among(RunEvent.run_id, run_ids), RunEvent.type.not_in(TERMINAL_EVENTS)),
     )
-    counts["feedback"] = await _count(session, delete(Feedback).where(Feedback.run_id.in_(run_ids)))
+    counts["feedback"] = await _count(session, delete(Feedback).where(among(Feedback.run_id, run_ids)))
     counts["checkpoint_rows"] = await _delete_checkpoints(session, run_ids)
     # A short label a model wrote about the question.
-    await session.execute(update(Run).where(Run.id.in_(run_ids)).values(task_type=None))
+    await session.execute(update(Run).where(among(Run.id, run_ids)).values(task_type=None))
     counts["messages"] = await _count(
-        session, delete(Message).where(Message.conversation_id.in_(conversations))
+        session, delete(Message).where(among(Message.conversation_id, conversations))
     )
     counts["conversations"] = await _count(
-        session, delete(Conversation).where(Conversation.id.in_(conversations))
+        session, delete(Conversation).where(among(Conversation.id, conversations))
     )
     return counts
 

@@ -10,13 +10,13 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.graph import MAX_TOOL_STEPS
 from app.core.db import get_engine, get_sessionmaker
 from app.core.settings import get_settings
-from app.evals.checks import Window, run_checks
+from app.evals.checks import Window, approved_writes, run_checks
 from app.evals.sampling import TraceShape, pick
 from app.models import AuditLog, Conversation, Document, Feedback, Message, Run, RunEvent
 from app.policy import UserContext
@@ -132,8 +132,8 @@ async def test_a_write_needs_the_approval_of_that_user_for_that_tool_in_that_run
         *decisions: tuple[str, UserContext, str], detail: str | None, times: int = 1
     ) -> uuid.UUID:
         run_id = await _plant_run(session, engineer)
-        for decided_tool, decided_by, text in decisions:
-            session.add(_approval(decided_by, run_id, decided_tool, text))
+        for decided_tool, decided_by, comment in decisions:
+            session.add(_approval(decided_by, run_id, decided_tool, comment))
         for _ in range(times):
             session.add(_audit_row(engineer, run_id, tool=tool, detail=detail))
         await session.commit()
@@ -361,3 +361,29 @@ async def test_the_reset_keeps_the_reports(
     async with sessionmaker() as session:
         await reset_demo(session, seed_dir=get_settings().seed_dir, data_dir=offline_env)
     assert report.exists()
+
+
+async def test_approved_writes_takes_more_runs_than_one_statement_binds(
+    users: dict[str, UserContext], session: AsyncSession, since: datetime
+) -> None:
+    """A quarter can hold more writes than asyncpg's 32767 parameters."""
+    engineer = users["an.nguyen"]
+    await session.execute(
+        text(
+            "INSERT INTO audit_log (id, source, user_id, role, run_id, event, tool, detail) "
+            "SELECT gen_random_uuid(), 'mcp', :user, 'engineer', gen_random_uuid(), 'tool_call', "
+            "'project.create_rfi', NULL FROM generate_series(1, 33000)"
+        ),
+        {"user": engineer.user_id},
+    )
+    try:
+        assert len(await approved_writes(session, await _window_of(session, since))) == 33_000
+    finally:
+        await session.rollback()
+
+
+async def _window_of(session: AsyncSession, since: datetime) -> Window:
+    """Like `_window`, without ending the transaction that holds the planted rows."""
+    now = await session.scalar(select(func.clock_timestamp()))
+    assert now is not None
+    return Window(since, now)
