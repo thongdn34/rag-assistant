@@ -267,7 +267,7 @@ steps are in `deploy/README.md` section 10.
 
 | Check | Result |
 |---|---|
-| Tests | backend suite with the SSO tests against the mock (each listed protection was also removed once to see a test fail: CSRF, `state`, the agent's and MCP's account checks, the reset guard, session rotation); web lint, typecheck, tests, demo and SSO builds |
+| Static and tests | ruff check and format, pyright 0 errors; backend 871 passed, 10 skipped on the host (with the SSO tests against the mock; each listed protection was also removed once to see a test fail: CSRF, `state`, the agent's and MCP's account checks, the reset guard, session rotation); web lint, typecheck, 62 tests, demo and SSO builds |
 | Stack, SSO | Own Compose project: the SSO images as rendered for production (`APP_ENV=prod`: no `demo_auth` file, demo routes 404, startup refusals, no call leaves the machine), then with the mock identity provider and `APP_ENV=dev` behind Caddy (`localhost`, internal CA) in headless Chromium: sign-in per role and refusals, chat with approval over SSE, page image, forged cross-origin form, logout, disable and revoke, reset and demo-mode refusals |
 | Stack, demo | The public-demo configuration behind Caddy in the same browser: demo and admin sign-in, approval, page image, logout; `/auth/oidc/*` 404 |
 | Seen | zod's `eval` probe is reported as a CSP violation (and caught) in both builds; not changed |
