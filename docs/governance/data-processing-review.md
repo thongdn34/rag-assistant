@@ -10,7 +10,7 @@ repository is fictional. A deployment with real people's data needs this reviewe
 ## Data stored
 
 Who reads it: **user** = the person it belongs to, in the portal or Teams; **admin** = the `admin` role in **Quản trị**;
-**operator** = anyone with access to the server (database, volumes, secret files, backups). An operator reads
+**operator** = anyone with access to the server (database, volumes, the replica, secret files and keys, backups). An operator reads
 everything.
 
 | Data | Tables and files | Read by | Removed |

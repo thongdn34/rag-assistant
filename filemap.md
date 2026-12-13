@@ -185,24 +185,26 @@
 - `.github/dependabot.yml` — weekly uv, npm, actions and Docker updates; `.gitleaksignore` — test-only secrets the scan skips
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
 - `deploy/teams/` — Teams app package (`manifest.json` with `${TEAMS_APP_ID}`/`${DOMAIN}`, `color.png`, `outline.png`) and the owner's setup steps (`README.md`)
-- `docker-compose.secrets.yml`, `deploy/secrets.sh` — Compose file secrets mounted per service from `./secrets` (git-ignored); `init` creates the files, `rotate-jwt [--emergency]` rotates the signing key (mcp recreated before api)
+- `docker-compose.secrets.yml`, `deploy/secrets.sh` — Compose file secrets mounted per service from `SECRETS_DIR` (default `./secrets`, git-ignored); `init`, the optional SOPS + age store `secrets.sops.json` (`vault-init`, `render`, `list`; git-ignored), `set`, `rotate <name>` and `rotate-jwt [--emergency]`
+- `docker-compose.ha.yml`, `deploy/ha.sh`, `deploy/replica.sh` — optional streaming Postgres replica on the same host: `init [--rebuild --yes]`, `status`, `promote [--force]` (swaps `PG_PRIMARY_VOLUME`/`PG_REPLICA_VOLUME` in `.env`); the replica's entrypoint starts only a standby
 - `docker-compose.sso.yml`, `deploy/directory-map.example.yml` — company sign-on on top of the production file (`:sso` images); copy the map to `deploy/directory-map.yml` (git-ignored)
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
 - `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
-- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup, restore (into a new database that is swapped in, after which every sign-in is ended; and restore check), nightly trace report + backup + retention + demo reset + failure alert
+- `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup (with the SOPS store when there is one), restore (into a new database that is swapped in, after which every sign-in is ended; and restore check), nightly trace report + backup + retention + demo reset + replica check + failure alert
 - `backend/app/operations/retention.py`, `backend/scripts/retention.py` — retention periods per table (`TABLE_RETENTION` names every table), dry run unless `--yes`; run by `nightly.sh` after the backup
 - `backend/tests/db/test_retention_db.py` — what each period deletes and keeps, the row locks, the dry run
 - `backend/app/operations/review.py`, `backend/scripts/quarterly_review.py` — the access review and audit check as Markdown (`make review QUARTER=…`, output in git-ignored `reviews/`); reuses the checks of `app/evals/checks.py`
 - `backend/tests/db/test_quarterly_review_db.py` — flags, violations, no secret, no forged lines
 - `backend/scripts/send_alert.py` — `python -m scripts.send_alert "…"`: post an operations alert to `ALERT_WEBHOOK_URL` (used by `nightly.sh`)
-- `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), the secrets overlay (no value in any environment, mounts per service), `nightly.sh`/`restore.sh`/`secrets.sh` against stand-ins, the alert script
+- `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), the secrets overlay (no value in any environment, mounts per service), `nightly.sh`/`restore.sh`/`backup.sh`/`secrets.sh` against stand-ins, the alert script
+- `backend/tests/test_deploy_secrets.py` / `test_deploy_ha.py` — `secrets.sh` rotation, `set` and the store (the store tests need `sops` and `age-keygen`: skipped without them, required in CI); `ha.sh`, `replica.sh` and the replica overlay against stand-ins
 - `backend/tests/test_secret_files.py`, `backend/tests/db/test_rotation_db.py`, `browser/tests/test_secrets.py` — `<NAME>_FILE` and the previous JWT key
 - `.github/workflows/uptime.yml` — health check of the hosted demo when the `DEMO_URL` repository variable is set
 - `.github/workflows/quarterly-security.yml` — quarterly reminder only: runs `.github/scripts/quarterly-reminder.sh`, which opens an issue with the unchecked list in `.github/quarterly-security-check.md` and the last scheduled CI result; tests in `backend/tests/test_quarterly_reminder.py` (stub `gh`)
 - `backend/app/audit/usage.py` — global daily token budget (`llm_usage` table, `usage_counter` commits billed tokens on their own) and 50/80/100 % alerts
 - `README.md` — project overview, architecture, JD → feature map, quick start, demo walkthrough, screenshots
-- `docs/operations/postgres-ha.md` — DRAFT decision note on a highly available database (nothing built)
+- `docs/operations/postgres-ha.md` — runbook of the replica: set-up, status, planned switch, failover, what it does not survive, what was tested
 - `backend/tests/db/test_resilience_db.py` — dead connections replaced, no bound values in database errors
 - `docs/governance/` — DRAFTS, not approved: `data-processing-review.md` (every table, what leaves the server), `pii-retention-policy.md` (proposed periods), `ai-usage-policy.md` (staff-facing, Vietnamese)
 - `docs/ROADMAP.md` — AI agent rollout roadmap for a construction company (one page)

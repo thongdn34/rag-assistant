@@ -160,8 +160,8 @@ then re-seeds. Log in by clicking a user card. The demo users are **an.nguyen** 
 ## Security notes
 
 - **Secrets stay on the server.** `ANTHROPIC_API_KEY` and `JWT_SECRET` live only in the backend environment, or in
-  files mounted into the containers that use them (`docker-compose.secrets.yml`; plaintext on the host, not a secrets
-  manager). No public web variable (`NEXT_PUBLIC_*`) holds a secret. Keys never appear in responses, logs or audit
+  files mounted into the containers that use them (`docker-compose.secrets.yml`; optionally written from a SOPS store
+  encrypted with age; the mounted files are plaintext on the host). No public web variable (`NEXT_PUBLIC_*`) holds a secret. Keys never appear in responses, logs or audit
   rows.
 - **Identity reaches the tools.** The api mints a 60 s service JWT for each MCP call, carrying the user's role, ACL
   groups and run id. Each MCP tool re-checks the policy and filters data by those claims, so a compromised or
@@ -269,8 +269,9 @@ See [filemap.md](filemap.md) for a file-by-file map.
 
 - Company sign-on (`deploy/README.md` section 10) is untried with a real Entra tenant. Group changes take up to 60
   minutes (web) or 24 hours (Teams) to apply unless an operator revokes the sessions.
-- Single tenant, single VPS; no high availability ([a draft](docs/operations/postgres-ha.md) of what it would need),
-  no secrets manager, no off-site backup rotation, and no monitoring beyond logs and the admin pages.
+- Single tenant, single VPS; no high availability (an optional [replica on the same host](docs/operations/postgres-ha.md)
+  is promoted by hand and does not survive the server), no off-site backup rotation, and no monitoring beyond logs and
+  the admin pages.
 - No external penetration test and no legal review.
 - The mock model is scripted per scenario. Real answer quality needs the real model; use the eval set to compare
   models and prompts.

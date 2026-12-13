@@ -202,7 +202,10 @@ None of this has run on a server.
 | Threat | Control |
 |---|---|
 | A secret read from `docker inspect`, a process environment or a copied `.env` | Optional file secrets, each mounted only into the services that use it; a value given both ways stops the process; scripts print variable names, never values |
+| Secrets in a copied repository, disk image or backup | Optional SOPS store encrypted with age to the server's key and a recovery key; the rendered files can live on a tmpfs, and the key can be kept off the server (a person then pastes it after a reboot) |
 | A leaked signing key | `secrets.sh rotate-jwt --emergency` refuses the old key and ends the web sessions; a routine rotation accepts the old key for one token lifetime only, and the api refuses a longer window |
+| A leaked database, ERP, browser or demo admin password | One command each (`secrets.sh rotate …`); the database password reaches Postgres on stdin with statement logging off; values are never process arguments |
+| A broken primary database | Optional replica on the same host, promoted by hand; the old primary's container is removed and its volume is not served again, so there are not two primaries |
 | A secret or a row quoted in a log | SQLAlchemy errors carry no parameters; the retention and review scripts print the error type only; settings errors do not echo input |
 | Data kept longer than agreed, or deleted by mistake | Retention periods, all off by default; a dry run first; the nightly run deletes only after a backup of that night |
 | A write or a permitted-tool rule broken without anyone noticing | The quarterly review re-checks stored runs and lists accounts, flags and admin actions for a person to sign |
@@ -211,11 +214,16 @@ None of this has run on a server.
 
 Not covered:
 
-- Secret files are **plaintext** on the host, readable by the deploy user and by any code that gets to run in a
-  container that mounts them. That includes the child process that parses uploaded files, which inherits the api's
-  mounts. There is no secrets manager, no encryption at rest and no record of who read a secret.
-- Only the JWT key has a tooled rotation. Every other secret is changed by hand, and no expiry is tracked.
-- `./secrets` is not in the backups.
+- The files the containers read are **plaintext** on the host, store or not, readable by the deploy user, root, whoever
+  controls the Docker socket, and any code that gets to run in a container that mounts them. That includes the child
+  process that parses uploaded files, which inherits the api's mounts.
+- With the key stored on the server (the unattended form), the store adds no protection against whoever has that
+  account. There is no record of who decrypted or read a secret, no per-person access and no expiry. Changing the age
+  keys does not revoke an earlier copy of the store.
+- Secrets issued elsewhere are replaced by hand. No expiry is tracked, and nothing rotates on a schedule.
+- Plain secret files (no store) are not in the backups.
+- The replica holds a full copy of the database, and the replication connection is not encrypted (one host's Docker
+  network). Its role can read the whole data directory.
 - The audit log is not tamper-evident: whoever can write to the database can change or remove rows, and so can the
   retention job when `RETENTION_AUDIT_DAYS` is set. The review reads the same database it is checking.
 - Redaction is by pattern and field name. Chat messages, checkpoints and transcripts are stored as written, names and
@@ -223,7 +231,8 @@ Not covered:
 - Retention does not reach earlier backups or copies already sent to the provider, Microsoft Teams or Langfuse.
   Nothing serves a person's request to see or delete their data.
 - Container logs are limited by size, not by age.
-- One Postgres and one copy of each service on one host: no high availability and no tested failover.
+- One host and one copy of each service: no high availability. The replica does not survive the loss of the host or the
+  disk, copies every mistake at once, and failover was tried only on a developer machine.
 
 ## Not tested against a real model
 
