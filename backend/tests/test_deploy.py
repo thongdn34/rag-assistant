@@ -167,6 +167,7 @@ case "$*" in
   *--force-recreate*) echo "  files: $(cat secrets/jwt_secret)" >>"$STUB_LOG" ;;
   *get_settings*) echo "$STUB_PUBLIC_DEMO" ;;
   *scripts.reset_demo*) exit "${STUB_RESET_EXIT:-0}" ;;
+  *scripts.retention*) exit "${STUB_RETENTION_EXIT:-0}" ;;
   *scripts.trace_eval*) exit "${STUB_TRACE_EXIT:-0}" ;;
   *pg_restore*) cat >/dev/null; exit "${STUB_RESTORE_EXIT:-0}" ;;
 esac
@@ -211,14 +212,16 @@ def test_nightly_resets_with_the_api_stopped(tmp_path: Path) -> None:
     deploy = _nightly(tmp_path, backup_exit=0)
     assert deploy.run().returncode == 0
     lines = deploy.log.read_text().splitlines()
-    # The report reads the runs the reset deletes, so it comes before both the backup and the reset.
-    assert lines[:2] == [
+    # The report reads the runs that retention and the reset delete, so it comes first; retention deletes, so
+    # it comes after the backup.
+    assert lines[:3] == [
         "run --rm --no-deps -T api python -m scripts.trace_eval report --since 26h",
         "backup",
+        "run --rm --no-deps -T api python -m scripts.retention --yes",
     ]
-    assert lines[2] == "stop api mcp erp"  # the ERP stand-in forgets its entries when it stops
-    assert lines[3] == "run --rm --no-deps -T api python -m scripts.reset_demo --yes"
-    assert lines[4:] == ["start erp api mcp"]
+    assert lines[3] == "stop api mcp erp"  # the ERP stand-in forgets its entries when it stops
+    assert lines[4] == "run --rm --no-deps -T api python -m scripts.reset_demo --yes"
+    assert lines[5:] == ["start erp api mcp"]
 
 
 @pytest.mark.parametrize(
@@ -242,6 +245,21 @@ def test_nightly_reports_a_failed_check_and_a_failed_backup_together(tmp_path: P
     assert result.returncode == 1
     assert "A check on the stored runs failed" in result.stderr
     assert "the backup failed." in result.stderr
+
+
+def test_nightly_runs_retention_when_the_data_is_kept(tmp_path: Path) -> None:
+    deploy = _nightly(tmp_path, backup_exit=0)
+    result = deploy.run(STUB_PUBLIC_DEMO="False", NIGHTLY_RESET="false")
+    assert result.returncode == 0, result.stderr
+    assert deploy.calls("scripts.retention --yes") == 1
+
+
+def test_nightly_reports_a_failed_retention_job_and_still_resets(tmp_path: Path) -> None:
+    deploy = _nightly(tmp_path, backup_exit=0)
+    result = deploy.run(STUB_RETENTION_EXIT="1")
+    assert result.returncode == 1
+    assert deploy.calls("scripts.reset_demo") == 1
+    assert deploy.calls("scripts.send_alert MHC demo nightly job: The retention job failed.") == 1
 
 
 def test_nightly_reads_nightly_reset_from_backup_env(tmp_path: Path) -> None:
@@ -270,7 +288,10 @@ def test_nightly_after_a_failed_backup_resets_only_a_public_demo(
     assert result.returncode == 1
     assert deploy.calls("scripts.reset_demo") == resets
     assert deploy.calls("start erp api mcp") == resets
-    assert deploy.calls("scripts.send_alert MHC demo nightly job: the backup failed.") == 1
+    # Nothing is deleted by age without a copy from tonight.
+    assert deploy.calls("scripts.retention") == 0
+    message = "MHC demo nightly job: the backup failed. Retention was not run."
+    assert deploy.calls(f"scripts.send_alert {message}") == 1
 
 
 def test_nightly_restarts_the_api_and_alerts_when_the_reset_fails(tmp_path: Path) -> None:

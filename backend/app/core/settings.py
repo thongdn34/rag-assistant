@@ -30,6 +30,7 @@ _MIN_ADMIN_PASSWORD_LENGTH = 12
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _ENTRA_ISSUER = "https://login.microsoftonline.com/{tenant}/v2.0"
 _CALLBACK_PATH = "/auth/oidc/callback"
+_MIN_AUDIT_DAYS = 90
 _ROTATION_MARGIN = timedelta(minutes=60)
 """How much later than one token lifetime the previous signing key may still be accepted."""
 
@@ -149,6 +150,13 @@ class Settings(BaseSettings):
     # Model tokens per day across all users (0 = no limit) and an optional webhook for 50/80/100 % alerts.
     daily_token_budget: int = 0
     alert_webhook_url: SecretStr | None = None
+
+    # Retention in days (SPEC §13, `scripts/retention.py`); 0 keeps the data.
+    retention_chat_days: int = Field(default=0, ge=0)
+    retention_checkpoint_days: int = Field(default=0, ge=0)
+    retention_meeting_days: int = Field(default=0, ge=0)
+    retention_erp_screenshot_days: int = Field(default=0, ge=0)
+    retention_audit_days: int = Field(default=0, ge=0)
 
     # Optional Langfuse tracing (on when both keys are set). Content is redacted unless capture is on.
     langfuse_public_key: str | None = None
@@ -310,6 +318,13 @@ class Settings(BaseSettings):
         if self.sign_on == "oidc" and self.public_demo:
             raise ValueError("AUTH_MODE=oidc and PUBLIC_DEMO=true exclude each other.")
         return self
+
+    @field_validator("retention_audit_days")
+    @classmethod
+    def _keep_audit_long_enough(cls, value: int) -> int:
+        if 0 < value < _MIN_AUDIT_DAYS:
+            raise ValueError("RETENTION_AUDIT_DAYS is 0 (keep) or at least 90.")
+        return value
 
     @model_validator(mode="after")
     def _require_long_admin_password_in_public_demo(self) -> "Settings":
