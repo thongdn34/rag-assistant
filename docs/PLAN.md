@@ -218,7 +218,7 @@ Still open:
 
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
-| 31 | Entra ID / OIDC SSO, roles and ACL groups mapped from directory groups; remove demo login from production builds | heavy | — | in progress: built and checked against a mock identity provider only; not tried with Entra (below) |
+| 31 | Entra ID / OIDC SSO, roles and ACL groups mapped from directory groups; remove demo login from production builds | heavy | — | in progress: built; checked against a mock identity provider and **tested against Keycloak, not Entra**; not tried with Entra (below) |
 | 32 | Continuous evals on sampled production traces, regression gates on model, prompt and skill changes | careful | 30 | in progress: built and checked offline; no real-model baseline, no production traffic (below) |
 | 33 | Operations: HA Postgres, secrets in a manager instead of `.env`, log retention and PII policy, key rotation | heavy | 31 | in progress: **buildable part done, tried on a developer machine only** (replica on the same host, not HA; optional SOPS store; rotation tooled; no real server or second host; policy not approved; below) |
 | 34 | Governance: data-processing review, access reviews each quarter, AI usage policy (see `docs/ROADMAP.md`) | medium | 31 | in progress: **drafts and report ready, not approved**; no review of a live system (below) |
@@ -376,3 +376,31 @@ test.
 | Stack, secrets | Plain files moved into the store with the database password kept; every rotation with the old value refused or the new one in use (database, ERP login, admin login, signing key) and an ERP entry after the browser key change; render without the key changed nothing; unattended and attended render; store backed up, restored and opened with the recovery key; recipient changed; no value in any container's environment, `.env`, the store or the logs |
 | Not run | CI on GitHub (also the new step that installs `sops`); a server or a second host; the SSO files with the replica; web, browser and transcriber tests (no change to them); any real model |
 
+### Task 31 against Keycloak, 2026-12-14 (branch `phase-e-gaps`)
+
+**Tested against Keycloak, not Entra.** Keycloak 26.8.2 (image pinned by digest) is an OpenID provider this project did
+not write. It was run locally with a fictional realm; it says nothing about an Entra tenant, app registration, groups
+claim or Conditional Access, and it is not the external penetration test of Gate E. Repeat with
+`backend/devtools/keycloak/run.sh`.
+
+Found and fixed: after a key rotation at the provider every sign-in was refused (`unknown signing key`) until five
+minutes after the api's last key download, because the limit meant for tokens anybody can send also applied to ID
+tokens from the token endpoint. The SSO client now waits 10 s; Teams keeps five minutes.
+
+Differences from what Entra does or what the mock showed, recorded and not changed:
+
+- Keycloak has no tenant and puts no group ids in a token: `tid`, `oid` and `groups` are protocol mappers in the realm
+  (group attribute `object_id`, aggregated). `OIDC_ISSUER` is accepted only with `APP_ENV=dev` and on loopback, so a
+  `socat` container brings Keycloak to the api's own loopback; production still accepts Entra only.
+- The app sends no `id_token_hint` at logout, so Keycloak asks the person to confirm. Until then its session remains
+  and the next sign-in on that browser needs no password. The portal's own session ends either way.
+- A person disabled at the provider keeps an open portal session until it expires (60 minutes); nothing tells the app.
+  `manage_users disable` or `revoke` is the immediate switch.
+- An ID token with a second audience is refused.
+
+| Check | Result |
+|---|---|
+| Stack | Own Compose project from empty: the SSO images (no `demo_auth`), `APP_ENV=dev`, mock model and hash embeddings (read with `printenv` in `api` and `mcp` before the first request), Caddy TLS on `localhost`, Keycloak. `check.py` with scripted HTTP: 63 passed |
+| Covered | Code flow with PKCE; role, department, projects, ACL groups and employee link of four people; document list and admin API by role; a chat run with approval; refusals (unknown group only, no groups, two role groups, disabled at the provider, second audience, another application's token, other issuer in the token and in discovery, other tenant, no `oid`, wrong `state`, another browser, replay, error answer); logout; `manage_users revoke` and `disable`; group removed or changed at the provider; key rotation |
+| Browser | One pass by hand with headless Chromium on the web build: sign-in as engineer and admin, logout with Keycloak's confirmation, the two-roles message |
+| Not covered | Entra (the groups overage answer exists only there and in the mock), Teams with company sign-on, a secret or certificate rotation of the client at the provider, a real domain and certificate, Firefox or Safari |
