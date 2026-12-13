@@ -179,7 +179,7 @@ Left for the owner:
 | 27 | Contract compare: clause-level diff of a subcontract against the template, flagged deviations with citations | careful | — | done |
 | 28 | Meeting audio → minutes (faster-whisper), action items linked to people and RFIs | careful | — | done |
 | 29 | Teams adapter (bot + message extension) using the same API and approvals | heavy | — | done |
-| 30 | Eval cases for every new feature, including injection through web pages, contracts and transcripts | medium | 26–29 | todo |
+| 30 | Eval cases for every new feature, including injection through web pages, contracts and transcripts | medium | 26–29 | done on the mock model and a fake connector; not run on a real model (below) |
 
 Task 29 (2026-12-13): tested with locally signed tokens and a fake connector only; the owner still has to do the
 Microsoft side and the acceptance check in `deploy/teams/README.md`.
@@ -212,16 +212,45 @@ Still open:
   listed as not compared, not judged; minutes text is not checked against the transcript; and the transcriber
   container has network access.
 - Task 30 stays `todo`: contracts, meetings and the ERP have eval cases; Teams has none (the eval set drives the web
-  API).
+  API). Teams cases were added later on branch `phase-e`, see Phase E.
 
 ### Phase E: production grade (2027-04 onwards)
 
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
 | 31 | Entra ID / OIDC SSO, roles and ACL groups mapped from directory groups; remove demo login from production builds | heavy | — | todo |
-| 32 | Continuous evals on sampled production traces, regression gates on model, prompt and skill changes | careful | 30 | todo |
+| 32 | Continuous evals on sampled production traces, regression gates on model, prompt and skill changes | careful | 30 | in progress: built and checked offline; no real-model baseline, no production traffic (below) |
 | 33 | Operations: HA Postgres, secrets in a manager instead of `.env`, log retention and PII policy, key rotation | heavy | 31 | todo |
 | 34 | Governance: data-processing review, access reviews each quarter, AI usage policy (see `docs/ROADMAP.md`) | medium | 31 | todo |
 
 **Gate E:** an external penetration test of auth, policy and approval flows with every high finding fixed; a
 recurring security check each quarter (dependency and image scans, access review, audit-log sampling, injection evals).
+
+### Tasks 30 and 32, 2026-12-14 (branch `phase-e`)
+
+Task 30: 37 cases, with Teams cases through the real adapter (locally signed token, fake connector) and
+acceptance-record extractions, tagged `critical` / `injection`, run by a CI job on the built stack. Nothing has run
+against a Microsoft tenant, and the Teams, extraction, contract, meeting and ERP cases have never run on a real model.
+The extraction cases are trivially true on the mock. The Teams message extension and the recording upload have tests
+but no eval case.
+
+Task 32, what exists and what it does not do (SPEC §12):
+
+| Part | State |
+|---|---|
+| Mock golden set in CI | Catches policy, approval, ERP-guard and plumbing breaks. Sees no prompt or model regression. The job has never run on GitHub (not pushed); it has to be added to the required checks of `main` |
+| Stored-run checks and trace report | Run by `nightly.sh`. There is no production traffic, so they have only seen seeded and eval runs. Nobody is named to read the weekly samples; `evals/regression.yaml` is empty |
+| Prompt, tool and model gate | `evals/baseline.json` is **unverified**: no paid run. It only forces a change to be noticed and explained |
+| Skill approval | **The static lint is the only check enforced by default.** A replay of the critical cases (`make eval-skill`) is started by hand; its real-model failure blocks, and a pass is required only with `SKILL_EVAL_REQUIRED=true` (off everywhere). No replay has run on a real model; a mock replay is a plumbing test |
+| Not gated at all | Embedder changes, graph logic, approved experiences, reflection and minutes prompts, `LLM_LIGHT_MODEL` outside extraction |
+
+Cut from the design: A/B replay against the run a skill came from, similarity-based case choice, a skill badge and API
+fields for results, re-checking all approved skills after a model change.
+
+| Check | Result |
+|---|---|
+| Static | ruff check and format (backend, embedder, transcriber, browser, erp); pyright 0 errors (backend, browser, transcriber) |
+| Tests | backend 737 passed, 10 skipped on the host (OCR, font and Linux-only tests); web lint, typecheck, 48 tests and build |
+| Stack | A separate Compose project with empty volumes, mock model and hash embeddings: eval 37/37; skill replay passed (15 cases for a skill of every department, 8 for one department), nothing submitted by the replay; `nightly.sh` once before the skill gate was added (trace report clean, then the backup stopped for want of an age recipient and the data was kept) |
+| Not run | CI on GitHub; backend tests inside the backend image; anything on a real model |
+
