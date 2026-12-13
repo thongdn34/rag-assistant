@@ -76,6 +76,7 @@ jobs:
         run: |
           uv run pyright
           cd ../browser && uv sync --locked && uv run pyright
+          cd ../transcriber && uv sync --locked && uv run pyright
 
       - name: Pytest (mock LLM, hash embeddings, Postgres)
         run: uv run pytest -rs
@@ -183,6 +184,12 @@ jobs:
         run: |
           docker build --target test -t browser-test browser
           docker run --rm --network none -e REQUIRE_CHROMIUM=1 -v "$PWD/erp:/erp:ro" browser-test
+
+      - name: Transcriber decoder against damaged and hostile files (in its image, no network)
+        if: matrix.image == 'transcriber'
+        run: |
+          docker build --target test -t transcriber-test transcriber
+          docker run --rm --network none -e SEED_DIR=/seed -v "$PWD/data/seed:/seed:ro" transcriber-test
 
       - name: Scan ${{ matrix.image }} for fixable high or critical vulnerabilities (Trivy)
         run: |

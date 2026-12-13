@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 import av
+import av.error
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
 from faster_whisper import WhisperModel
@@ -33,6 +34,7 @@ LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "vi") or None
 MAX_BYTES = int(os.environ.get("TRANSCRIBER_MAX_MB", "25")) * 1024 * 1024
 MAX_SECONDS = int(os.environ.get("TRANSCRIBER_MAX_SECONDS", "3600"))
 MAX_WAITING = 3
+MAX_BAD_PACKETS = 300
 SAMPLE_RATE = 16_000
 
 log = logging.getLogger("transcriber")
@@ -68,37 +70,62 @@ def demuxer(head: bytes) -> str | None:
 
 
 def decode(data: bytes, max_seconds: int) -> np.ndarray:
-    """Mono 16 kHz float32 samples, at most `max_seconds` of them."""
+    """Mono 16 kHz float32 samples, at most `max_seconds` of them.
+
+    A damaged packet is skipped and decoding goes on: stopping there would drop the rest of the recording
+    without anyone noticing. A file with more than `MAX_BAD_PACKETS` of them is refused.
+    """
     name = demuxer(data[:12])
     if name is None:
         raise Unreadable
     limit = max_seconds * SAMPLE_RATE
     chunks: list[np.ndarray] = []
     total = 0
-    resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+    skipped = 0
+    resampler: av.AudioResampler | None = None
+    source: tuple[str, str, int] | None = None
+
+    def take(frame: av.AudioFrame | None) -> None:
+        """Add a frame (`None`: the samples the resampler still holds) to `chunks`."""
+        nonlocal total
+        assert resampler is not None
+        for out in resampler.resample(frame):
+            samples = out.to_ndarray().reshape(-1)
+            total += samples.size
+            if total > limit:
+                raise TooLong
+            chunks.append(samples)
+
     try:
         with av.open(io.BytesIO(data), mode="r", format=name, metadata_errors="ignore") as container:
             if not container.streams.audio:
                 raise Unreadable
-            frames = container.decode(audio=0)
-            while True:
+            for packet in container.demux(audio=0):
                 try:
-                    frame = next(frames, None)
-                except av.error.InvalidDataError:
+                    frames = packet.decode()
+                except av.error.FFmpegError:
+                    skipped += 1
+                    if skipped > MAX_BAD_PACKETS:
+                        raise Unreadable from None
                     continue
-                # `None` flushes the samples the resampler still holds.
-                for out in resampler.resample(frame):
-                    samples = out.to_ndarray().reshape(-1)
-                    total += samples.size
-                    if total > limit:
-                        raise TooLong
-                    chunks.append(samples)
-                if frame is None:
-                    break
+                for frame in frames:
+                    # Joined files can change format midway; a resampler takes one format only.
+                    found = (frame.format.name, frame.layout.name, frame.sample_rate)
+                    if found != source:
+                        if resampler is not None:
+                            take(None)
+                        resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+                        source = found
+                    frame.pts = None  # skipped packets leave gaps the resampler must not mind
+                    take(frame)
+            if resampler is not None:
+                take(None)
     except (av.error.FFmpegError, ValueError) as exc:
         raise Unreadable from exc
     if not chunks:
         raise Unreadable
+    if skipped:
+        log.warning("skipped %d damaged audio packets", skipped)
     return np.concatenate(chunks).astype(np.float32) / 32768.0
 
 

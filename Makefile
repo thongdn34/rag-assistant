@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate seed reset-demo test test-backend test-web test-browser lint typecheck fmt eval dev-api dev-mcp dev-web
+.PHONY: up down logs migrate seed reset-demo test test-backend test-web test-browser test-transcriber lint typecheck fmt eval dev-api dev-mcp dev-web
 
 COMPOSE := docker compose
 BACKEND := cd backend &&
@@ -52,6 +52,11 @@ test-browser:
 	docker build --target test -t construction-agent-demo-browser-test ./browser
 	docker run --rm --network none -e REQUIRE_CHROMIUM=1 -v "$(CURDIR)/erp:/erp:ro" construction-agent-demo-browser-test
 
+# The transcriber's decoder against damaged and hostile files, in its image, with no network at all.
+test-transcriber:
+	docker build --target test -t construction-agent-demo-transcriber-test ./transcriber
+	docker run --rm --network none -e SEED_DIR=/seed -v "$(CURDIR)/data/seed:/seed:ro" construction-agent-demo-transcriber-test
+
 lint:
 	$(BACKEND) uv run ruff check . ../embedder ../transcriber ../browser ../erp
 	$(BACKEND) uv run ruff format --check . ../embedder ../transcriber ../browser ../erp
@@ -60,6 +65,7 @@ lint:
 typecheck:
 	$(BACKEND) uv run pyright
 	cd browser && uv run pyright
+	cd transcriber && uv run pyright
 	$(WEB) pnpm typecheck
 
 fmt:
