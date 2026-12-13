@@ -298,3 +298,26 @@ merge the workflow to the default branch, trigger it once and keep a calendar re
 | Static and tests | ruff check and format (backend, embedder, transcriber, browser, erp), pyright 0 errors (backend, browser, transcriber), `check_baseline` (no real-model baseline); backend 960 passed, 10 skipped on the host (OCR, font and Linux-only tests); browser tests 72 passed on the host and in their image; web lint, typecheck, 62 tests, demo and SSO builds |
 | Stack | A separate Compose project, the production and secrets files, mock model and hash embeddings, `api`, `mcp`, `erp`, `browser`, `postgres` (no web, Caddy or embedder): no secret value in any container's environment; eval 37/37 (run from the host, with the Teams and injection cases); `backup.sh` with age 1.2 and rclone to a local directory; `restore.sh --check` and `--yes`; `nightly.sh` with retention on rows aged by hand, with the reset on, off, and with a failed copy; routine and emergency key rotation, and the manual one for `.env`; `make review`; requests after a database restart |
 | Not run | A server, TLS or cron; a real backup remote; the SSO files together with the secrets file as a running stack (rendered in tests only); CI and both workflows on GitHub; the backend tests inside the backend image; any real model; any Entra or Teams tenant |
+
+### Review fixes, 2026-12-14 (branch `phase-e`)
+
+A review of the branch found problems; each was reproduced before its fix. Two of them change what was recorded above:
+the CI `evals` job as first written never gave its settings to the containers and would have failed (24 of 37 cases),
+and the CI secret scan would have failed on a made-up value in a test.
+
+| Found | Now |
+|---|---|
+| Retention stopped for good above 32767 ids in one statement, and collected every purged run again each night | Id lists are one array; a run with nothing left is not collected. The same for the access checks |
+| A critical eval failure could be cleared by running the baseline again or deleting the case; a write approved twice passed | Both fail the gate. A fix outside the fingerprint is cleared by editing the file, in review |
+| Other tabs kept the earlier user after a logout or account switch (company sign-on) | Tabs tell each other and ask `GET /me` again |
+| `disable` then `enable` gave Teams access back; a restore undid disable and revoke | `disable` needs a new web sign-in; the restore ends every sign-in. **Accounts disabled after the backup still have to be disabled again by hand** |
+| Sign-on could start on a used demo database; refused callbacks left no audit row; over the rate limit the callback answered JSON | Refused at start-up (until a company user has signed in); audited, capped; a redirect to the login page |
+| `make review` could wipe a signed report; the seed succeeded with unindexed documents | Refused; the seed exits 1 |
+
+| Check | Result |
+|---|---|
+| Static and tests | ruff check and format, pyright 0 errors (backend, browser, transcriber), `check_baseline` (no real-model baseline); backend 986 passed, 10 skipped on the host; browser tests 72 passed on the host; web lint, typecheck, 69 tests, demo and SSO builds; gitleaks 8.30.1 over the branch's history clean |
+| CI `evals` commands | Run locally on empty volumes with the host ports moved: eval 37/37 on the mock |
+| Tabs | Chromium against the web build and the api with the mock identity provider: logout, sign-in and account switch in one tab reached the other |
+| Restore | `restore.sh --yes` on a local stack with a backup from before the sign-on migration (a stand-in for age) |
+| Not run | CI on GitHub; the backend tests inside the backend image; image builds and Trivy for these changes; Firefox or Safari; a real tenant; any real model |
