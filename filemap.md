@@ -63,7 +63,7 @@
 - `backend/app/agent/citations.py` — `[doc:<uuid>#p<n>]` check against run hits, rewrite to `[n]` + ordered citation list
 - `backend/app/agent/events.py` — `EventBus`: `run_events` writer (per-run seq) + in-process notifier for live SSE listeners
 - `backend/app/agent/persistence.py` — `StepRecorder` (`run_steps` rows, redacted args/summaries)
-- `backend/app/agent/checkpoint.py` — `open_checkpointer`: `AsyncPostgresSaver` on a psycopg pool in schema `langgraph`
+- `backend/app/agent/checkpoint.py` — `open_checkpointer`: `AsyncPostgresSaver` on a psycopg pool in schema `langgraph`, connections checked before use
 - `backend/app/learning/__init__.py` — learning hooks used by the agent/chat API (`retrieve_context`, `after_run`, `on_feedback`; called via the module so tests can monkeypatch them)
 - `backend/app/learning/types.py` — `RetrievedSkill`/`RetrievedExperience`/`RetrievedContext`, `DraftedSkill`
 - `backend/app/learning/lint.py` — `lint_text` / `lint_tools`: what approval refuses (tags, links, override phrases, ids, personal data, unlisted tools)
@@ -196,5 +196,7 @@
 - `.github/workflows/uptime.yml` — health check of the hosted demo when the `DEMO_URL` repository variable is set
 - `backend/app/audit/usage.py` — global daily token budget (`llm_usage` table, `usage_counter` commits billed tokens on their own) and 50/80/100 % alerts
 - `README.md` — project overview, architecture, JD → feature map, quick start, demo walkthrough, screenshots
+- `docs/operations/postgres-ha.md` — DRAFT decision note on a highly available database (nothing built)
+- `backend/tests/db/test_resilience_db.py` — dead connections replaced, no bound values in database errors
 - `docs/ROADMAP.md` — AI agent rollout roadmap for a construction company (one page)
 - `docs/screenshots/` — README screenshots (login, chat + trace, citation sheet, approval, extract, admin)
