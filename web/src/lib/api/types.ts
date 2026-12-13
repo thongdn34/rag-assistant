@@ -16,6 +16,8 @@ export type User = z.infer<typeof userSchema>;
 
 export const loginResponseSchema = z.object({ token: z.string(), user: userSchema });
 
+export const logoutResponseSchema = z.object({ logout_url: z.url() });
+
 export const demoConfigSchema = z.object({
   public_demo: z.boolean(),
   admin_login: z.enum(["open", "password", "disabled"]),

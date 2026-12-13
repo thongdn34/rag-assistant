@@ -21,6 +21,8 @@ import {
   documentSchema,
   feedbackOutSchema,
   loginResponseSchema,
+  logoutResponseSchema,
+  userSchema,
   meetingDetailSchema,
   meetingSchema,
   demoConfigSchema,
@@ -35,6 +37,12 @@ export const demoLogin = (username: string, password?: string) =>
   apiJson("/auth/demo-login", loginResponseSchema, {
     json: password ? { username, password } : { username },
   });
+
+/** The signed-in user (SSO reads it at start-up; the demo login response already carries it). */
+export const getMe = () => apiJson("/me", userSchema);
+
+/** SSO only: ends the server session and returns where to end the identity provider's. */
+export const ssoLogout = () => apiJson("/auth/logout", logoutResponseSchema, { method: "POST" });
 
 export const listConversations = () => apiJson("/conversations", z.array(conversationSummarySchema));
 
