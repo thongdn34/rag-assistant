@@ -71,6 +71,7 @@ Playwright service that can reach nothing but that ERP. Details are in [docs/SPE
 | Browser agent with approval | The agent drafts a timesheet or material requisition on a fictional ERP with its own login, and submits only after the user approves the exact values. The browser is held to one origin on every request (redirects and subresources included), the ERP password never reaches the model, and every run keeps its steps, refused requests and screenshot | `browser/`, `erp/`, `backend/app/erp/`, `web/src/components/admin/erp-tab.tsx` |
 | Document extraction mini-app | A scanned acceptance record (biên bản nghiệm thu) is turned into a validated Pydantic record with per-field confidence and OCR-tolerant post-checks. Fields below 0.7 are outlined for review, then the user saves the record to the project | `backend/app/extraction/`, `web/src/components/extract/` |
 | Meeting minutes from audio | A recording is transcribed by faster-whisper (optional service), turned into decisions and action items by one structured model call, then linked to employees and RFIs in code. The transcript is untrusted: it is fenced, the recording triggers no write, and the audio is deleted after transcription | `backend/app/meetings/`, `backend/app/transcription/`, `transcriber/`, `web/src/components/meetings/` |
+| Chat platform (Microsoft Teams) | Optional bot and search message extension over the same agent, tools and approvals. Bot Framework tokens and `serviceUrl` are checked before anything runs, Teams users are mapped to app users by an explicit list, and approval buttons pass the same owner and approval-id checks as the web. Tested with locally signed tokens and a fake connector, not yet against a Microsoft tenant | `backend/app/teams/`, `deploy/teams/` |
 | Evaluation, quality gates | A 29-case golden set runs through the real API, with checks on tools, denials, citations, leaked text, step budget and approvals. CI runs ruff, pyright (strict), pytest against Postgres, ESLint, tsc and Vitest, all offline | `evals/`, `backend/scripts/run_evals.py`, `.github/workflows/ci.yml` |
 | Deployment | Docker Compose (7 services, healthchecks), a production override with Caddy (TLS, SSE-safe proxy, security headers), and a VPS runbook | `docker-compose*.yml`, `deploy/` |
 
@@ -234,6 +235,7 @@ See [filemap.md](filemap.md) for a file-by-file map.
 - Single tenant, single VPS; no HA, no off-site backup rotation, and no monitoring beyond logs and the admin pages.
 - The mock model is scripted per scenario. Real answer quality needs the real model; use the eval set to compare
   models and prompts.
-- Next features: **Teams / WhatsApp** adapters and continuous evals on production traces.
+- The **Teams** adapter has not run against a real tenant (`deploy/teams/README.md` lists the owner's steps).
+- Next features: a **WhatsApp** adapter and continuous evals on production traces.
 
 A rollout plan for a real company is in [docs/ROADMAP.md](docs/ROADMAP.md).

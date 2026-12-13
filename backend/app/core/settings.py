@@ -1,5 +1,6 @@
 """Application settings from environment variables (see .env.example)."""
 
+import uuid
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -17,7 +18,10 @@ _MIN_ADMIN_PASSWORD_LENGTH = 12
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # A refused setting must not print the other values: they include secrets.
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+    )
 
     # Database: async SQLAlchemy URL (asyncpg). The psycopg URL for the LangGraph checkpointer is derived.
     database_url: str = "postgresql+asyncpg://mhc:mhc@localhost:5432/mhc"
@@ -53,6 +57,17 @@ class Settings(BaseSettings):
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str = "https://cloud.langfuse.com"
     langfuse_capture_content: bool = False
+
+    # Microsoft Teams adapter (SPEC §7, deploy/teams/). Off unless enabled; then all of it is required.
+    teams_enabled: bool = False
+    teams_app_id: str | None = None
+    teams_app_password: SecretStr | None = None
+    teams_tenant_id: str | None = None
+    teams_user_map: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict[str, str])
+    """Entra object id (lowercase) → app username: the only way a Teams user reaches the assistant."""
+    teams_service_url_hosts: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["smba.trafficmanager.net"]
+    )
 
     # LLM
     llm_provider: Literal["anthropic", "mock"] = "mock"
@@ -92,13 +107,32 @@ class Settings(BaseSettings):
         "langfuse_public_key",
         "langfuse_secret_key",
         "browser_service_key",
+        "teams_app_id",
+        "teams_app_password",
+        "teams_tenant_id",
         mode="before",
     )
     @classmethod
     def _empty_key_is_none(cls, value: object) -> object:
         return None if value == "" else value
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("teams_user_map", mode="before")
+    @classmethod
+    def _parse_teams_user_map(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        mapping: dict[str, str] = {}
+        for entry in filter(None, (part.strip() for part in value.split(","))):
+            object_id, separator, username = (part.strip() for part in entry.partition("="))
+            if not separator or not username:
+                raise ValueError("TEAMS_USER_MAP entries are <Entra object id>=<username>.")
+            key = str(uuid.UUID(object_id))
+            if key in mapping:
+                raise ValueError("TEAMS_USER_MAP lists an object id twice.")
+            mapping[key] = username
+        return mapping
+
+    @field_validator("cors_origins", "teams_service_url_hosts", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:
         if isinstance(value, str):
@@ -133,6 +167,21 @@ class Settings(BaseSettings):
         password = self.admin_password
         if self.public_demo and password and len(password.get_secret_value()) < _MIN_ADMIN_PASSWORD_LENGTH:
             raise ValueError("ADMIN_PASSWORD must have at least 12 characters in a public demo.")
+        return self
+
+    @model_validator(mode="after")
+    def _require_complete_teams_setup(self) -> "Settings":
+        if not self.teams_enabled:
+            return self
+        for name, value in (("TEAMS_APP_ID", self.teams_app_id), ("TEAMS_TENANT_ID", self.teams_tenant_id)):
+            try:
+                uuid.UUID(value or "")
+            except ValueError:
+                raise ValueError(f"TEAMS_ENABLED needs {name} (a GUID).") from None
+        if self.teams_app_password is None:
+            raise ValueError("TEAMS_ENABLED needs TEAMS_APP_PASSWORD (the bot's client secret).")
+        if not self.teams_user_map:
+            raise ValueError("TEAMS_ENABLED needs TEAMS_USER_MAP: without it nobody may use the bot.")
         return self
 
     @property

@@ -178,8 +178,11 @@ Left for the owner:
 | 26 | Browser agent on a fake ERP (Playwright): drafts timesheet or requisition entries, submits only after approval of the exact values, records each run | heavy | — | done |
 | 27 | Contract compare: clause-level diff of a subcontract against the template, flagged deviations with citations | careful | — | done |
 | 28 | Meeting audio → minutes (faster-whisper), action items linked to people and RFIs | careful | — | done |
-| 29 | Teams adapter (bot + message extension) using the same API and approvals | heavy | — | todo |
+| 29 | Teams adapter (bot + message extension) using the same API and approvals | heavy | — | done |
 | 30 | Eval cases for every new feature, including injection through web pages, contracts and transcripts | medium | 26–29 | todo |
+
+Task 29 (2026-12-13): tested with locally signed tokens and a fake connector only; the owner still has to do the
+Microsoft side and the acceptance check in `deploy/teams/README.md`.
 
 **Gate D:** threat model updated for the new inputs (web pages, audio, chat platforms); the browser agent can only
 reach an allowlisted host and cannot submit without an approval token; new tools are covered by the policy module

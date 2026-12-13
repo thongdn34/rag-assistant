@@ -122,6 +122,19 @@ def check_meeting_access(ctx: UserContext, project_code: str | None = None) -> D
     return decision
 
 
+def check_teams_conversation(conversation_type: str | None) -> Decision:
+    """May the assistant answer in this Teams conversation? Only a private chat with the sender: in a group
+    chat or a channel every member would read data fetched with the sender's permissions."""
+    if conversation_type == "personal":
+        return Decision(True, "")
+    return Decision(False, "Trợ lý chỉ trả lời trong trò chuyện riêng. Vui lòng nhắn trực tiếp cho trợ lý.")
+
+
+def can_quote_outside(*, acl_group: str, project_code: str | None) -> bool:
+    """May a document's text be copied into a chat whose readers are unknown? Company-wide documents only."""
+    return acl_group == "all-staff" and project_code is None
+
+
 def project_denied_reason(project_code: str) -> str:
     return f"Bạn không có quyền truy cập dữ liệu dự án {project_code}."
 
