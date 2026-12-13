@@ -360,8 +360,8 @@ Approval of a skill then refuses (409): always, when a `failed` row exists for t
 
 ## 13. Operations and governance
 
-Nothing here makes the database or the application highly available, and no secrets manager is run
-(`docs/operations/postgres-ha.md` and `docs/governance/` hold drafts).
+Everything here is optional and off by default, for one server. Nothing makes the database or the application highly
+available (`docs/operations/postgres-ha.md`); `docs/governance/` holds drafts.
 
 **Secrets from files.** For every secret setting (`JWT_SECRET`, `JWT_SECRET_PREVIOUS`,
 `JWT_SECRET_PREVIOUS_EXPIRES_AT`, `ANTHROPIC_API_KEY`, `ADMIN_PASSWORD`, `ALERT_WEBHOOK_URL`, `LANGFUSE_SECRET_KEY`,
@@ -369,8 +369,26 @@ Nothing here makes the database or the application highly available, and no secr
 also read `<NAME>_FILE` from the process environment; the `erp` and `browser` services do so for `ERP_PASSWORD` and
 `BROWSER_SERVICE_KEY`. Both `<NAME>` and `<NAME>_FILE` set, or a file that cannot be read, stops the process; an empty
 file counts as unset. `DATABASE_PASSWORD` is put into the database URLs, which then need none. The overlay
-`docker-compose.secrets.yml` (last `-f` file) mounts one file per secret from `./secrets` into only the services that
-use it. The files are plaintext on the host; a manager that writes files can fill the same directory.
+`docker-compose.secrets.yml` (last `-f` file) mounts one file per secret from `SECRETS_DIR` (from `.env`, default
+`./secrets`) into only the services that use it. Those files are plaintext on the host.
+
+**Secrets manager** (`deploy/secrets.sh`, [SOPS](https://github.com/getsops/sops) with age; no service runs). When
+`secrets.sops.json` exists (`SECRETS_STORE`; made by `vault-init`) it is the source of every secret: each value is
+encrypted to the age recipients given at creation (this server's key and a recovery key), every change writes the
+store and then the files, and `render` writes the files again from it. Without the identity (`SOPS_AGE_KEY_FILE` or
+`SOPS_AGE_KEY`) nothing is decrypted and no file changes. `backup.sh` copies the store, never the identity.
+
+**Rotation** (`deploy/secrets.sh`; needs `COMPOSE` with the secrets file): `rotate-jwt`; `rotate postgres_password`
+(stores the new value, sets it in Postgres over the local socket, recreates mcp and api; the old value is stored again
+when Postgres refuses it); `rotate erp_password | browser_service_key | admin_password` (stores, recreates the readers);
+`set <name>` for a value issued elsewhere (from stdin). Values are never printed or passed as process arguments.
+
+**Postgres replica** (`docker-compose.ha.yml`, `deploy/ha.sh`): a second container on the same host that streams from
+the primary, asynchronously, through the slot `ha_replica` (`max_slot_wal_keep_size` 2 GB). `status` exits 1 unless it
+streams within `HA_MAX_LAG_BYTES`; `nightly.sh` alerts on that. `promote` stops api and mcp, removes the primary,
+promotes the replica and swaps `PG_PRIMARY_VOLUME` and `PG_REPLICA_VOLUME` in `.env`, so the service name `postgres`
+and every URL and script stay; it is refused without `--force` when the replica is behind or the primary does not
+answer. Failover is by hand. It does not survive the loss of the host or its disk.
 
 **Retention** (`app/operations/retention.py`, `scripts/retention.py`, run nightly by `deploy/nightly.sh` after a
 successful backup; dry run unless `--yes`). Every period is in days and `0` (the default) keeps the data. A run that

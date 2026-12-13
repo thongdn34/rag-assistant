@@ -5,7 +5,8 @@ There are two kinds of deployment, and a database belongs to one of them for goo
 | | Public demo | Company sign-on |
 |---|---|---|
 | Compose files | `docker-compose.yml`, `docker-compose.prod.yml` | the same two plus `docker-compose.sso.yml` |
-| Secrets from files (optional, section 7) | add `docker-compose.secrets.yml` last | add `docker-compose.secrets.yml` last |
+| Secrets from files or an encrypted store (optional, section 7) | add `docker-compose.secrets.yml` | add `docker-compose.secrets.yml` |
+| Database replica (optional, `docs/operations/postgres-ha.md`) | add `docker-compose.ha.yml` | add `docker-compose.ha.yml` |
 | Sign-in | one-click demo accounts (admin with a password) | Microsoft Entra ID; the backend image has no demo sign-in code |
 | Data | fictional seed data, deleted every night | kept |
 
@@ -164,7 +165,7 @@ reviewer can run the replay.
 
 ## 6. Backups and the nightly reset
 
-All state lives in named volumes: `pg_data` (database), `app_data` (uploads, page images), `caddy_data`
+All state lives in named volumes: `pg_data` (database; `pg_replica_data` after a failover, section 8), `app_data` (uploads, page images), `caddy_data`
 (certificates), `hf_cache` (model, re-downloadable). `deploy/backup.sh` dumps the database and the uploaded files,
 encrypts both with [age](https://age-encryption.org) and copies them off the server with [rclone](https://rclone.org).
 `deploy/nightly.sh` runs it and then puts the demo back to its seed data.
@@ -207,6 +208,8 @@ What `nightly.sh` does:
   `nightly.log` after the first night.
 - The reset deletes the run history that the monthly department budgets are counted from, so with a nightly reset
   those caps work per day. Across days, spend is bounded by `DAILY_TOKEN_BUDGET` and the Anthropic console limit.
+
+With the encrypted store (section 7.2), `secrets.sops.json` is copied with them.
 
 Visitor chats and uploads are in the backups too. Local copies older than 14 days (`KEEP_DAYS`) are removed after a
 successful backup; **copies on the remote are never removed** by these scripts. Delete old ones yourself, for example
@@ -251,35 +254,37 @@ Uptime: set the repository variable `DEMO_URL` (`gh variable set DEMO_URL --body
 
 ## 7. Secrets and key rotation
 
-### 7.1 Secrets from files (optional)
+Three ways to hold the secrets, each optional on top of the one before:
 
-`docker-compose.secrets.yml` gives each secret to the containers that use it as a file from `./secrets`, instead of
-an environment variable from `.env`. The files are **plaintext on this server**: whoever can read the repository as
-the deploy user, or run code in a container that mounts a file, can read it. It is not a secrets manager. The
-directory is mode 0700, is not committed and is **not in the backups**: keep a copy of what cannot be re-issued in
-your password manager.
+| | Where a value is kept | Rotation |
+|---|---|---|
+| `.env` (default) | plaintext in the file and in the containers' environment | by hand |
+| Files (7.1) | plaintext under `SECRETS_DIR` | `deploy/secrets.sh` |
+| Encrypted store (7.2) | `secrets.sops.json`; files are written from it | `deploy/secrets.sh` |
+
+### 7.1 Secrets from files
+
+`docker-compose.secrets.yml` gives each secret to the containers that use it as a file from `SECRETS_DIR` (set in
+`.env`; default `./secrets`), instead of an environment variable. The files are **plaintext on this server**: whoever can
+read the directory as the deploy user, or run code in a container that mounts a file, can read them. The directory is
+mode 0700, is not committed and is **not in the backups**: keep a copy of what cannot be re-issued in your password
+manager, or use 7.2.
 
 ```bash
-deploy/secrets.sh init      # creates ./secrets with every file the overlay mounts; never overwrites one
+deploy/secrets.sh init      # creates every file the overlay mounts; never overwrites one
 ```
 
 `init` generates the JWT key, the browser service key and the database, admin and ERP passwords, leaves the other
-files empty, and names the secret lines still set in `.env`. To put your own value into a file without it reaching the
-shell history:
+files empty, and names the secret lines still set in `.env`. `set` reads a value at a hidden prompt (or from stdin), so
+it does not reach the shell history:
 
 ```bash
-put() {
-  local value
-  read -rsp "$1: " value && echo
-  rm -f "secrets/.$1.new"
-  printf '%s' "$value" >"secrets/.$1.new" && chmod 444 "secrets/.$1.new" && mv -f "secrets/.$1.new" "secrets/$1"
-}
-put anthropic_api_key       # likewise oidc_client_secret, teams_app_password, alert_webhook_url, …
+deploy/secrets.sh set anthropic_api_key --no-restart   # likewise oidc_client_secret, teams_app_password, alert_webhook_url, …
 ```
 
-**On a server that already runs**, put the current database password in first (`put postgres_password`): the database
-volume keeps the password it was created with, whatever the file says. Copy `jwt_secret` too if nobody should be
-signed out by the move.
+**On a server that already runs**, set the current database password first (`deploy/secrets.sh set postgres_password`):
+the database volume keeps the password it was created with, whatever the file says. Copy `jwt_secret` into its file
+too if nobody should be signed out by the move.
 
 Then **delete the secret lines from `.env`** (a value given both ways stops the process that reads it, and
 `.env.example` sets `JWT_SECRET` and `POSTGRES_PASSWORD`):
@@ -288,7 +293,7 @@ Then **delete the secret lines from `.env`** (a value given both ways stops the 
 sed -i -E '/^(JWT_SECRET|ANTHROPIC_API_KEY|ADMIN_PASSWORD|ALERT_WEBHOOK_URL|LANGFUSE_SECRET_KEY|TEAMS_APP_PASSWORD|OIDC_CLIENT_SECRET|POSTGRES_PASSWORD|ERP_PASSWORD|BROWSER_SERVICE_KEY)=/d' .env
 ```
 
-Add the overlay **last** everywhere the compose files are listed, and start the stack:
+Add the overlay **last** of these files everywhere the compose files are listed, and start the stack:
 
 ```bash
 alias dcp='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.secrets.yml'
@@ -304,13 +309,96 @@ COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml -f dock
 
 The public demo's admin password is then `cat secrets/admin_password`.
 
-### 7.2 Rotating the JWT key
+### 7.2 Encrypted store (SOPS with age)
+
+[SOPS](https://github.com/getsops/sops) encrypts each value to one or more [age](https://age-encryption.org) keys.
+There is no server to run, seal or upgrade, which is why it was chosen over a manager such as OpenBao for one host:
+there the unseal key or auto-unseal credential would sit on the same machine, or a person would have to be present at
+every restart, and its access log, short-lived credentials and per-person policies only pay off with more hosts or
+operators. **None of those exist here**: whoever has a key can read every secret, and nothing records that they did.
+
+**Install** (server, x86-64; check the current release and its checksum file):
+
+```bash
+sudo apt install age
+curl -fsSLO https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  sops-v3.13.3.linux.amd64" | sha256sum -c -
+sudo install -m 0755 sops-v3.13.3.linux.amd64 /usr/local/bin/sops
+```
+
+**Keys.** Two, so that losing the server does not lose the secrets:
+
+```bash
+# on the server
+sudo install -d -m 0700 -o "$USER" /etc/mhc && age-keygen -o /etc/mhc/age.key && chmod 400 /etc/mhc/age.key
+# the recovery key: made on YOUR machine and kept there (the backup key of section 6 serves)
+```
+
+**Create the store.** On a new server this generates what 7.1 `init` would; on one that already uses files it takes
+their values, the database password included:
+
+```bash
+export SOPS_AGE_KEY_FILE=/etc/mhc/age.key
+export SOPS_AGE_RECIPIENTS="$(age-keygen -y /etc/mhc/age.key),age1…your-recovery-public-key"
+deploy/secrets.sh vault-init          # vault-init DIR takes the files from another directory
+```
+
+and add to `deploy/backup.env`: `SOPS_AGE_KEY_FILE=/etc/mhc/age.key`. The overlay, `dcp` and `COMPOSE` are those of 7.1.
+
+From then on the store is the source: change values with `secrets.sh set` and `rotate` only (a file edited by hand is
+overwritten by the next `render`). `deploy/secrets.sh list` shows which names hold a value.
+
+**Plaintext in memory only (recommended with the store).** The containers need files, so put them on a tmpfs, which a
+power-off empties. Add `SECRETS_DIR=/run/mhc-secrets` to `.env`, have the directory made at boot, and remove the old
+`./secrets`:
+
+```bash
+echo "d /run/mhc-secrets 0700 $USER $USER -" | sudo tee /etc/tmpfiles.d/mhc-secrets.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/mhc-secrets.conf
+deploy/secrets.sh render && dcp up -d
+```
+
+After a reboot the containers that mount a secret stay down until someone renders and starts them:
+`deploy/secrets.sh render && dcp up -d`. Decide how that happens (this has not been tried on a Linux server):
+
+| Unseal | The key is | After a reboot | Protects against |
+|---|---|---|---|
+| Unattended | `/etc/mhc/age.key`; run `render` and `up -d` from a `@reboot` cron line or a systemd unit | nothing to do | a copied repository or backup; **not** anyone who has the deploy user or root |
+| Attended | not on the server: no key file, `SOPS_AGE_KEY_FILE` unset | a person pastes it: `read -rs SOPS_AGE_KEY && export SOPS_AGE_KEY`, then `render`, `up -d`, `unset SOPS_AGE_KEY` | also a stolen powered-off disk; not root on the running host, which can read the files |
+
+With the attended form, `rotate` and `set` need the pasted key too, and the nightly job does not: it only uses the
+rendered files.
+
+**Backup and recovery.** `backup.sh` copies `secrets.sops.json` to the remote with the database (it is already
+encrypted). On a new server: put the copy back as `secrets.sops.json`, then
+`SOPS_AGE_KEY_FILE=recovery.key deploy/secrets.sh render`, and add the new server's key:
+
+```bash
+sops rotate -i --add-age "$(age-keygen -y /etc/mhc/age.key)" --rm-age <old server public key> secrets.sops.json
+```
+
+The same line replaces a key. It does not revoke copies of the store made earlier, which the old key still opens:
+**after a key leak, also rotate every secret** (7.3, 7.4).
+
+**What you must protect**
+
+| Item | If lost | If leaked |
+|---|---|---|
+| The server's age key | use the recovery key | every secret: new key, then rotate all of them |
+| The recovery key (off the server) | nothing yet: make a new one and `sops rotate` | the same, together with any copy of the store |
+| Rendered files, the host's root and deploy accounts, the Docker socket | render again | every secret |
+| `secrets.sops.json` | restore from the backup | harmless without a key |
+
+If the recovery key is also the backup key, one key opens both the data and the secrets: convenient, and a larger thing
+to lose. Use two if that matters.
+
+### 7.3 Rotating the JWT key
 
 `JWT_SECRET` signs the user tokens (8 h, demo sign-on), the 60 s service tokens between api and mcp and the
 10-minute SSO sign-in cookie. Rotate it at the interval your policy sets, at once when it may have leaked, and when
 someone with server access leaves.
 
-With secret files:
+With secret files or the store:
 
 ```bash
 deploy/secrets.sh rotate-jwt               # routine: the old key still verifies for one token lifetime, nobody is signed out
@@ -338,23 +426,37 @@ this itself):
 dcp exec api python -m scripts.manage_users revoke --all
 ```
 
-### 7.3 Other secrets
+### 7.4 Other secrets this deployment controls
 
-Nothing rotates these for you. Write the new value (`put <name>` above, or `.env`), then recreate what reads it
-(`dcp up -d --no-deps --force-recreate <services>`), then revoke the old value where it was issued.
+With files or the store, one command each. It stores a generated value, recreates what reads it and waits for it to be
+healthy; requests fail for a few seconds.
 
-| Secret | Recreate | Note |
+| Command | What happens | Note |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | `mcp api` | make the new key in the console first, delete the old one after |
-| `OIDC_CLIENT_SECRET` | `api` | add a second secret in the app registration; delete the old one after |
-| `TEAMS_APP_PASSWORD`, `LANGFUSE_SECRET_KEY` | `api` | |
-| `ALERT_WEBHOOK_URL` | `mcp api` | |
-| `BROWSER_SERVICE_KEY` | `browser mcp` | both must change together |
-| `ERP_PASSWORD` | `erp browser` | |
-| `ADMIN_PASSWORD` | `api` | public demo only |
-| Database password | `mcp api` | first `dcp exec postgres psql -U mhc -d mhc`, then `\password` at its prompt, then the file or `.env`; new connections fail in between |
+| `deploy/secrets.sh rotate postgres_password` | changed in Postgres, then `mcp api` recreated | if Postgres refuses it, the old one is stored again; after an interruption, run it again |
+| `deploy/secrets.sh rotate erp_password` | `erp browser` recreated | the ERP stand-in forgets its entries |
+| `deploy/secrets.sh rotate browser_service_key` | `browser mcp` recreated | |
+| `deploy/secrets.sh rotate admin_password` | `api` recreated | public demo only; read it with `cat "$SECRETS_DIR/admin_password"`; admin tokens already issued last until they expire |
+
+With secrets in `.env`: change the line and `dcp up -d --force-recreate` the services above. For the database password,
+first `dcp exec postgres psql -U mhc -d mhc` and `\password` at its prompt. The replica's own password is replaced by
+`deploy/ha.sh init --rebuild --yes`.
+
+### 7.5 Secrets issued elsewhere
+
+Make the new value where it is issued, store it (`deploy/secrets.sh set <name>`, which recreates what reads it, or the
+`.env` line and `dcp up -d --force-recreate`), check the service works, then revoke the old one at the issuer. No
+expiry is tracked here: put the dates in a calendar.
+
+| Secret | `set` name (recreates) | At the issuer |
+|---|---|---|
+| Anthropic API key | `anthropic_api_key` (`mcp api`) | Console: new key in this deployment's workspace; delete the old one after |
+| Teams bot password | `teams_app_password` (`api`) | the bot's app registration: add a client secret; delete the old one after |
+| Entra sign-on client secret | `oidc_client_secret` (`api`) | app registration, the same way |
+| Langfuse secret key | `langfuse_secret_key` (`api`) | project settings: new key pair (also change `LANGFUSE_PUBLIC_KEY` in `.env`); revoke the old |
+| Alert webhook | `alert_webhook_url` (`mcp api`) | the chat tool: new webhook; disable the old |
 | Backup key (age) | none | new pair, new `BACKUP_AGE_RECIPIENT`; **keep the old private key** while a backup made with it exists |
-| Backup remote credentials | none | `rclone config` |
+| Backup remote credentials | none | at the provider, then `rclone config` |
 
 ## 8. Operations
 
@@ -364,8 +466,9 @@ Nothing rotates these for you. Write the new value (`put <name>` above, or `.env
 - Logs: `dcp logs -f api mcp caddy` (JSON). Audit trail and costs: the **Quản trị** pages (`minh.le`). The production
   file caps each container's log at 5 files of 10 MB. That is a size cap, not a retention period: how far back the
   logs go depends on how busy the server is. Caddy's access log holds client addresses.
-- Dead database connections are replaced on next use. There is one Postgres and one copy of each service: no high
-  availability (`docs/operations/postgres-ha.md` is a draft of what it would need).
+- Dead database connections are replaced on next use. There is one Postgres and one copy of each service. An optional
+  replica on the same host can be promoted by hand (`docker-compose.ha.yml`, `docs/operations/postgres-ha.md`); it does
+  not survive the loss of the server, and nothing here is highly available.
 - Monthly token budgets per department are in `departments.monthly_token_budget` (seeded); runs over budget end with
   `run.failed` instead of calling the model. The nightly reset starts them from zero again (section 6).
 - Reset the demo data: `make reset-demo` (deletes all runs, learning, audit and uploads, then re-seeds).
