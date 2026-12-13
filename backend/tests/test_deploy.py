@@ -340,6 +340,25 @@ def _restore(tmp_path: Path) -> Deploy:
     return deploy
 
 
+@pytest.mark.parametrize("with_store", [False, True])
+def test_backup_copies_the_secrets_store_when_there_is_one(tmp_path: Path, with_store: bool) -> None:
+    deploy = Deploy(tmp_path, "backup.sh")
+    _executable(tmp_path / "age-ok", "#!/bin/sh\nexec cat\n")
+    rclone = _executable(tmp_path / "rclone-stub", '#!/bin/sh\necho "rclone $2" >>"$STUB_LOG"\n')
+    if with_store:
+        (tmp_path / "secrets.sops.json").write_text('{"jwt_secret": "ENC[stand-in]"}')
+    result = deploy.run(
+        AGE=str(tmp_path / "age-ok"),
+        RCLONE=str(rclone),
+        BACKUP_AGE_RECIPIENT="age1stand-in",
+        BACKUP_REMOTE="offsite:x",
+    )
+    assert result.returncode == 0, result.stderr
+    assert deploy.calls("/secrets-") == int(with_store)
+    copies = list((tmp_path / "backups").glob("secrets-*.sops.json"))
+    assert len(copies) == int(with_store)
+
+
 def test_restore_uses_the_deployments_compose_files_from_backup_env(tmp_path: Path) -> None:
     deploy = _restore(tmp_path)
     theirs = _executable(
@@ -549,6 +568,16 @@ def test_secrets_init_names_what_env_still_sets_and_prints_no_value(tmp_path: Pa
     printed = result.stdout + result.stderr
     assert "marker-in-env" not in printed
     assert (tmp_path / "secrets" / "jwt_secret").read_text() not in printed
+
+
+def test_secrets_overlay_mounts_the_directory_env_names(tmp_path: Path) -> None:
+    values = {"DOMAIN": "agent.example.com"}
+    rendered = _render(tmp_path, *_SECRET_FILES, values=values, extra_env="SECRETS_DIR=/run/mhc-secrets\n")
+    assert rendered.returncode == 0, rendered.stderr
+    declared = json.loads(rendered.stdout)["secrets"]
+    assert {name: entry["file"] for name, entry in declared.items()} == {
+        name: f"/run/mhc-secrets/{name}" for name in set.union(*_MOUNTED.values())
+    }
 
 
 @pytest.mark.parametrize("sso", [False, True])

@@ -49,10 +49,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install Tesseract (vie) and DejaVu fonts
+      - name: Install Tesseract (vie), DejaVu fonts and age
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie fonts-dejavu-core age
+
+      # For the tests of the encrypted secrets store (deploy/secrets.sh); pinned by checksum.
+      - name: Install SOPS
+        env:
+          SOPS_VERSION: v3.13.3
+          SOPS_SHA256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/sops" \
+            "https://github.com/getsops/sops/releases/download/$SOPS_VERSION/sops-$SOPS_VERSION.linux.amd64"
+          echo "$SOPS_SHA256  $RUNNER_TEMP/sops" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/sops" /usr/local/bin/sops
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:

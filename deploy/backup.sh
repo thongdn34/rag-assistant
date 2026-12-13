@@ -5,6 +5,8 @@
 #   BACKUP_REMOTE         rclone destination, e.g. "offsite:mhc-backups"
 #   BACKUP_DIR (./backups), KEEP_DAYS (14, local copies only)
 #   COMPOSE (the production files; a deployment with company sign-on adds docker-compose.sso.yml here)
+# A SOPS store of secrets (deploy/secrets.sh vault-init) is copied too. It is encrypted to its own age recipients; the
+# key that opens it is never part of a backup.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -f deploy/backup.env ]; then set -a && . deploy/backup.env && set +a; fi
@@ -39,5 +41,10 @@ mv "$files.partial" "$files"
 
 $RCLONE copy "$db" "$BACKUP_REMOTE"
 $RCLONE copy "$files" "$BACKUP_REMOTE"
-find "$BACKUP_DIR" -name '*.age' -mtime +"$KEEP_DAYS" -delete
+store=${SECRETS_STORE:-secrets.sops.json}
+if [ -f "$store" ]; then
+  cp "$store" "$BACKUP_DIR/secrets-$stamp.sops.json"
+  $RCLONE copy "$BACKUP_DIR/secrets-$stamp.sops.json" "$BACKUP_REMOTE"
+fi
+find "$BACKUP_DIR" \( -name '*.age' -o -name 'secrets-*.sops.json' \) -mtime +"$KEEP_DAYS" -delete
 echo "backup $stamp: $(wc -c <"$db" | tr -d ' ') bytes database, $(wc -c <"$files" | tr -d ' ') bytes files"
