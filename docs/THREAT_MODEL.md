@@ -1,7 +1,7 @@
-# Threat model: the inputs added after the MVP
+# Threat model: sign-on and the inputs added after the MVP
 
-Scope: web pages from the ERP, meeting audio, contracts, the chat platform (Microsoft Teams) (Phase D), and stored
-traces, eval cases and learned skills (Phase E). The baseline controls for chat and documents are in the README
+Scope: web pages from the ERP, meeting audio, contracts, the chat platform (Microsoft Teams) (Phase D), and company
+sign-on, stored traces, eval cases and learned skills (Phase E). The baseline controls for chat and documents are in the README
 ("Security notes") and `docs/SPEC.md` §4, §6 and §7. All data in this demo is fictional. No penetration test or legal
 review has been done. Update this file when a new input or a new write tool appears.
 
@@ -104,7 +104,7 @@ Not covered:
 |---|---|
 | Forged requests to the public endpoint | Bot Framework token (RS256, issuer, audience, expiry) before the body is read; key endorsed for Teams; `serviceurl` claim equals the activity's; 256 KB body limit |
 | The bot's own token sent to an attacker | Replies go only to an `https` host in `TEAMS_SERVICE_URL_HOSTS` |
-| Another tenant or an unknown person | One tenant; accounts only through `TEAMS_USER_MAP` by Entra object id, never by name or e-mail; refusals audited (capped) |
+| Another tenant or an unknown person | One tenant; accounts by Entra object id (`TEAMS_USER_MAP` with the demo sign-on; the web sign-in of the last 24 hours with company sign-on), never by name or e-mail; refusals audited (capped) |
 | Answers seen by others | Personal chats only; the message extension quotes a passage into a card only from company-wide documents |
 | Someone else approving, or an old card | The same `resume_run` as the web: run owner, pending `approval_id`, audited with `channel=teams` |
 | Disguised links or images in cards and answers | Cards show values as literal text runs; answers are sent as plain text |
@@ -117,6 +117,36 @@ Not covered:
 - Questions, answers, approval values and search results pass through and are stored by Microsoft, under its retention.
 - Whoever controls a mapped Entra account is that app user; the app adds no second check.
 - The map is edited by hand (removing a person needs a config change and restart), and the replay memory is per process.
+
+## Company sign-on (Microsoft Entra ID, `AUTH_MODE=oidc`)
+
+**Tested only against the mock identity provider** (`backend/devtools/mock_idp.py`), never a tenant.
+
+| Threat | Control |
+|---|---|
+| A forged, replayed or foreign ID token | Code flow with PKCE, run by the api; RS256 with the tenant's published keys (2048 bits or more), exact issuer, audience, `azp`, tenant, nonce and lifetime; the issuer can be overridden only in development and only to this machine |
+| Login CSRF, a stolen code, a callback link sent to a victim | `state` and the PKCE verifier live in a signed 10-minute `__Host-` cookie of the browser that started; the code is single-use at the provider |
+| An open redirect or reflected text on the callback | Redirects go only to the configured portal, with one of four fixed error codes; the query is not repeated, and code and state are kept out of the access logs |
+| A stolen session token | Opaque random value in a `__Host-`, HttpOnly, Secure, SameSite=Lax cookie; the database holds its hash; it lasts 60 minutes, logout or a new sign-in in the same browser ends it, and an operator can revoke it |
+| Cross-site requests with the cookie | Every POST, PATCH, PUT and DELETE must carry the portal's exact `Origin` |
+| The demo sign-in as a back door | Its routes are not mounted, the SSO backend image does not contain the module, a validly signed demo token is ignored, demo sign-on refuses to start on a database with SSO users, and the nightly reset refuses it |
+| A person who should get nothing | Exactly one role group or refusal; no usable group list is refusal; ACL groups are derived by the policy, not taken from a configuration file |
+| Access that was removed but lingers | A refused sign-in empties the account's projects and ACL groups and ends its sessions; the agent re-reads the account before every tool call, the MCP servers on every call; `manage_users disable` and `revoke` act at once |
+
+Not covered:
+
+- A change in the directory is seen only at the next sign-in: up to 60 minutes on the web, 24 hours in Teams. What
+  Entra does to Teams and to existing Microsoft sessions when it disables someone has not been checked.
+- An open event stream (SSE) is not re-checked: a revoked user can keep reading the run that is already streaming.
+- A role or project change applies from the next tool call, but text the run has already read stays in that
+  conversation, and earlier conversations, answers and citations remain visible to their owner.
+- Multi-factor sign-in and device rules are Entra's; the application does not check that they happened.
+- Script running in the portal (XSS) cannot read the cookie but can act as the user while the page is open.
+- `JWT_SECRET` signs both the service tokens between api and mcp and the sign-in cookie; whoever has it can forge a
+  service token for any active account. Whoever can write to the database can create a session.
+- Signing out ends this portal's session and sends the browser to Entra's logout; there is no back-channel logout.
+- The session length is absolute: there is no idle timeout and no list of a user's devices.
+- Seeded demo user rows exist in an SSO database (they cannot sign in).
 
 ## Traces and eval cases
 

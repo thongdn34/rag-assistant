@@ -182,10 +182,11 @@ then re-seeds. Log in by clicking a user card. The demo users are **an.nguyen** 
 - **Browser.** The portal sends a nonce-based Content-Security-Policy; links inside answers are shown, not
   clickable. Local Compose ports listen on `127.0.0.1` only (`BIND_ADDR`).
 - **Supply chain.** CI scans dependencies, git history and images, and runs weekly; actions are pinned to commits.
-- **Demo login.** Login is a demo user picker. Put the site behind SSO or a VPN before loading real data (see the
-  roadmap).
+- **Sign-on.** The demo signs in with a user picker: never put real data on it. A deployment for real users adds
+  `docker-compose.sso.yml`: Microsoft Entra ID (OIDC) with roles and ACL groups from directory groups, server-side
+  sessions, and a backend image without the demo sign-in code. It has only run against a mock identity provider, not a tenant.
 
-The inputs added in Phase D (ERP web pages, meeting audio, contracts, Teams) have their own
+Company sign-on and the inputs added after the MVP (ERP web pages, meeting audio, contracts, Teams) have their own
 [threat model](docs/THREAT_MODEL.md), with what each control does not cover.
 
 ## Testing and evals
@@ -249,7 +250,8 @@ See [filemap.md](filemap.md) for a file-by-file map.
 
 ## Limitations and roadmap
 
-- The demo login has no SSO. Next steps are Entra ID / OIDC and mapping groups to roles and ACLs.
+- Company sign-on (`deploy/README.md` section 10) is untried with a real Entra tenant. Group changes take up to 60
+  minutes (web) or 24 hours (Teams) to apply unless an operator revokes the sessions.
 - Single tenant, single VPS; no HA, no off-site backup rotation, and no monitoring beyond logs and the admin pages.
 - The mock model is scripted per scenario. Real answer quality needs the real model; use the eval set to compare
   models and prompts.

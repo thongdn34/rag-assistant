@@ -218,7 +218,7 @@ Still open:
 
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
-| 31 | Entra ID / OIDC SSO, roles and ACL groups mapped from directory groups; remove demo login from production builds | heavy | — | todo |
+| 31 | Entra ID / OIDC SSO, roles and ACL groups mapped from directory groups; remove demo login from production builds | heavy | — | in progress: built and checked against a mock identity provider only; not tried with Entra (below) |
 | 32 | Continuous evals on sampled production traces, regression gates on model, prompt and skill changes | careful | 30 | in progress: built and checked offline; no real-model baseline, no production traffic (below) |
 | 33 | Operations: HA Postgres, secrets in a manager instead of `.env`, log retention and PII policy, key rotation | heavy | 31 | todo |
 | 34 | Governance: data-processing review, access reviews each quarter, AI usage policy (see `docs/ROADMAP.md`) | medium | 31 | todo |
@@ -254,3 +254,21 @@ fields for results, re-checking all approved skills after a model change.
 | Stack | A separate Compose project with empty volumes, mock model and hash embeddings: eval 37/37; skill replay passed (15 cases for a skill of every department, 8 for one department), nothing submitted by the replay; `nightly.sh` once before the skill gate was added (trace report clean, then the backup stopped for want of an age recipient and the data was kept) |
 | Not run | CI on GitHub; backend tests inside the backend image; anything on a real model |
 
+### Task 31, 2026-12-14 (branch `phase-e`)
+
+Built: `AUTH_MODE=oidc` (SPEC §7), roles, projects and ACL groups from directory groups, server-side sessions, CSRF
+check, revocation in the agent, the MCP servers and Teams, `manage_users`, a mock identity provider, the web mode, and
+`docker-compose.sso.yml`, whose backend image has no demo sign-in. "Removed from production builds" is read as removed
+from **SSO builds**: the public demo of Phase C is a production deployment and keeps it.
+
+Not done, and it needs a person: any run against a real Entra tenant (app registration, groups claim, assignment,
+employee-code claim, Conditional Access, Teams), a server, a leaver process, the penetration test of Gate E. The owner
+steps are in `deploy/README.md` section 10.
+
+| Check | Result |
+|---|---|
+| Tests | backend suite with the SSO tests against the mock (each listed protection was also removed once to see a test fail: CSRF, `state`, the agent's and MCP's account checks, the reset guard, session rotation); web lint, typecheck, tests, demo and SSO builds |
+| Stack, SSO | Own Compose project: the SSO images as rendered for production (`APP_ENV=prod`: no `demo_auth` file, demo routes 404, startup refusals, no call leaves the machine), then with the mock identity provider and `APP_ENV=dev` behind Caddy (`localhost`, internal CA) in headless Chromium: sign-in per role and refusals, chat with approval over SSE, page image, forged cross-origin form, logout, disable and revoke, reset and demo-mode refusals |
+| Stack, demo | The public-demo configuration behind Caddy in the same browser: demo and admin sign-in, approval, page image, logout; `/auth/oidc/*` 404 |
+| Seen | zod's `eval` probe is reported as a CSP violation (and caught) in both builds; not changed |
+| Not run | CI on GitHub; Trivy; any real tenant; a public host; Firefox or Safari; a phone |

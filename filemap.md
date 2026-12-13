@@ -3,22 +3,26 @@
 - `CLAUDE.md` — agent instructions (short)
 - `docs/SPEC.md` — specification: goals, architecture, data model, policy, API/SSE contract, UI, demo scenarios
 - `docs/PLAN.md` — task list with status
-- `docs/THREAT_MODEL.md` — inputs added in Phase D (ERP pages, meeting audio, contracts, Teams): controls and what is not covered
+- `docs/THREAT_MODEL.md` — company sign-on, the inputs added after the MVP (ERP pages, meeting audio, contracts, Teams), traces and learned skills: controls and what is not covered
 - `Makefile` — up/down/logs/migrate/seed/eval/reset-demo (Docker), test/lint/typecheck/fmt/dev-* (local uv + pnpm), test-browser (Chromium in a container) and test-transcriber (the decoder in its container)
 - `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web, the fake `erp`, the `browser` agent and the optional `transcriber` (profile `transcription`); internal networks `erp_net`, `browser_net`; volumes `pg_data`, `hf_cache`, `app_data`, `whisper_cache`; `data/seed` mounted read-only at `/seed` (`SEED_DIR`) in api/mcp
 - `.env.example` — every env var with safe defaults (copy to `.env`; compose overrides in-network URLs)
 - `backend/` — uv project (Python 3.12), one image for the api and mcp processes
 - `backend/pyproject.toml` / `backend/uv.lock` — pinned deps; ruff, pyright (strict on `app/`), pytest config
 - `backend/Dockerfile` — python:3.12-slim + tesseract (vie, eng) + DejaVu fonts, uv install, non-root
-- `backend/app/main.py` — api FastAPI app factory: CORS, routers (health, auth, documents, extract, meetings, chat, admin); lifespan opens the LangGraph checkpointer, builds `AgentService` (`app.state.agent`) and fails orphaned `running` runs and interrupted meetings
+- `backend/app/main.py` — api FastAPI app factory: CORS, routers (health, auth, documents, extract, meetings, chat, admin); lifespan opens the LangGraph checkpointer, builds `AgentService` (`app.state.agent`) and fails orphaned `running` runs and interrupted meetings; mounts the demo or the SSO routes by `AUTH_MODE` and refuses demo sign-on on a database with SSO users
 - `backend/app/mcp_main.py` — mcp Starlette app: `/healthz` + FastMCP servers mounted at `/docs`, `/hr`, `/project`, `/extract`, `/erp` (endpoint `/<server>/mcp`); lifespan runs every session manager; `create_app(session_factory=None, browser=None)`
 - `backend/app/core/settings.py` — pydantic-settings `Settings`, cached `get_settings()`
-- `backend/app/core/logging.py` — structlog JSON config
+- `backend/app/core/logging.py` — structlog JSON config; the sign-in callback's query is removed from uvicorn's access log
+- `backend/app/core/jwks.py` — `KeyCache`: signing keys cached and refetched with limits (Bot Framework and the identity provider)
 - `backend/app/core/db.py` — lazy async engine, session factory, `get_session`, `ping_db`
 - `backend/app/api/inputs.py` — `RequestBody` / `QueryText`: NUL and lone surrogates removed from what callers type, JSON nesting cut at 32 (`core/text.storable`)
 - `backend/app/api/health.py` — `/healthz` router (`get_db_ping` dependency for tests)
 - `backend/app/api/deps.py` — FastAPI deps: `get_db`, `get_session_factory` (background tasks), `current_user` (401), `require_role(*roles)` (403), `load_user_context`
-- `backend/app/api/auth.py` — `POST /auth/demo-login` (admin password in a public demo), `GET /auth/demo-config`, `GET /me` (`UserOut`)
+- `backend/app/api/auth.py` — `GET /me` (`UserOut`), in both sign-on modes
+- `backend/app/api/demo_auth.py` — `AUTH_MODE=demo` only: `POST /auth/demo-login` (admin password in a public demo), `GET /auth/demo-config`; the SSO image does not contain this file (`INCLUDE_DEMO_LOGIN`)
+- `backend/app/api/sso.py`, `backend/app/api/cookies.py` — `AUTH_MODE=oidc` only: `GET /auth/oidc/login`, `GET /auth/oidc/callback`, `POST /auth/logout`; the session and sign-in cookies
+- `backend/app/auth/` — company sign-on: `oidc.py` (discovery, PKCE, token exchange, ID token checks), `provision.py` (account from the claims, access withdrawn on refusal), `sessions.py` (server-side sessions, hashes only), `accounts.py` (SSO data in demo mode), `directory_map.py` (loads `DIRECTORY_MAP_FILE`)
 - `backend/app/core/security.py` — HS256 JWTs: user token (aud `mhc-web`), service token (aud `mhc-mcp`, `run_id`, optional approval claim `approved_tool` + `approval_id` + `approved_args_sha256`); `args_sha256` (canonical JSON digest)
 - `backend/app/core/ratelimit.py` — in-memory sliding-window `limiter`; `backend/app/api/limits.py` — `limit_login` (per IP), `limit_chat`, `limit_upload` (per user) dependencies → 429
 - `backend/app/core/errors.py` — domain errors (`AccessDenied`, `NotFound`, `InvalidInput`, `Conflict`) mapped to REST statuses / MCP error codes
@@ -36,6 +40,7 @@
 - `backend/app/policy/tools.py` — tool registry `TOOLS` (`server.tool` names, write/approval flags, Vietnamese labels)
 - `backend/app/policy/rules.py` — `allowed_tools`, `check_tool` → `Decision`, `requires_approval`, `can_read_acl`, `readable_acl_groups`, `readable_project_codes`, `can_access_project`, `can_read_document`
 - `backend/app/policy/redact.py` — `redact(tool, value)`: salary/phone keys and phone numbers in text → `"[redacted]"`, JSON-safe
+- `backend/app/policy/directory.py` — what directory groups give (`DirectoryMap`, `grants_from_claims`: exactly one role or refusal); `rules.py` also decides which accounts may act (`account_active`) and their ACL groups (`acl_groups_for`)
 - `backend/app/audit/writer.py` — `record(...)` audit writer (redacted args, sha256 `result_hash`)
 - `backend/app/audit/cost.py` — price table, `cost_usd`, monthly department token budget (`department_tokens_used`, `is_over_budget`)
 - `backend/app/core/text.py` — NFC + whitespace/hyphenation tidy (`tidy_text`), length-preserving `fold_diacritics`, `words`
@@ -96,6 +101,8 @@
 - `backend/scripts/trace_eval.py` — `report --since 26h`: checks + rates + samples → `DATA_DIR/evals/trace-<time>.json`; exit 0/1/2; prunes its reports after 90 days (`make trace-eval`)
 - `backend/scripts/eval_skill.py` — replay of the critical web cases with one draft skill, approvals rejected → `skill_evals` + audit (`make eval-skill`)
 - `backend/scripts/eval_teams.py` — Teams cases: the real `TeamsAdapter` in the runner process with `tests/teams_helpers.py` (signed token, fake connector); refuses a model other than the api's
+- `backend/scripts/manage_users.py` — operator switches: `list`, `disable`, `enable`, `revoke <user>`, `revoke --all` (audited)
+- `backend/devtools/` — development only, not in the image: `mock_idp.py` (mock identity provider, `make dev-idp`) and `mock_directory.yml` (its fictional people)
 - `backend/scripts/generate_docs.py` — deterministic synthetic PDF generator (reportlab + DejaVu, scan simulation via pypdfium2/Pillow) → `data/seed/`; run with `make gen-docs`
 - `backend/app/contracts/` — contract comparison (`docs.compare_contract`): `segment.py` (clause split, pairing and the annex/signature passages that are not compared; pure), `service.py` (ACL, admin-uploaded company template, budget, one judgement call, reporting rule, fenced result + citation hits), `schema.py`, `mock.py`
 - `backend/tests/test_contract_segment.py`, `backend/tests/db/test_contract_db.py` — segmentation/pairing on the seed contracts; ACL, budget, injection and the agent path
@@ -113,6 +120,7 @@
 - `backend/app/meetings/` — meeting minutes: `service.py` (access, register, background processing: transcribe → delete audio → budget → one structured call → code checks; minutes text for the tool), `linking.py` (pure: owner → employee, task → RFI, due date), `schema.py`, `mock.py` (mock minutes responder)
 - `backend/app/teams/` — Microsoft Teams adapter (off unless `TEAMS_ENABLED`): `auth.py` (Bot Framework token, key set cache, `serviceUrl` checks), `service.py` (`TeamsAdapter`: user map, chat runs, approval buttons, message extension), `cards.py` (Adaptive Cards), `connector.py` (bot token + outbound activities through the Teams SDK client), `factory.py` (built from settings)
 - `backend/app/api/teams.py` — `POST /teams/messages` (mounted only when enabled; body cap)
+- `backend/app/teams/identity.py` — who a Teams sender is: `TEAMS_USER_MAP` (demo) or the directory object id with a recent web sign-in (SSO)
 - `backend/tests/teams_helpers.py`, `backend/tests/test_teams.py`, `backend/tests/db/test_teams_db.py` — locally signed tokens and fake connector; token/settings/connector/card units; chat, approval ownership, ACL and search through the endpoint
 - `backend/app/api/meetings.py` — `POST/GET /meetings`, `GET /meetings/{id}` (SPEC §7): upload limits, public demo limits, daily budget, access-denial audit
 - `backend/scripts/make_meeting_audio.py` — regenerates the sample recording from its script (macOS `say`, run on a Mac)
@@ -126,6 +134,7 @@
 - `backend/tests/` — healthz smoke tests (api + mcp), settings tests
 - `backend/tests/factories.py` — `make_ctx` + ENGINEER/HR/ADMIN `UserContext` fixtures
 - `backend/tests/test_policy.py` / `test_redact.py` / `test_security.py` / `test_cost.py` — pure unit tests (role × tool matrix, redaction, JWT, cost)
+- `backend/tests/test_oidc_token.py` / `test_policy_directory.py` / `test_logging.py`, `backend/tests/db/test_sso_db.py` — ID token attacks, group mapping, the access log filter; sign-in, sessions, CSRF, revocation and Teams against the mock identity provider
 - `backend/tests/test_extract_limits.py` — page/image pixel caps, text cap and OCR batching
 - `backend/tests/db/test_upload_inputs.py` — NUL, surrogates, deep JSON and long filenames in uploads and messages, no stray files after a failed commit, Vietnamese failure reasons, no re-parsing of unreadable files in a public demo
 - `backend/tests/test_sandbox.py` — the parsing child: same result as in-process, errors, time and memory limits (memory: Linux only), one at a time
@@ -140,7 +149,7 @@
 - `web/` — Next.js 16 portal (App Router, TS strict, Tailwind v4, shadcn/ui base-nova, TanStack Query)
 - `web/next.config.ts` — standalone output, `cacheComponents: false` (client-rendered portal), Tailwind turbopack loader
 - `web/src/app/` — `layout.tsx` (Inter + vi subset, `lang="vi"`), `providers.tsx` (next-themes, QueryClient, AuthProvider, Tooltip, sonner Toaster), `globals.css` (design tokens light/dark incl. `--warning`/`--chart-bar`, focus ring, `.markdown`), `page.tsx` (redirect to `/chat`)
-- `web/src/app/login/page.tsx` — demo login: three hardcoded user cards → `POST /auth/demo-login` (admin password form in a public demo)
+- `web/src/app/login/page.tsx` — demo login: three hardcoded user cards → `POST /auth/demo-login` (admin password form in a public demo); with `NEXT_PUBLIC_AUTH_MODE` other than `demo` it renders `components/auth/sso-login.tsx` (one button to `/auth/oidc/login`, fixed error messages)
 - `web/src/components/app-shell/public-demo-notice.tsx`, `web/src/lib/auth/demo-config.ts` — public demo warning banner and `GET /auth/demo-config` hook
 - `web/src/app/(portal)/` — authenticated shell (`layout.tsx`: `RequireAuth` + `TopBar`); `chat/layout.tsx` hosts `ChatWorkspace` (pages `chat/page.tsx`, `chat/[conversationId]/page.tsx` render nothing), `documents/`, `extract/` (`ExtractPage`), `meetings/` (`MeetingsPage`) and `admin/` (`AdminConsole` in Suspense; redirects non-admins to `/chat`)
 - `web/src/components/app-shell/` — `top-bar.tsx` (logo, nav, active underline), `user-menu.tsx`, `theme-toggle.tsx`, `require-auth.tsx` (client guard → `/login`)
@@ -155,7 +164,7 @@
 - `web/src/proxy.ts` — per-request script nonce + Content-Security-Policy (built by `lib/csp.ts`)
 - `web/src/lib/` — `utils.ts` (`cn`), `env.ts` (`API_URL` from `NEXT_PUBLIC_API_URL`), `format.ts` (vi-VN numbers, dates, relative time, initials), `labels.ts` (roles, departments, ACL groups, doc types, tool labels/activity lines, arg humanizer, run status, audit events/sources)
 - `web/src/lib/api/` — `client.ts` (`apiFetch`/`apiJson`: Bearer header, `ApiError` with the backend `detail`, 401 → logout), `endpoints.ts` (typed calls), `types.ts` (zod schemas of SPEC §7 payloads)
-- `web/src/lib/auth/` — `store.ts` (`mhc.session` in localStorage, subscribable), `session.tsx` (`AuthProvider`, `useAuth`, `useSession`)
+- `web/src/lib/auth/` — `store.ts` (`mhc.session` in localStorage, subscribable), `session.tsx` (`AuthProvider`, `useAuth`, `useSession`); `lib/env.ts` `SSO` (build time): the session is then `GET /me` with an HttpOnly cookie, held in memory only (`sso.test.tsx`)
 - `web/src/lib/sse/` — `events.ts` (zod event schemas, `parseRunEvent`, unknown types tolerated), `reducer.ts` (pure `runReducer` → run view model, seq de-duplication), `stream.ts` (fetch + eventsource-parser, `Last-Event-ID` reconnect with backoff, stops on `run.completed`/`run.failed`)
 - `web/src/lib/extract/form.ts` — record form model, zod validation, confidence threshold (0.7)
 - `web/src/lib/admin/` — `cost-chart.ts` (budget status, axis scaling, vi number/USD formatting, step delta), `diff.ts` (unified diff line classes)
@@ -173,6 +182,7 @@
 - `.github/dependabot.yml` — weekly uv, npm, actions and Docker updates; `.gitleaksignore` — test-only secrets the scan skips
 - `docker-compose.prod.yml` — production override: only Caddy publishes 80/443, `restart: always`, `LLM_PROVIDER=anthropic`, web built for `https://$DOMAIN/api`
 - `deploy/teams/` — Teams app package (`manifest.json` with `${TEAMS_APP_ID}`/`${DOMAIN}`, `color.png`, `outline.png`) and the owner's setup steps (`README.md`)
+- `docker-compose.sso.yml`, `deploy/directory-map.example.yml` — company sign-on on top of the production file (`:sso` images); copy the map to `deploy/directory-map.yml` (git-ignored)
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
 - `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
