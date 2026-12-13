@@ -58,6 +58,9 @@ if [ "$mode" = --check ]; then
 else
   stopped=true
   $COMPOSE stop api mcp
+  # The backup predates any account disabled since it was made: note who is disabled now, before that is lost.
+  disabled=$(psql -d mhc -At -c "SELECT username FROM users WHERE disabled_at IS NOT NULL ORDER BY 1") ||
+    disabled="(the live database could not be read)"
   if [ -n "$files" ]; then
     $AGE -d -i "$key" <"$files" | $COMPOSE run --rm --no-deps -T api tar xzf - -C /data
   fi
@@ -68,7 +71,20 @@ else
     -c "ALTER DATABASE mhc RENAME TO mhc_previous" \
     -c "ALTER DATABASE $scratch RENAME TO mhc"
   psql -d postgres -qc "DROP DATABASE mhc_previous WITH (FORCE)"
-  $COMPOSE start api mcp
+  # The backup also brings back its web sessions and what Teams relies on. End them before anything serves, on a
+  # schema brought up to date first (the api would do that only on start). If that fails, nothing is started.
   stopped=false
-  echo "restored $dump; the api migrates it on start, check that api and mcp become healthy"
+  if ! $COMPOSE run --rm --no-deps -T api \
+    sh -c 'alembic upgrade head && python -m scripts.manage_users revoke --all' </dev/null; then
+    echo "restored $dump, but sign-ins from the backup were NOT ended, so api and mcp stay stopped." >&2
+    echo "Run 'python -m scripts.manage_users revoke --all' in an api container, then start api and mcp." >&2
+    exit 1
+  fi
+  $COMPOSE start api mcp
+  echo "restored $dump; check that api and mcp become healthy"
+  echo "Accounts disabled after this backup was made are enabled again (deploy/README.md section 6)."
+  if [ -n "$disabled" ]; then
+    echo "Disabled before the restore; disable each one again that 'manage_users list' shows as enabled:"
+    echo "$disabled"
+  fi
 fi
