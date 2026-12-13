@@ -26,6 +26,7 @@ from app.api.documents import (
     lock_demo_uploads,
     spool_upload,
 )
+from app.api.inputs import RequestBody
 from app.api.limits import limit_upload
 from app.audit import DAILY_BUDGET_BLOCKED, daily_budget_spent
 from app.audit import record as audit_record
@@ -37,7 +38,7 @@ from app.extraction.service import (
     extract_acceptance_record,
     save_acceptance_record,
 )
-from app.ingestion import process_document, register_document, safe_filename
+from app.ingestion import FILE_ERRORS, process_document, register_document, safe_filename
 from app.llm.structured import LLMError
 from app.models import Project
 from app.policy import (
@@ -64,7 +65,7 @@ _STATUS: dict[type[DomainError], int] = {
 }
 
 
-class SaveRequest(BaseModel):
+class SaveRequest(RequestBody):
     record: AcceptanceRecord
 
 
@@ -161,6 +162,7 @@ async def upload_and_extract(
                 ctx, acl_group=existing.acl_group, project_code=existing.project_code
             ),
             before_create=lambda: enforce_demo_upload_count(session),
+            retry_file_errors=not get_settings().public_demo,
         )
     finally:
         await asyncio.to_thread(tmp_path.unlink, True)
@@ -183,7 +185,9 @@ async def upload_and_extract(
     if registration.created:
         document = await process_document(session, document.id)
     if document.status == "failed":
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Không đọc được nội dung tệp tải lên.")
+        # Say why when the file itself is the reason; other errors are not for the user.
+        reason = document.error if document.error in FILE_ERRORS else "Không đọc được nội dung tệp tải lên."
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason)
     if document.status != "ready":
         raise HTTPException(status.HTTP_409_CONFLICT, "Tài liệu đang được xử lý; vui lòng thử lại sau.")
 

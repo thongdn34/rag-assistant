@@ -347,6 +347,7 @@ async def upload_document(
             sha256=sha256,
             readable=lambda existing: _can_read(ctx, existing),
             before_create=lambda: enforce_demo_upload_count(session),
+            retry_file_errors=not get_settings().public_demo,
         )
     finally:
         await asyncio.to_thread(tmp_path.unlink, True)

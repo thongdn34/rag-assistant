@@ -15,6 +15,7 @@ from sqlalchemy import ColumnElement, Select, Text, and_, func, literal_column, 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DbSession, require_role
+from app.api.inputs import QueryText, RequestBody
 from app.audit.cost import BUDGET_TZ, current_month, month_bounds
 from app.core.errors import Conflict, DomainError, InvalidInput, NotFound
 from app.learning import review
@@ -177,7 +178,7 @@ class SkillOut(BaseModel):
     created_at: datetime
 
 
-class SkillPatch(BaseModel):
+class SkillPatch(RequestBody):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, min_length=1, max_length=2000)
     when_to_use: str | None = Field(default=None, min_length=1, max_length=2000)
@@ -197,7 +198,7 @@ class ExperienceOut(BaseModel):
     created_at: datetime
 
 
-class ExperiencePatch(BaseModel):
+class ExperiencePatch(RequestBody):
     trigger: str | None = Field(default=None, min_length=1, max_length=1000)
     lesson: str | None = Field(default=None, min_length=1, max_length=2000)
     polarity: Literal["do", "avoid"] | None = None
@@ -296,7 +297,7 @@ def _run_out(
 @router.get("/runs")
 async def list_runs(
     session: DbSession,
-    user: str | None = None,
+    user: QueryText = None,
     status_: Annotated[RunStatus | None, Query(alias="status")] = None,
     date_from: DateFrom = None,
     date_to: DateTo = None,
@@ -367,9 +368,9 @@ async def get_run(run_id: uuid.UUID, session: DbSession, include_deltas: bool = 
 @router.get("/audit")
 async def list_audit(
     session: DbSession,
-    event: str | None = None,
-    user: str | None = None,
-    tool: str | None = None,
+    event: QueryText = None,
+    user: QueryText = None,
+    tool: QueryText = None,
     date_from: DateFrom = None,
     date_to: DateTo = None,
     page: Page = 1,

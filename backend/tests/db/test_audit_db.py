@@ -87,3 +87,21 @@ async def test_department_budget(session: AsyncSession, seeded: None) -> None:
     await session.commit()
     assert await is_over_budget(session, "hr", month)
     assert await is_over_budget(session, "no-such-department", month)
+
+
+async def test_a_nul_byte_cannot_hide_a_phone_number_from_redaction(
+    session: AsyncSession, seeded: None
+) -> None:
+    ctx = await _ctx(session, "an.nguyen")
+    row = await record(
+        session,
+        source="api",
+        ctx=ctx,
+        event="access_denied",
+        args={"note": "gọi 0912\x00345678", "list": ["0912\x00 345 678"]},
+        detail="upload project_code=X 0912\x00345678",
+    )
+    await session.commit()
+    stored = (await session.execute(select(AuditLog).where(AuditLog.id == row.id))).scalar_one()
+    assert stored.detail == f"upload project_code=X {REDACTED}"
+    assert stored.args_redacted == {"note": f"gọi {REDACTED}", "list": [REDACTED]}

@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from typing import Any, cast
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f﻿￾￿]")
 _SPACES_RE = re.compile(r"[ \t  -​  　]+")
@@ -12,6 +13,24 @@ _WORD_RE = re.compile(r"[^\W_]+(?:[.,][0-9]+)*", re.UNICODE)
 
 def nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
+
+
+def without_nul(value: Any) -> Any:
+    """`value` (a string, or JSON-like data) without NUL characters: Postgres stores none in text or jsonb."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {without_nul(k): without_nul(v) for k, v in cast(dict[Any, Any], value).items()}
+    if isinstance(value, list | tuple):
+        return [without_nul(item) for item in cast(list[Any], value)]
+    return value
+
+
+def one_line(text: str) -> str:
+    """For a name shown on one line (a title): line breaks and tabs become spaces, other control characters
+    are dropped."""
+    spaced = re.sub(r"[\t\r\n]+", " ", nfc(text))
+    return "".join(ch for ch in spaced if unicodedata.category(ch) not in ("Cc", "Cs")).strip()
 
 
 def tidy_text(text: str) -> str:

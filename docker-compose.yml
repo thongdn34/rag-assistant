@@ -16,6 +16,9 @@ x-backend: &backend
     - app_data:/data
     - ./data/seed:/seed:ro
   restart: unless-stopped
+  # An init process as PID 1 reaps the Tesseract processes that a killed parse (time or memory limit) leaves
+  # behind; uvicorn would keep them as zombies.
+  init: true
 
 services:
   postgres:

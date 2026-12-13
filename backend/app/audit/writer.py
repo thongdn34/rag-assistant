@@ -3,10 +3,11 @@
 import hashlib
 import json
 import uuid
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.text import without_nul
 from app.models import AuditLog
 from app.policy import UserContext, redact, redact_text
 
@@ -26,17 +27,6 @@ def result_hash(result: Any) -> str | None:
     if result is None:
         return None
     return hashlib.sha256(canonical_json(result).encode("utf-8")).hexdigest()
-
-
-def _without_nul(value: Any) -> Any:
-    """Postgres stores no NUL character in text or jsonb, and these values are what a caller typed."""
-    if isinstance(value, str):
-        return value.replace("\x00", "")
-    if isinstance(value, dict):
-        return {_without_nul(k): _without_nul(v) for k, v in cast(dict[Any, Any], value).items()}
-    if isinstance(value, list | tuple):
-        return [_without_nul(item) for item in cast(list[Any], value)]
-    return value
 
 
 async def record(
@@ -59,9 +49,11 @@ async def record(
         run_id=run_id,
         event=event,
         tool=tool,
-        args_redacted=_without_nul(redact(tool, args)) if args is not None else None,
+        # NUL goes first (Postgres stores none): removing it afterwards would join up a phone number that
+        # redaction did not recognise.
+        args_redacted=redact(tool, without_nul(args)) if args is not None else None,
         result_hash=result_hash(result),
-        detail=_without_nul(redact_text(detail)) if detail is not None else None,
+        detail=redact_text(without_nul(detail)) if detail is not None else None,
     )
     session.add(row)
     await session.flush()

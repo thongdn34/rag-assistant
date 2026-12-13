@@ -123,6 +123,12 @@ async def test_reset_demo_deletes_activity_and_keeps_seed(
     (data_dir / "uploads" / extra_id).mkdir(parents=True)
     (data_dir / "pages" / extra_id).mkdir(parents=True)
     (data_dir / "pages" / extra_id / "1.png").write_bytes(b"png")
+    # Left by an upload that wrote its file but never its row; the kept document's folder stays.
+    orphan = data_dir / "uploads" / str(uuid.uuid4())
+    orphan.mkdir(parents=True)
+    (orphan / "visitor.pdf").write_bytes(b"pdf")
+    (data_dir / "pages" / str(uuid.uuid4())).mkdir(parents=True)
+    (data_dir / "uploads" / str(kept_id)).mkdir(parents=True)
 
     async with sessionmaker() as s:
         deleted = await reset_demo(s, seed_dir=seed_dir, data_dir=data_dir)
@@ -133,6 +139,9 @@ async def test_reset_demo_deletes_activity_and_keeps_seed(
     assert deleted["documents"] == 3 and deleted["document_folders"] == 2
     assert deleted["audit_log"] >= 1
     assert not (data_dir / "pages" / extra_id).exists()
+    assert deleted["orphan_folders"] == 2
+    assert [p.name for p in (data_dir / "uploads").iterdir()] == [str(kept_id)]
+    assert list((data_dir / "pages").iterdir()) == []
 
     async with sessionmaker() as s:
         for model in (Run, Conversation, Message, RunStep, RunEvent, Skill, LeaveRequest, AuditLog):

@@ -159,9 +159,12 @@ async def test_stored_file_is_returned_at_the_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The blank page must ingest without Tesseract: a `failed` document is re-processed on re-upload.
-    async def parsed_here(path: Path) -> list[extract.PageContent]:
+    async def parsed_here(path: Path, image_dir: Path) -> list[extract.PageContent]:
+        await asyncio.to_thread(image_dir.mkdir, parents=True, exist_ok=True)
         return extract.extract_pdf_pages(
-            path, ocr=lambda images: [("Biên bản thử nghiệm của bản demo MHC", 0.9) for _ in images]
+            path,
+            ocr=lambda images: [("Biên bản thử nghiệm của bản demo MHC", 0.9) for _ in images],
+            image_dir=image_dir,
         )
 
     monkeypatch.setattr(pipeline, "extract_pages", parsed_here)

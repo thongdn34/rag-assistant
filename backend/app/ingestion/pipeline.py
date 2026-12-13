@@ -27,11 +27,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.settings import get_settings
-from app.core.text import nfc
+from app.core.text import nfc, one_line
 from app.embeddings import Embeddings, get_embeddings
 from app.ingestion.chunking import chunk_pages, embedding_text
-from app.ingestion.extract import PageContent
-from app.ingestion.sandbox import extract_pages
+from app.ingestion.sandbox import FILE_ERRORS, SandboxError, extract_pages
 from app.models import Chunk as ChunkRow
 from app.models import Document, DocumentPage
 
@@ -90,6 +89,7 @@ async def register_document(
     sha256: str | None = None,
     readable: Callable[[Document], bool] | None = None,
     before_create: Callable[[], Awaitable[None]] | None = None,
+    retry_file_errors: bool = True,
 ) -> Registration:
     """Store the original and commit a `processing` document row (or return an existing one).
 
@@ -97,7 +97,9 @@ async def register_document(
     returned when it is in the requested scope, or in another scope that `readable` accepts, so a
     caller never learns about a copy they may not read. A previous `failed` attempt in the requested
     scope is reused: its metadata is refreshed and it is returned with `created=True` so the caller
-    processes it again.
+    processes it again. With `retry_file_errors=False` (a public demo) an attempt that failed because of
+    the file itself (`FILE_ERRORS`) is returned as it is: the same bytes would only hold the parsing slot
+    again, and a retry is not counted by `before_create`.
 
     `before_create` is awaited only when a new row is about to be added (not for an existing document
     or a retried `failed` one); raising from it stores nothing.
@@ -107,7 +109,9 @@ async def register_document(
     same_scope = next(
         (d for d in copies if d.acl_group == acl_group and d.project_code == project_code), None
     )
-    if same_scope is not None and same_scope.status != "failed":
+    if same_scope is not None and (
+        same_scope.status != "failed" or (not retry_file_errors and same_scope.error in FILE_ERRORS)
+    ):
         return Registration(same_scope, created=False)
     if same_scope is None:
         for copy in copies:
@@ -118,7 +122,7 @@ async def register_document(
         await before_create()
     document = same_scope or Document(id=uuid.uuid4(), sha256=digest)
     clean_name = safe_filename(filename)
-    document.title = nfc(title).strip() or Path(clean_name).stem
+    document.title = one_line(title) or Path(clean_name).stem
     document.filename = clean_name
     document.mime = mime
     document.project_code = project_code
@@ -129,15 +133,15 @@ async def register_document(
     document.error = None
 
     upload_dir = data_dir() / "uploads" / str(document.id)
-    await asyncio.to_thread(_store_original, file_path, upload_dir / clean_name)
-
-    session.add(document)
+    stored = False
     try:
+        await asyncio.to_thread(_store_original, file_path, upload_dir / clean_name)
+        session.add(document)
         await session.commit()
+        stored = True
     except IntegrityError:
         # Lost a race with a concurrent upload of the same bytes into the same scope.
         await session.rollback()
-        await asyncio.to_thread(shutil.rmtree, upload_dir, True)
         winner = (
             await session.execute(
                 select(Document).where(
@@ -148,6 +152,11 @@ async def register_document(
             )
         ).scalar_one()
         return Registration(winner, created=False)
+    finally:
+        # Whatever stopped a new row from being written, its file must not stay: nothing would count or
+        # delete it. (A retried document keeps its folder, its row still points there.)
+        if not stored and same_scope is None:
+            shutil.rmtree(upload_dir, ignore_errors=True)
     return Registration(document, created=True)
 
 
@@ -174,17 +183,9 @@ def original_path(document: Document) -> Path:
     return data_dir() / "uploads" / str(document.id) / document.filename
 
 
-def _write_page_images(document_id: uuid.UUID, pages: list[PageContent]) -> dict[int, str]:
-    page_dir = data_dir() / "pages" / str(document_id)
-    page_dir.mkdir(parents=True, exist_ok=True)
-    paths: dict[int, str] = {}
-    for page in pages:
-        (page_dir / f"{page.page_no}.png").write_bytes(page.image_png_bytes)
-        paths[page.page_no] = f"pages/{document_id}/{page.page_no}.png"
-    return paths
-
-
 def _error_message(exc: BaseException) -> str:
+    if isinstance(exc, SandboxError):
+        return exc.user_message  # the technical message is in the log
     message = f"{type(exc).__name__}: {exc}".strip()
     return message[:ERROR_MAX_CHARS]
 
@@ -202,8 +203,7 @@ async def process_document(
     embedder = embeddings or get_embeddings()
     started = time.perf_counter()
     try:
-        pages = await extract_pages(source)
-        image_paths = await asyncio.to_thread(_write_page_images, document_id, pages)
+        pages = await extract_pages(source, data_dir() / "pages" / str(document_id))
         chunks = chunk_pages(pages)
         vectors = await embedder.embed([embedding_text(title, c.text) for c in chunks], "passage")
 
@@ -218,7 +218,7 @@ async def process_document(
                 page_no=page.page_no,
                 text=page.text,
                 ocr_confidence=page.ocr_confidence,
-                image_path=image_paths[page.page_no],
+                image_path=f"pages/{document_id}/{page.page_no}.png",
             )
             for page in pages
         )

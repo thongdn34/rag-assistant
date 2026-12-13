@@ -126,3 +126,82 @@ def test_image_uploads_are_bounded_for_ocr(
     assert seen == [expected]
     with Image.open(io.BytesIO(page.image_png_bytes)) as view:
         assert max(view.size) == MAX_VIEW_PX
+
+
+def _pdf_with_images(path: Path, images: list[tuple[int, int]]) -> Path:
+    """A one-page PDF drawing images that *declare* these sizes (their data is a few bytes)."""
+    data = zlib.compress(b"\0" * 16)
+    names = b" ".join(b"/Im%d %d 0 R" % (n, 5 + n) for n in range(len(images)))
+    content = b"".join(b"q 100 0 0 100 50 50 cm /Im%d Do Q\n" % n for n in range(len(images)))
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+        b"/Resources << /XObject << " + names + b" >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+    ]
+    for width, height in images:
+        head = (
+            b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray "
+            b"/BitsPerComponent 8 /Filter /FlateDecode /Length %d >>" % (width, height, len(data))
+        )
+        objects.append(head + b"\nstream\n" + data + b"\nendstream")
+    out = io.BytesIO()
+    out.write(b"%PDF-1.7\n")
+    offsets: list[int] = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(out.tell())
+        out.write(b"%d 0 obj\n%s\nendobj\n" % (number, body))
+    xref = out.tell()
+    out.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
+    out.writelines(b"%010d 00000 n \n" % offset for offset in offsets)
+    out.write(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref))
+    path.write_bytes(out.getvalue())
+    return path
+
+
+def _no_ocr(images: list[Image.Image]) -> OcrResults:
+    return [("", None) for _ in images]
+
+
+@pytest.mark.parametrize(
+    "images",
+    [
+        [(30000, 30000)],  # pdfium drops this one without an error: the page came out blank
+        [(11000, 11000), (11000, 11000)],  # each fits, together they are over the page's budget
+    ],
+)
+def test_a_pdf_with_images_too_large_to_decode_is_refused(
+    tmp_path: Path, images: list[tuple[int, int]]
+) -> None:
+    path = _pdf_with_images(tmp_path / "large.pdf", images)
+    with pytest.raises(extract.EmbeddedImageTooLargeError):
+        extract_pdf_pages(path, ocr=_no_ocr)
+
+
+@pytest.mark.parametrize("images", [[(9933, 14043)], [(2000, 2000)] * 120])  # an A0 scan at 300 dpi; tiles
+def test_ordinary_embedded_images_are_accepted(tmp_path: Path, images: list[tuple[int, int]]) -> None:
+    path = _pdf_with_images(tmp_path / "ok.pdf", images)
+    assert len(extract_pdf_pages(path, ocr=_no_ocr)) == 1
+
+
+def test_page_images_are_written_as_they_are_rendered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _blank_pdf(tmp_path / "pages.pdf", [(200, 200)] * 3)
+    written_at_ocr: list[int] = []
+
+    def fake_ocr(images: list[Image.Image]) -> OcrResults:
+        written_at_ocr.append(len(list(tmp_path.glob("*.png"))))
+        return _no_ocr(images)
+
+    pages = extract_pdf_pages(path, ocr=fake_ocr, image_dir=tmp_path)
+    assert written_at_ocr == [3]
+    assert [page.image_png_bytes for page in pages] == [b""] * 3
+    assert sorted(p.name for p in tmp_path.glob("*.png")) == ["1.png", "2.png", "3.png"]
+
+    monkeypatch.setattr(extract, "MAX_IMAGES_BYTES", (tmp_path / "1.png").stat().st_size)  # room for one
+    (tmp_path / "bounded").mkdir()
+    with pytest.raises(extract.PageImagesTooLargeError):
+        extract_pdf_pages(path, ocr=_no_ocr, image_dir=tmp_path / "bounded")
+    assert len(list((tmp_path / "bounded").iterdir())) == 1, "it stops at the page that crosses the bound"

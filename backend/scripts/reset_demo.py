@@ -3,7 +3,9 @@
 Deletes every conversation, message, run (+ steps, events, feedback, LangGraph checkpoints), learned
 skill and experience, acceptance record, the leave requests and RFIs created by runs
 (`created_by_run IS NOT NULL`), documents that are not in the seed manifest (+ their files under
-`DATA_DIR`) and the audit log. The seed then restores reference rows (leave balances, …).
+`DATA_DIR`) and the audit log. The seed then restores reference rows (leave balances, …). Folders under
+`DATA_DIR/uploads` and `DATA_DIR/pages` that belong to no document (an upload cut off before its row was
+written) are deleted too.
 
 A document is kept only when it is a manifest entry as the seed stores it: same bytes, same ACL group and
 project, uploaded by an admin (or no uploader). Anyone can download a seed file from the repository and
@@ -105,6 +107,16 @@ def _remove_files(root: Path, document_ids: list[str]) -> int:
     return removed
 
 
+def _remove_orphans(root: Path, document_ids: set[str]) -> int:
+    removed = 0
+    for parent in (root / "uploads", root / "pages"):
+        for folder in parent.iterdir() if parent.is_dir() else ():
+            if folder.is_dir() and folder.name not in document_ids:
+                shutil.rmtree(folder, ignore_errors=True)
+                removed += 1
+    return removed
+
+
 async def reset_demo(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -> dict[str, int]:
     """Delete demo-created rows (one transaction) and files; returns deleted counts per item."""
     counts: dict[str, int] = {}
@@ -129,6 +141,8 @@ async def reset_demo(session: AsyncSession, *, seed_dir: Path, data_dir: Path) -
     counts["audit_log"] = await _count_delete(session, delete(AuditLog))
     await session.commit()
     counts["document_folders"] = _remove_files(data_dir, extra_ids)
+    remaining = (await session.execute(select(Document.id))).scalars()
+    counts["orphan_folders"] = _remove_orphans(data_dir, {str(document_id) for document_id in remaining})
     return counts
 
 
