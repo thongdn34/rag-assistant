@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     daily_token_budget: int = 0
     alert_webhook_url: SecretStr | None = None
 
+    # Optional Langfuse tracing (on when both keys are set). Content is redacted unless capture is on.
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_capture_content: bool = False
+
     # LLM
     llm_provider: Literal["anthropic", "mock"] = "mock"
     anthropic_api_key: SecretStr | None = None
@@ -69,7 +75,14 @@ class Settings(BaseSettings):
     seed_dir: Path = _REPO_SEED_DIR
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["http://localhost:3000"])
 
-    @field_validator("anthropic_api_key", "admin_password", "alert_webhook_url", mode="before")
+    @field_validator(
+        "anthropic_api_key",
+        "admin_password",
+        "alert_webhook_url",
+        "langfuse_public_key",
+        "langfuse_secret_key",
+        mode="before",
+    )
     @classmethod
     def _empty_key_is_none(cls, value: object) -> object:
         return None if value == "" else value

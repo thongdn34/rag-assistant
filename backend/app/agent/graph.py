@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, NotRequired, TypedDict, cast
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import (
     AIMessage,
     AnyMessage,
@@ -113,6 +114,8 @@ class AgentDeps:
     mcp: McpToolClient
     events: EventBus
     retrieve_context: RetrieveContext = field(default=_default_retrieve)
+    callbacks: list[BaseCallbackHandler] = field(default_factory=lambda: [])
+    """Attached to every graph run (tracing)."""
     steps: StepRecorder = field(init=False)
 
     def __post_init__(self) -> None:
