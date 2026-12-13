@@ -13,6 +13,7 @@ const ERRORS = new Map([
   ["no_role", "Tài khoản của bạn chưa được cấp quyền dùng trợ lý. Vui lòng liên hệ bộ phận IT."],
   ["disabled", "Tài khoản của bạn đã bị khoá trong trợ lý. Vui lòng liên hệ bộ phận IT."],
   ["unavailable", "Chưa kết nối được máy chủ đăng nhập của công ty. Vui lòng thử lại sau."],
+  ["busy", "Đang có quá nhiều lượt đăng nhập. Vui lòng đợi một phút rồi thử lại."],
 ]);
 
 /**
