@@ -335,3 +335,20 @@ and the CI secret scan would have failed on a made-up value in a test.
 | Static and tests | ruff check and format, pyright 0 errors (backend, browser, transcriber), `check_baseline` (no real-model baseline); backend 1008 passed, 10 skipped on the host; web lint, typecheck, 69 tests, demo and SSO builds; gitleaks 8.30.1 over the branch's history clean |
 | Stack | A separate Compose project on other ports, mock model and hash embeddings: eval 37/37 with `--reset` and the Teams cases; a URL on another port refused before any request |
 | Not run | CI on GitHub; browser and transcriber tests (no change to them); any real model |
+
+### Smoke test of a server and the keyless quick start, 2026-12-14 (branch `phase-e`)
+
+| Found | Now |
+|---|---|
+| The smoke test in `deploy/README.md` section 4 ended in a traceback at the Teams cases (no settings for the runner process, no published Postgres or MCP) and wrote no report | The command has `--skip-teams` (five cases listed as skipped, three `critical`); unreadable settings stop the run before any case; a Teams step that fails later leaves a report that says `INCOMPLETE`, exit 2 |
+| A login per case was over `RATE_LIMIT_LOGIN` (30 a minute), so a default `.env` failed cases with 429 | One login per account and run |
+| The retention preview used `exec`, so it did not show periods just set in `.env`, which the nightly job applies | The preview and `make retention` use a new container; the runbook says to run `dcp up -d` after an edit |
+
+| Check | Result |
+|---|---|
+| Static and tests | `make lint typecheck`; backend 1016 passed, 10 skipped on the host |
+| Stack | A separate Compose project on other ports, mock model and hash embeddings, `RATE_LIMIT_LOGIN=30`: `make eval --skip-needs-bge` 37/37; with no published Postgres or MCP the run stops before any case, and with `--skip-teams` passes 32/32 |
+| Not run | A server or the production overlay; CI on GitHub; web, browser and transcriber tests (no change to them); any real model |
+
+The chat limit (`RATE_LIMIT_CHAT`, 30 a minute per user) is not handled by the runner: one run of the set is under it,
+a second run started within a minute of the first on the same api fails cases with 429.
