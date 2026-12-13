@@ -76,7 +76,7 @@ The contract is written by the other party. The seeded subcontract contains an i
 |---|---|
 | Text that talks a deviation away | Code pairs the clauses; a missing or added clause or a changed figure (heading included) is a finding whatever the model says |
 | A difference hidden by layout: an amount at the start of a wrapped line, text on the heading line, a long clause | Only the clause's own sub-numbers are ignored; headings are compared; a clause is judged whole or reported for manual review |
-| Terms placed after a `PHỤ LỤC` or `ĐẠI DIỆN` line, which ends the clause | Every passage outside the clauses that the other document does not have word for word is listed in the result as not compared, with its pages; code also writes the count into the step the user sees |
+| Terms placed after a `PHỤ LỤC` or `ĐẠI DIỆN` line, which ends the clause | Every passage outside the clauses that the other document does not have word for word is listed in the result as not compared and stays citable; the text is shown page by page within a fixed size, and pages that do not fit are named; code also writes the count into the step the user sees |
 | A long contract of unlike clauses, to stall the tool server | Pairing runs off the event loop and reads at most the first 4,000 characters of a body |
 | A sentence repeated on every page to pass as a footer | Digits are compared exactly; repeated lines the template lacks are listed in the result as not compared |
 | Replacing the yardstick | The default template is the newest company-wide one uploaded by an admin; a chosen template must have the template type, is named in the result and is flagged when it is not such a one |
@@ -88,7 +88,8 @@ Not covered:
   the differing ones are listed for a person to read and get no judgement or severity. One that is identical but
   moved elsewhere counts as the same.
 - The text of what was not compared reaches the user through the model's answer; code guarantees only the count
-  in the trace step.
+  in the trace step. When there is more of it than fits, the model sees page numbers only for the rest and has to
+  open those pages.
 - A change of wording only (no figure), or a figure written in words, depends on the model's judgement, which text in
   the contract may influence.
 - The comparison reads the extracted text. An image on a page that has a text layer is not read, a text layer may
