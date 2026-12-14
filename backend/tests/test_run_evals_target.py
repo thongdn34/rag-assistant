@@ -21,6 +21,14 @@ from scripts.run_evals import (
 )
 
 
+def test_the_eval_targets_work_with_an_env_file_that_predates_app_env() -> None:
+    """The Teams cases read the settings in the runner's process, which refuses the placeholder JWT secret
+    outside APP_ENV=dev. An `.env` copied before APP_ENV existed has no line for it."""
+    makefile = (Path(__file__).parents[2] / "Makefile").read_text(encoding="utf-8")
+    runs = [line for line in makefile.splitlines() if line.startswith("\t") and "scripts.run_evals" in line]
+    assert len(runs) == 2 and all("APP_ENV=$${APP_ENV:-dev} " in line for line in runs)
+
+
 class FakeDocker:
     """Answers the runner's docker commands; `ports` is what this Compose project publishes."""
 

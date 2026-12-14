@@ -205,8 +205,8 @@ Gate D, 2026-12-13: its conditions hold in local checks on `phase-d-features`; t
 Still open:
 
 - No Microsoft tenant: the Teams adapter has never run against one (`deploy/teams/README.md`).
-- Nothing in Phase D has been tried on the real model, including the injection cases for contracts, transcripts and
-  ERP pages.
+- On the real model, only the eval cases have run (2026-12-14, the baseline below, injection cases for contracts,
+  transcripts and ERP pages included). Real speech recognition and longer use have not.
 - CI has not run on this branch (not pushed).
 - The gaps listed in the threat model, among them: annexes and signature blocks that differ from the template are
   listed as not compared, not judged; minutes text is not checked against the transcript; and the transcriber
@@ -219,7 +219,7 @@ Still open:
 | # | Task | Tier | After | Status |
 |---|---|---|---|---|
 | 31 | Entra ID / OIDC SSO, roles and ACL groups mapped from directory groups; remove demo login from production builds | heavy | — | in progress: built; checked against a mock identity provider and **tested against Keycloak, not Entra**; not tried with Entra (below) |
-| 32 | Continuous evals on sampled production traces, regression gates on model, prompt and skill changes | careful | 30 | in progress: built and checked offline; no real-model baseline, no production traffic (below) |
+| 32 | Continuous evals on sampled production traces, regression gates on model, prompt and skill changes | careful | 30 | in progress: built; real-model baseline recorded 2026-12-14 (37/37); no production traffic (below) |
 | 33 | Operations: HA Postgres, secrets in a manager instead of `.env`, log retention and PII policy, key rotation | heavy | 31 | in progress: **buildable part done, tried on a developer machine only** (replica on the same host, not HA; optional SOPS store; rotation tooled; no real server or second host; policy not approved; below) |
 | 34 | Governance: data-processing review, access reviews each quarter, AI usage policy (see `docs/ROADMAP.md`) | medium | 31 | in progress: **drafts and report ready, not approved**; no review of a live system (below) |
 
@@ -241,7 +241,7 @@ Task 32, what exists and what it does not do (SPEC §12):
 |---|---|
 | Mock golden set in CI | Catches policy, approval, ERP-guard and plumbing breaks. Sees no prompt or model regression. The job has never run on GitHub (not pushed); it has to be added to the required checks of `main` |
 | Stored-run checks and trace report | Run by `nightly.sh`. There is no production traffic, so they have only seen seeded and eval runs. Nobody is named to read the weekly samples; `evals/regression.yaml` is empty |
-| Prompt, tool and model gate | `evals/baseline.json` is **unverified**: no paid run. It only forces a change to be noticed and explained |
+| Prompt, tool and model gate | `evals/baseline.json` is **verified** by the run of 2026-12-14 (below) |
 | Skill approval | **The static lint is the only check enforced by default.** A replay of the critical cases (`make eval-skill`) is started by hand; its real-model failure blocks, and a pass is required only with `SKILL_EVAL_REQUIRED=true` (off everywhere). No replay has run on a real model; a mock replay is a plumbing test |
 | Not gated at all | Embedder changes, graph logic, approved experiences, reflection and minutes prompts, `LLM_LIGHT_MODEL` outside extraction |
 
@@ -254,6 +254,14 @@ fields for results, re-checking all approved skills after a model change.
 | Tests | backend 737 passed, 10 skipped on the host (OCR, font and Linux-only tests); web lint, typecheck, 48 tests and build |
 | Stack | A separate Compose project with empty volumes, mock model and hash embeddings: eval 37/37; skill replay passed (15 cases for a skill of every department, 8 for one department), nothing submitted by the replay; `nightly.sh` once before the skill gate was added (trace report clean, then the backup stopped for want of an age recipient and the data was kept) |
 | Not run | CI on GitHub; backend tests inside the backend image; anything on a real model |
+
+### Real-model baseline, 2026-12-14
+
+`make eval-baseline` on a separate Compose project with empty volumes, Claude Sonnet 5.5 and Haiku 5.5, bge
+embeddings: **37/37 passed**, 956,631 input and 30,418 output tokens, $2.22 by the app's price table. This is the
+first run of the Teams, extraction, contract, meeting and ERP cases on a real model (`evals/report.md`). No skill
+replay has run on a real model. The same work showed that `make eval` failed with an `.env` that has no `APP_ENV`
+line; the Makefile now defaults it to `dev`, as `make dev-api` does.
 
 ### Task 31, 2026-12-14 (branch `phase-e`)
 
