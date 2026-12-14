@@ -34,14 +34,14 @@ reset-demo:
 EVAL_ENV = $(if $(wildcard .env),--env-file ../.env)
 
 eval:
-	$(BACKEND) uv run $(EVAL_ENV) python -m scripts.run_evals $(EVAL_ARGS)
+	$(BACKEND) APP_ENV=$${APP_ENV:-dev} uv run $(EVAL_ENV) python -m scripts.run_evals $(EVAL_ARGS)
 
 # The whole set on the real model, recorded in evals/baseline.json (commit it). Spends API money, about $3.5 by
 # estimate: the running stack needs LLM_PROVIDER=anthropic, EMBEDDINGS_PROVIDER=bge and DAILY_TOKEN_BUDGET=0.
 # Deletes the stack's demo activity first. Never point it at a public demo.
 .PHONY: eval-baseline check-baseline
 eval-baseline:
-	$(BACKEND) uv run $(EVAL_ENV) python -m scripts.run_evals --reset --write-baseline $(EVAL_ARGS)
+	$(BACKEND) APP_ENV=$${APP_ENV:-dev} uv run $(EVAL_ENV) python -m scripts.run_evals --reset --write-baseline $(EVAL_ARGS)
 
 # Offline: does evals/baseline.json still describe the code? (the CI step)
 check-baseline:

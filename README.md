@@ -224,14 +224,14 @@ documents, project access, the ERP browser agent (approve, reject, draft only, i
 denial), an out-of-scope question, five cases through the Teams adapter (locally signed tokens and a fake
 connector) and three acceptance-record extractions. The runner logs in, starts each run, follows the SSE stream,
 answers approvals, then grades the events and the final answer. It also reports steps, tokens, cost and latency, and
-exits non-zero on any failure. The committed [evals/report.md](evals/report.md) is a run on Claude Sonnet 5.5 from before the
-ERP cases were added (23 cases; the Teams and extraction cases have never run on a real model); the whole set runs on the mock with `LLM_PROVIDER=mock`. CI (`.github/workflows/ci.yml`) runs lint, type checks and tests
+exits non-zero on any failure. The committed [evals/report.md](evals/report.md) is the whole set on Claude Sonnet 5.5, run on
+2026-12-14: 37/37 passed, at $2.22. The set also runs on the mock with `LLM_PROVIDER=mock`. CI (`.github/workflows/ci.yml`) runs lint, type checks and tests
 for the backend and the web, and the golden set against the built stack, with mock providers and no calls to model
 APIs; it also builds the images on `main`.
 
 **Real-model gate.** CI also fails when the prompts, tool definitions or default model ids differ from what
-[evals/baseline.json](evals/baseline.json) records. Today that file says **unverified**: no baseline run has been
-paid for, so the gate only forces the change to be seen and explained. See SPEC section 12.
+[evals/baseline.json](evals/baseline.json) records. It was recorded by the run above; after such a change, run
+`make eval-baseline` (it spends API money) and commit the result. See SPEC section 12.
 
 **Skill approval.** A learned skill is checked by a static lint when an admin approves it (links, tags, override
 phrases, personal data, unlisted tools). The replay (`make eval-skill`) is extra and by hand: a failure on the real
