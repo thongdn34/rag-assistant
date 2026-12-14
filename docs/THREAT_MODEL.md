@@ -3,7 +3,8 @@
 Scope: web pages from the ERP, meeting audio, contracts, the chat platform (Microsoft Teams) (Phase D), and company
 sign-on, stored traces, eval cases, learned skills, and secrets, stored data and backups (Phase E). The baseline controls for chat and documents are in the README
 ("Security notes") and `docs/SPEC.md` §4, §6 and §7. All data in this demo is fictional. No penetration test or legal
-review has been done. Update this file when a new input or a new write tool appears.
+review has been done; the internal assessment by AI agents (`docs/security/assessment-2026-12.md`) is not one. Update
+this file when a new input or a new write tool appears.
 
 ## What every new input shares
 
@@ -11,9 +12,18 @@ review has been done. Update this file when a new input or a new write tool appe
   `<untrusted_document>` fences (a chat message is the signed-in user's own request, not fenced). Fencing lowers the
   risk of prompt injection; it does not remove it. The controls below do not depend on the model obeying it.
 - **Permissions** are decided in `app/policy/` and checked again inside every MCP tool, from the signed identity.
-- **Writes need approval** of the exact tool arguments. Nothing read from a page, a recording or a document counts as
-  approval.
-- **Audit.** Tool calls, denials and approvals write `audit_log` rows with redacted arguments.
+- **Writes need approval** of the exact tool arguments, and an approval writes once. Nothing read from a page, a
+  recording or a document counts as approval.
+- **Audit.** Tool calls (also with invalid arguments), denials and approvals write `audit_log` rows with redacted
+  arguments, and so do attempts on another user's run or conversation.
+
+Not covered:
+
+- The MCP server believes a service token signed with `JWT_SECRET`: whoever has the key can mint an approval claim no
+  person saw. Only the stored-run checks (no `approval` row for the write) notice it, afterwards.
+- A call for a tool name that no server has is refused by the MCP server without an audit row, and attempts on others'
+  runs beyond 10 a minute per user are not recorded.
+- Anyone on the internal network can list the MCP tools (names and schemas) without a token; calls need one.
 
 ## Web pages from the ERP (browser agent)
 
@@ -81,7 +91,8 @@ The contract is written by the other party. The seeded subcontract contains an i
 | Terms placed after a `PHỤ LỤC` or `ĐẠI DIỆN` line, which ends the clause | Every passage outside the clauses that the other document does not have word for word is listed in the result as not compared and stays citable; the text is shown page by page within a fixed size, and pages that do not fit are named; code also writes the count into the step the user sees |
 | A long contract of unlike clauses, to stall the tool server | Pairing runs off the event loop and reads at most the first 4,000 characters of a body |
 | A sentence repeated on every page to pass as a footer | Digits are compared exactly; repeated lines the template lacks are listed in the result as not compared |
-| Replacing the yardstick | The default template is the newest company-wide one uploaded by an admin; a chosen template must have the template type, is named in the result and is flagged when it is not such a one |
+| Replacing the yardstick | The default template is the newest company-wide one uploaded by an admin; a chosen template must have the template type, is named in the result and is flagged when it is not such a one, in the step the user sees too |
+| Uploading the template's bytes first, so that the admin's upload is answered with that copy | An admin upload takes over a non-admin's copy in the same scope; a template is never answered with a copy from another scope |
 | Reading a document the user may not read | Document ACL on both sides; `engineer` and `admin` only; read-only tool |
 
 Not covered:
@@ -127,7 +138,7 @@ Not covered:
 |---|---|
 | A forged, replayed or foreign ID token | Code flow with PKCE, run by the api; RS256 with the tenant's published keys (2048 bits or more), exact issuer, audience, `azp`, tenant, nonce and lifetime; the issuer can be overridden only in development and only to this machine |
 | Login CSRF, a stolen code, a callback link sent to a victim | `state` and the PKCE verifier live in a signed 10-minute `__Host-` cookie of the browser that started; the code is single-use at the provider |
-| An open redirect or reflected text on the callback | Redirects go only to the configured portal, with one of five fixed error codes; the query is not repeated, and code and state are kept out of the access logs |
+| An open redirect or reflected text on the callback | Redirects go only to the configured portal, with one of five fixed error codes; the query is not repeated, and code and state are kept out of the proxy's and the api's logs |
 | A stolen session token | Opaque random value in a `__Host-`, HttpOnly, Secure, SameSite=Lax cookie; the database holds its hash; it lasts 60 minutes, logout or a new sign-in in the same browser ends it, and an operator can revoke it |
 | Cross-site requests with the cookie | Every POST, PATCH, PUT and DELETE must carry the portal's exact `Origin` |
 | The demo sign-in as a back door | Its routes are not mounted, the SSO backend image does not contain the module, a validly signed demo token is ignored, demo sign-on refuses to start on a database with SSO users, and the nightly reset refuses it |
@@ -237,6 +248,26 @@ Not covered:
 - Container logs are limited by size, not by age.
 - One host and one copy of each service: no high availability. The replica does not survive the loss of the host or the
   disk, copies every mistake at once, and failover was tried only on a developer machine.
+
+## The server: containers, proxy and database
+
+| Threat | Control |
+|---|---|
+| Code running in a container that faces the network gains more than it started with | Production: `no-new-privileges`, no capabilities for api, mcp, web, embedder, transcriber, erp and browser, one for Caddy; Caddy and web are on a network with the api only |
+| Known vulnerabilities in the third-party images production runs | Caddy and Postgres are built from pinned images with the distribution's updates, scanned in CI, watched by Dependabot |
+| SQL run through the application reaching the database host (`COPY … FROM PROGRAM`) | **Opt-in** (`deploy/db-role.sh`, `deploy/README.md` 4.1): api and mcp log in as a role that is not a superuser, and the superuser has no password |
+| Sign-in values or a restricted page left behind | `code`, `state` and `Location` are kept out of the proxy logs; page images are `no-store` |
+
+Not covered:
+
+- **Until `db-role.sh` has been run, api and mcp are database superusers**: the quick start, the public demo and any
+  production stack that skipped it. With the role, both still share one owner of every table, so code running in either
+  can read and change all application data, the audit log included.
+- No read-only root file system and no process limit. Postgres keeps its default capabilities (it starts as root).
+  Web can reach the api, and the embedder and transcriber are on the default network, which has internet access.
+- The patched images are only as new as their last build (`dcp build --pull --no-cache caddy postgres`). Ignored in
+  the scan: two findings in the Caddy binary (until 2027-02-01) and the Postgres image's `gosu` binary.
+- The portal allows inline styles and sends no `Cross-Origin-Embedder-Policy` or `Cross-Origin-Resource-Policy`.
 
 ## Not tested against a real model
 

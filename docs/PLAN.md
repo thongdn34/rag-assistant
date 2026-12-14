@@ -404,3 +404,25 @@ Differences from what Entra does or what the mock showed, recorded and not chang
 | Covered | Code flow with PKCE; role, department, projects, ACL groups and employee link of four people; document list and admin API by role; a chat run with approval; refusals (unknown group only, no groups, two role groups, disabled at the provider, second audience, another application's token, other issuer in the token and in discovery, other tenant, no `oid`, wrong `state`, another browser, replay, error answer); logout; `manage_users revoke` and `disable`; group removed or changed at the provider; key rotation |
 | Browser | One pass by hand with headless Chromium on the web build: sign-in as engineer and admin, logout with Keycloak's confirmation, the two-roles message |
 | Not covered | Entra (the groups overage answer exists only there and in the mock), Teams with company sign-on, a secret or certificate rotation of the client at the provider, a real domain and certificate, Firefox or Safari |
+
+### Internal security assessment, 2026-12-14 (branch `phase-e-gaps`)
+
+Agents attacked the code on their own local stacks (mock model) and ran the quarterly checklist once. **Internal work,
+not the external penetration test: Gate E stays open.** Record: `docs/security/assessment-2026-12.md`.
+
+| Found | Now |
+|---|---|
+| No high, two medium, eleven low | All thirteen changed, each with a test; what remains is in `docs/THREAT_MODEL.md` |
+| Caddy and Postgres images never scanned or updated | Built from pinned images with updates, scanned in CI, watched by Dependabot; three known exceptions ignored in the scan |
+| api and mcp connected as a database superuser | **Opt-in** `deploy/db-role.sh`; unchanged where it has not been run |
+
+| Check | Result |
+|---|---|
+| Static and tests | ruff check and format, pyright 0 errors (backend, browser, transcriber), `check_baseline` (no real-model baseline); backend 1095 passed, 10 skipped on the host (OCR, fonts, Linux memory limit), with `sops` 3.13.3 and `age` 1.4.0; web lint, typecheck, 70 tests, build; gitleaks 8.30.1 over the branch history clean |
+| Images | backend (default build holds no demo sign-on), web, caddy and postgres built; Trivy 0.77.0 no fixable HIGH or CRITICAL, with the exceptions above |
+| Stack | Own Compose project (production, secrets and HA files), mock model and hash embeddings: eval 37/37 as the non-superuser role; the fixes probed on the running stack |
+| Quarterly checklist | First local run: no item that needs a person or a server is done, nothing is signed |
+| Not run | CI on GitHub; a server; the SSO files with these changes; embedder and transcriber containers; any real model |
+
+Still open: the external penetration test, a server, a second person for the access review, the injection cases on the
+real model, approval of the policy drafts.
