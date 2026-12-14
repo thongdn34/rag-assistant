@@ -114,8 +114,8 @@ services:
 
   caddy:
     <<: *unprivileged
-    # The one capability it needs, for ports 80 and 443.
-    cap_add: [NET_BIND_SERVICE]
+    # To serve ports 80 and 443, and to read the mounted Caddyfile whatever umask the checkout was made with.
+    cap_add: [NET_BIND_SERVICE, DAC_READ_SEARCH]
     networks: [front]
     logging: *logging
     build: ./deploy/images/caddy

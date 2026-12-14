@@ -11,7 +11,7 @@ import re
 import tempfile
 import uuid
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, BinaryIO
 
@@ -339,6 +339,7 @@ async def _take_over(
     doc.title = one_line((title or "").strip()) or Path(doc.filename).stem
     doc.doc_type = doc_type
     doc.uploaded_by = ctx.user_id
+    doc.created_at = datetime.now(UTC)  # the newest template wins, and this is the admin's upload
     await record(
         session,
         source="api",

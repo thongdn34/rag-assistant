@@ -414,7 +414,7 @@ not the external penetration test: Gate E stays open.** Record: `docs/security/a
 |---|---|
 | No high, two medium, eleven low | All thirteen changed, each with a test; what remains is in `docs/THREAT_MODEL.md` |
 | Caddy and Postgres images never scanned or updated | Built from pinned images with updates, scanned in CI, watched by Dependabot; three known exceptions ignored in the scan |
-| api and mcp connected as a database superuser | **Opt-in** `deploy/db-role.sh`; unchanged where it has not been run |
+| api and mcp connected as a database superuser | `deploy/db-role.sh`, a runbook step and gate check for a server; the local quick start still uses the superuser |
 
 | Check | Result |
 |---|---|
