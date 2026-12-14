@@ -8,6 +8,7 @@ import io
 import shutil
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -383,6 +384,7 @@ async def test_an_admin_upload_takes_over_a_copy_somebody_else_stored_first(
         files=files,
     )
     assert first.status_code == 202, first.text
+    published_in_between = datetime.now(UTC)
 
     form = {"title": "Mẫu hợp đồng thầu phụ 2027", "doc_type": "contract_template", "acl_group": "all-staff"}
     again = await client.post("/documents", headers=admin, data=form, files=files)
@@ -394,6 +396,8 @@ async def test_an_admin_upload_takes_over_a_copy_somebody_else_stored_first(
     assert stored.uploaded_by == admin_id
     [row] = (await session.scalars(select(AuditLog).where(AuditLog.event == "admin_action"))).all()
     assert row.user_id == admin_id and row.detail is not None and str(stored.id) in row.detail
+    # It counts as uploaded now: a template the admin published in between does not outrank it.
+    assert stored.created_at > published_in_between
 
     # A non-admin re-uploading changes nothing, and neither does an admin's copy of an admin's document.
     await client.post("/documents", headers=engineer, data={**form, "title": "khác"}, files=files)

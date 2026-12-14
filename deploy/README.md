@@ -136,7 +136,7 @@ are limited to 5 MB and 180 seconds.
 **Microsoft Teams (optional, off by default).** A bot and a search message extension over the same agent, policy and
 approvals: app registration, bot resource, `.env` values and the app package are in [`teams/README.md`](teams/README.md).
 
-### 4.1 A database role that is not a superuser (recommended)
+### 4.1 A database role that is not a superuser (do this before going live)
 
 As started above, api and mcp log in as `POSTGRES_USER`, which is a Postgres **superuser**: whoever runs code in one of
 those containers, the parser of uploaded files included, or injects SQL, can run programs in the database container
@@ -582,7 +582,15 @@ First, the demo protections are on. This must print the answer and exit 0; if it
 curl -fsS https://$DOMAIN/api/auth/demo-config | grep '"public_demo":true'
 ```
 
-(With company sign-on use the checks of section 10 instead.) Then, from another machine: TLS grade (`testssl.sh $DOMAIN`), open ports (`nmap -Pn $DOMAIN` shows 22, 80, 443 only) and
+(With company sign-on use the checks of section 10 instead.)
+
+Second, the application is not a database superuser (section 4.1). This must print `0`:
+
+```bash
+dcp exec -T postgres psql -U mhc -d mhc -Atc "select count(*) from pg_stat_activity a join pg_roles r on r.rolname = a.usename where a.datname = 'mhc' and r.rolsuper and a.client_addr is not null"
+```
+
+Then, from another machine: TLS grade (`testssl.sh $DOMAIN`), open ports (`nmap -Pn $DOMAIN` shows 22, 80, 443 only) and
 `docker run --rm -t ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t https://$DOMAIN`. Then, as a guest, try the
 admin login, a salary question and another project's data: all must fail and appear in **Quản trị → Nhật ký** as
 `access_denied` or `tool_denied`. Finish with `deploy/restore.sh --check` (section 6).

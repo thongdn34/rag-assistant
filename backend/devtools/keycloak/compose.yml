@@ -17,6 +17,7 @@ x-kc-env: &kc-env
 
 services:
   postgres:
+    image: ${KC_IMAGE_PREFIX:?}-postgres:sso
     restart: "no"
 
   api:
@@ -52,6 +53,7 @@ services:
     restart: "no"
 
   caddy:
+    image: ${KC_IMAGE_PREFIX}-caddy:sso
     restart: "no"
     ports: !override
       - "127.0.0.1:${APP_PORT:?}:${APP_PORT}"

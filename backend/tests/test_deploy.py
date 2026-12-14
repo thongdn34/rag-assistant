@@ -140,7 +140,7 @@ def test_production_services_drop_privileges_and_the_front_reaches_no_data(tmp_p
     for name in set(services) - {"postgres", "postgres-replica"}:
         assert service_capabilities(services[name]) == (
             ["ALL"],
-            ["NET_BIND_SERVICE"] if name == "caddy" else [],
+            ["NET_BIND_SERVICE", "DAC_READ_SEARCH"] if name == "caddy" else [],
         )
     # Caddy and web share a network with the api only: not with the database, the tool server or the embedder.
     networks = {name: set(service["networks"]) for name, service in services.items()}
