@@ -4,6 +4,7 @@
 - `docs/SPEC.md` — specification: goals, architecture, data model, policy, API/SSE contract, UI, demo scenarios
 - `docs/PLAN.md` — task list with status
 - `docs/THREAT_MODEL.md` — company sign-on, the inputs added after the MVP (ERP pages, meeting audio, contracts, Teams), traces and learned skills: controls and what is not covered
+- `docs/security/assessment-2026-12.md` — INTERNAL security assessment by AI agents (not the Gate E penetration test): scope, findings, fixes, first local run of the quarterly checklist
 - `Makefile` — up/down/logs/migrate/seed/eval/reset-demo (Docker), test/lint/typecheck/fmt/dev-* (local uv + pnpm), test-browser (Chromium in a container) and test-transcriber (the decoder in its container)
 - `docker-compose.yml` — postgres (pgvector pg17), embedder, api, mcp, web, the fake `erp`, the `browser` agent and the optional `transcriber` (profile `transcription`); internal networks `erp_net`, `browser_net`; volumes `pg_data`, `hf_cache`, `app_data`, `whisper_cache`; `data/seed` mounted read-only at `/seed` (`SEED_DIR`) in api/mcp
 - `.env.example` — every env var with safe defaults (copy to `.env`; compose overrides in-network URLs)
@@ -34,7 +35,7 @@
 - `backend/app/models/projects.py` — projects, progress_items, rfis, acceptance_records, meetings
 - `backend/app/models/documents.py` — documents, document_pages, chunks (HNSW embedding, generated `tsv` + GIN)
 - `backend/app/models/chat.py` — conversations, messages, runs, run_steps, run_events (persisted SSE events)
-- `backend/app/models/audit.py` — audit_log (no FKs, append-only)
+- `backend/app/models/audit.py` — audit_log (no FKs, append-only) and `used_approvals`
 - `backend/app/models/learning.py` — skills, their replay results (`skill_evals`), experiences, feedback (HNSW on embeddings)
 - `backend/app/policy/context.py` — `Role`, `AclGroup`, frozen `UserContext`
 - `backend/app/policy/tools.py` — tool registry `TOOLS` (`server.tool` names, write/approval flags, Vietnamese labels)
@@ -55,7 +56,7 @@
 - `backend/app/api/documents.py` — `POST/GET /documents`, `GET /documents/{id}`, page text + page image (SPEC §7); 404 for unreadable documents; `spool_upload` (shared upload checks)
 - `backend/app/api/extract.py` — `POST /extract/acceptance-record` (sync ingest + extraction) and `…/{document_id}/save` (SPEC §7), audited with `source="api"`
 - `backend/app/llm/structured.py` — `generate_structured(model=main|light, system, user, schema)` → `StructuredResult` (value, tokens, model); Anthropic structured outputs (`messages.parse`) or mock responders registered per schema
-- `backend/app/mcp_servers/common.py` — `ToolServer` (FastMCP capturing raw call arguments), `ToolRunner` (bearer auth from the request → `check_tool` → approval claim bound to the tool and the exact arguments → handler → audit), result/error shapes, name mapping, transport security
+- `backend/app/mcp_servers/common.py` — `ToolServer` (FastMCP capturing raw call arguments), `ToolRunner` (bearer auth from the request → `check_tool` → approval claim bound to the tool and the exact arguments, claimed once → handler → audit; calls with invalid arguments go the same way), result/error shapes, name mapping, transport security
 - `backend/app/mcp_servers/{docs,hr,project,extract,erp}.py` — the five FastMCP servers and their LLM-facing tool descriptions (`docs` also serves `compare_contract`, `project` also serves `get_meeting_minutes`, `erp` drafts and submits ERP entries through the browser service)
 - `backend/app/agent/graph.py` — LangGraph `StateGraph` (SPEC §8): `guard` (user, budget) → `load_context` (history, profile, learning hook) → `agent` (streamed LLM turn) ⇄ `approval_gate` (`interrupt()` per write call) → `tools` (policy, MCP call, events, steps, hits) → `verify` (one citation repair) → `respond`; `AgentState`, `AgentDeps`
 - `backend/app/agent/service.py` — `AgentService`: start/resume runs as background tasks (registry), run row accounting (steps, tokens, cost, latency), `approval.required`/`approval.resolved`, orphan recovery, inline reflection (`after_run`, 20 s timeout) → `learning.proposed` before `run.completed`
@@ -87,6 +88,7 @@
 - `backend/alembic/versions/0007_erp_runs.py` — `erp_runs` table
 - `backend/alembic/versions/0008_sso.py` — `auth_sessions` table and the sign-on columns of `users`
 - `backend/alembic/versions/0009_skill_evals.py` — `skill_evals` table
+- `backend/alembic/versions/0010_used_approvals.py` — `used_approvals` table (an approval writes once)
 - `backend/scripts/seed.py` — idempotent seed (departments, employees, demo users, leave, salaries, projects, progress, RFIs) + `seed_documents()` ingesting `SEED_DIR/manifest.yaml` as admin + `seed_meetings()` (sample recording, mock providers); `python -m scripts.seed`
 - `backend/scripts/reset_demo.py` — `python -m scripts.reset_demo --yes` (`make reset-demo`): deletes runs/conversations/checkpoints/audit/skills/experiences/feedback/acceptance records/meetings, agent-created RFIs and leave requests, ERP browser runs and their screenshots, documents that are not the manifest entries as seeded (+ upload/page folders, and folders without a document row), temporary upload copies and leftover recordings, then re-runs the seed and prints counts
 - `backend/scripts/search_cli.py` — `python -m scripts.search_cli --user an.nguyen --query "…"` (manual hybrid-search check)
@@ -190,6 +192,8 @@
 - `docker-compose.ha.yml`, `deploy/ha.sh`, `deploy/replica.sh` — optional streaming Postgres replica on the same host: `init [--rebuild --yes]`, `status`, `promote [--force]` (swaps `PG_PRIMARY_VOLUME`/`PG_REPLICA_VOLUME` in `.env`); the replica's entrypoint starts only a standby
 - `docker-compose.sso.yml`, `deploy/directory-map.example.yml` — company sign-on on top of the production file (`:sso` images); copy the map to `deploy/directory-map.yml` (git-ignored)
 - `deploy/Caddyfile` — TLS for `$DOMAIN`, `/api/*` → api (prefix stripped, SSE flushing), rest → web, security headers
+- `deploy/images/caddy/`, `deploy/images/postgres/` — the pinned third-party images of production with the distribution's updates applied (and Caddy's `.trivyignore`)
+- `deploy/db-role.sh`, `deploy/db_role.sql` — optional: api and mcp log in as a database role that is not a superuser (`APP_DB_USER`)
 - `deploy/README.md` — VPS runbook (Docker, DNS, `.env`, public demo, seed, updates, backups, JWT rotation, gate check)
 - `backend/app/llm/tracing.py` — optional Langfuse tracing of agent runs; content off by default (`redact_all` mask, `RedactingCallbackHandler` for errors, `keep_run_shape` export allow list, no media upload)
 - `deploy/backup.sh`, `deploy/restore.sh`, `deploy/nightly.sh` — encrypted off-server backup (with the SOPS store when there is one), restore (into a new database that is swapped in, after which every sign-in is ended; and restore check), nightly trace report + backup + retention + demo reset + replica check + failure alert
@@ -199,6 +203,7 @@
 - `backend/tests/db/test_quarterly_review_db.py` — flags, violations, no secret, no forged lines
 - `backend/scripts/send_alert.py` — `python -m scripts.send_alert "…"`: post an operations alert to `ALERT_WEBHOOK_URL` (used by `nightly.sh`)
 - `backend/tests/test_deploy.py` / `test_send_alert.py` — production settings rendered from `.env.example` (needs `docker compose`), the secrets overlay (no value in any environment, mounts per service), `nightly.sh`/`restore.sh`/`backup.sh`/`secrets.sh` against stand-ins, the alert script
+- `backend/tests/db/test_db_role.py` — `db_role.sql` in a rolled-back transaction; `web/src/lib/next-config.test.ts` — no `X-Powered-By`
 - `backend/tests/test_deploy_secrets.py` / `test_deploy_ha.py` — `secrets.sh` rotation, `set` and the store (the store tests need `sops` and `age-keygen`: skipped without them, required in CI); `ha.sh`, `replica.sh` and the replica overlay against stand-ins
 - `backend/tests/test_secret_files.py`, `backend/tests/db/test_rotation_db.py`, `browser/tests/test_secrets.py` — `<NAME>_FILE` and the previous JWT key
 - `.github/workflows/uptime.yml` — health check of the hosted demo when the `DEMO_URL` repository variable is set
