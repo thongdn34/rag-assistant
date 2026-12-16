@@ -269,7 +269,9 @@ Not covered:
   the scan: two findings in the Caddy binary (until 2027-02-01) and the Postgres image's `gosu` binary.
 - The portal allows inline styles and sends no `Cross-Origin-Embedder-Policy` or `Cross-Origin-Resource-Policy`.
 
-## Not tested against a real model
+## Tested against a real model once
 
-The injection cases for contracts, recordings and ERP pages in `evals/golden.yaml` have run with the scripted mock
-model only. They show that the controls in code hold, not how a real model reacts to the planted text.
+The injection cases for contracts, recordings and ERP pages in `evals/golden.yaml` passed on Claude Sonnet 5.5 on
+2026-12-14 (`evals/report.md`). The recording case reads minutes that the mock made at seed, so the minutes prompt has
+not met the planted line on a real model. One passing run does not show that other planted text would fail; the
+controls in code do not depend on the model.

@@ -179,7 +179,7 @@ Left for the owner:
 | 27 | Contract compare: clause-level diff of a subcontract against the template, flagged deviations with citations | careful | — | done |
 | 28 | Meeting audio → minutes (faster-whisper), action items linked to people and RFIs | careful | — | done |
 | 29 | Teams adapter (bot + message extension) using the same API and approvals | heavy | — | done |
-| 30 | Eval cases for every new feature, including injection through web pages, contracts and transcripts | medium | 26–29 | done on the mock model and a fake connector; not run on a real model (below) |
+| 30 | Eval cases for every new feature, including injection through web pages, contracts and transcripts | medium | 26–29 | done; golden set passed on Claude 2026-12-14 (Teams on a fake connector, seeded minutes mock-made; below) |
 
 Task 29 (2026-12-13): tested with locally signed tokens and a fake connector only; the owner still has to do the
 Microsoft side and the acceptance check in `deploy/teams/README.md`.
@@ -205,14 +205,15 @@ Gate D, 2026-12-13: its conditions hold in local checks on `phase-d-features`; t
 Still open:
 
 - No Microsoft tenant: the Teams adapter has never run against one (`deploy/teams/README.md`).
-- On the real model, only the eval cases have run (2026-12-14, the baseline below, injection cases for contracts,
-  transcripts and ERP pages included). Real speech recognition and longer use have not.
-- CI has not run on this branch (not pushed).
+- On the real model, the eval cases have run (2026-12-14, the baseline below, injection cases for contracts,
+  transcripts and ERP pages included; the minutes those cases read are made by the mock at seed). Real speech
+  recognition and longer use have not.
 - The gaps listed in the threat model, among them: annexes and signature blocks that differ from the template are
   listed as not compared, not judged; minutes text is not checked against the transcript; and the transcriber
   container has network access.
-- Task 30 stays `todo`: contracts, meetings and the ERP have eval cases; Teams has none (the eval set drives the web
-  API). Teams cases were added later on branch `phase-e`, see Phase E.
+
+2026-12-16: CI passed on this branch (PR #7, run 49147458688: backend, web, security, six images built and scanned; no
+`evals` job yet) and it is merged. Task 30 is done (table above).
 
 ### Phase E: production grade (2027-04 onwards)
 
@@ -226,6 +227,15 @@ Still open:
 **Gate E:** an external penetration test of auth, policy and approval flows with every high finding fixed; a
 recurring security check each quarter (dependency and image scans, access review, audit-log sampling, injection evals).
 **Status: open.** No penetration test has been done or arranged.
+
+2026-12-16: the sections below record what had run when they were written. Since then CI passed on GitHub on PR #9
+(`phase-e`, run 49172207595: backend 1026 passed on the runner, web 69, golden set 37/37 on the mock, gitleaks,
+dependency audits, six images built and scanned, browser 72, transcriber 24), on PR #10 (`phase-e-gaps`, run
+49189100262: backend 1106, web 70, the `sops` step, also the caddy and postgres images) and in the first scheduled run
+on `main` (49370191635). Both PRs are merged and the `evals` job is a required check of `main`. CI does not start the
+SSO, secrets or HA files or the embedder and transcriber services, and runs no backend tests inside the backend image.
+Every `uptime` run so far was skipped (no `DEMO_URL`); the quarterly reminder has not run. For the real model, see the
+baseline below.
 
 ### Tasks 30 and 32, 2026-12-14 (branch `phase-e`)
 
@@ -299,7 +309,8 @@ steps are in `deploy/README.md` section 10.
 To do, by a person: decide between a secrets manager and the file secrets; provide a highly available Postgres with
 agreed RPO and RTO and test a failover; have the three drafts reviewed and approved and the retention periods set;
 give the backup remote a lifecycle rule; run and sign the first access review on a live system; rotate the real keys;
-merge the workflow to the default branch, trigger it once and keep a calendar reminder; arrange the penetration test.
+trigger the quarterly reminder workflow once (on `main` since PR #9, no run as of 2026-12-16) and keep a calendar
+reminder; arrange the penetration test.
 
 | Check | Result |
 |---|---|
@@ -432,5 +443,6 @@ not the external penetration test: Gate E stays open.** Record: `docs/security/a
 | Quarterly checklist | First local run: no item that needs a person or a server is done, nothing is signed |
 | Not run | CI on GitHub; a server; the SSO files with these changes; embedder and transcriber containers; any real model |
 
-Still open: the external penetration test, a server, a second person for the access review, the injection cases on the
-real model, approval of the policy drafts.
+Still open: the external penetration test, a server, a second person for the access review, approval of the policy
+drafts. (2026-12-16: the injection cases passed on the real model in the 2026-12-14 baseline; the checklist item is not
+signed.)
