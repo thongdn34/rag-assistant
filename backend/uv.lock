@@ -240,18 +240,18 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = "==1.20.1" },
     { name = "asyncpg", specifier = "==0.32.0" },
-    { name = "fastapi", specifier = "==0.167.0" },
+    { name = "fastapi", specifier = "==0.168.0" },
     { name = "httpx", specifier = "==0.29.0" },
-    { name = "langchain-anthropic", specifier = "==1.9.0" },
+    { name = "langchain-anthropic", specifier = "==1.9.1" },
     { name = "langchain-core", specifier = "==1.9.4" },
     { name = "langchain-mcp-adapters", specifier = "==0.3.2" },
     { name = "langfuse", specifier = "==5.3.0" },
-    { name = "langgraph", specifier = "==1.3.2" },
+    { name = "langgraph", specifier = "==1.3.3" },
     { name = "langgraph-checkpoint-postgres", specifier = "==3.3.0" },
     { name = "mcp", specifier = "==1.30.0" },
     { name = "microsoft-teams-api", specifier = "==2.2.1" },
-    { name = "microsoft-teams-cards", specifier = "==2.2.1" },
-    { name = "microsoft-teams-common", specifier = "==2.2.1" },
+    { name = "microsoft-teams-cards", specifier = "==2.3.0" },
+    { name = "microsoft-teams-common", specifier = "==2.3.0" },
     { name = "pgvector", specifier = "==0.5.1" },
     { name = "pillow", specifier = "==13.0.0" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.10" },
@@ -264,7 +264,7 @@ requires-dist = [
     { name = "pyyaml", specifier = "==6.0.4" },
     { name = "reportlab", specifier = "==5.1.3" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = "==2.1.10" },
-    { name = "sse-starlette", specifier = "==3.7.1" },
+    { name = "sse-starlette", specifier = "==3.8.0" },
     { name = "structlog", specifier = "==26.1.0" },
     { name = "uvicorn", extras = ["standard"], specifier = "==0.56.0" },
 ]
@@ -355,7 +355,7 @@ wheels = [
 
 [[package]]
 name = "fastapi"
-version = "0.167.0"
+version = "0.168.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
@@ -366,9 +366,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/49/30/9373e95567a79f52586378b4465414ff3bd0459345e96040df6ae83552f2/fastapi-0.167.0.tar.gz", hash = "sha256:824ab1a0aaed21e2bfea98c9e4b77e673d5d75a26e7e2d61c599319b822cd432", size = 563190, upload-time = "2026-12-10T18:07:19.052Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/55/bd/f8baf322449c82a5482d7a14255fead0ce1f8466e7c609f905270c8a3f2c/fastapi-0.168.0.tar.gz", hash = "sha256:7f7f382445916c61eea70106ba4929099f661c17caf63f4e1d05e8013ec4e78d", size = 565019, upload-time = "2026-12-11T22:46:17.484Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fb/fa/540a57fbe350fd72845ba9a037643ae7d99152a8dbf62d31904a5b802d7e/fastapi-0.167.0-py3-none-any.whl", hash = "sha256:22199e232db1f211319e78da9a3eaea1ed18e1060d9c712d194f430a86cf68da", size = 161793, upload-time = "2026-12-10T18:07:17.745Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/0a/9fed16b3e438813648fab616ec85298f2b2293c6dc2fd489a3d31c7186b4/fastapi-0.168.0-py3-none-any.whl", hash = "sha256:9f16e57ab409c564c4e344bc40630150a37777f68166e83cac170ec23617bc98", size = 162023, upload-time = "2026-12-11T22:46:15.92Z" },
 ]
 
 [[package]]
@@ -601,16 +601,16 @@ wheels = [
 
 [[package]]
 name = "langchain-anthropic"
-version = "1.9.0"
+version = "1.9.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anthropic" },
     { name = "langchain-core" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8f/3b/8a179c1b06b9cc6d044845a13a5eb13dce28c1e9421d2bb76f20ddda6d46/langchain_anthropic-1.9.0.tar.gz", hash = "sha256:61d092f5d2be2d6d82d2ce8274db70121bf07e6195a2ed37faab8a4a49b89e06", size = 760178, upload-time = "2026-12-04T21:15:04.303Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/dd/e53678d30304f480637bcc2777db2b9e087874ccd0246cacdac2733fc760/langchain_anthropic-1.9.1.tar.gz", hash = "sha256:ca04bf4c97425cff45474333fc045811dd523f077e1b3a28e9125e1079def098", size = 762068, upload-time = "2026-12-11T23:07:44.626Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a6/c3/7c77f9e6433f7bb707cf0c6d7cda5c171fe885278e25abbef021edde5a7b/langchain_anthropic-1.9.0-py3-none-any.whl", hash = "sha256:308a9ede7adc4b0c0a33c764cfe3fd05cbcd667fb79bf96587cdf14fe7ec14c6", size = 75019, upload-time = "2026-12-04T21:15:03.109Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/0b/cda0733f11a50a0d2cc7eed28811f5027573b567f9efe3e9935dffdc0442/langchain_anthropic-1.9.1-py3-none-any.whl", hash = "sha256:228546f3526b4155c112b7b973e259721f158375f5919c29f907301fb0f69a1b", size = 75388, upload-time = "2026-12-11T23:07:43.124Z" },
 ]
 
 [[package]]
@@ -684,7 +684,7 @@ wheels = [
 
 [[package]]
 name = "langgraph"
-version = "1.3.2"
+version = "1.3.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
@@ -694,9 +694,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "xxhash" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3b/6b/d36ba0421b392afb338eae074f27864c0dd7c6fafa9099784724675863e7/langgraph-1.3.2.tar.gz", hash = "sha256:71967acd9efdb1bfad8128195da0632617518513e68bea51f4cc59ce3bf93cc2", size = 820751, upload-time = "2026-12-10T17:47:59.076Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/76/c4a71101803e5e8921f8ba3645a03541cf0b7bbccf2018774f02322342ff/langgraph-1.3.3.tar.gz", hash = "sha256:971ad22dcb0c3e613ca58f1a1d63a1baa7661cec108ef23eb10b573e0ca5a978", size = 830129, upload-time = "2026-12-12T00:30:13.588Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ee/98/e73c1f5906e71e770f7d8a39c5829372b271bf980545cb9f59b67459e327/langgraph-1.3.2-py3-none-any.whl", hash = "sha256:b138b2a4194982d4f4f22cd8650b4ec2f8d942cf3008979cea009d96fe60f1d0", size = 276434, upload-time = "2026-12-10T17:47:57.66Z" },
+    { url = "https://files.pythonhosted.org/packages/77/dd/fe72eec73d29c6fffb36c9b5d82540094362712cdb807c0d3a91dc7cda62/langgraph-1.3.3-py3-none-any.whl", hash = "sha256:33a43da1c942fa2bb8df911108fc879037663d181736f1ad2b417fb6c3f2cb94", size = 279323, upload-time = "2026-12-12T00:30:12.165Z" },
 ]
 
 [[package]]
@@ -879,23 +879,23 @@ wheels = [
 
 [[package]]
 name = "microsoft-teams-cards"
-version = "2.2.1"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d0/d1/37b095e338bd962e95766aaa1c5b5ecceacaba43ca8a4787c0cc9ace236d/microsoft_teams_cards-2.2.1.tar.gz", hash = "sha256:f95b7975ff743f8f4341424816ec15c11732b9da2e9594ced65525923e391f16", size = 27852, upload-time = "2026-11-10T03:02:58.567Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/84/7512357748537244515bff43d30283e960bfcf630e9be26f218f127c63ea/microsoft_teams_cards-2.3.0.tar.gz", hash = "sha256:af6273f00568b59a6eef4046b2446ac46865825abbdac89d26158786c018353f", size = 27851, upload-time = "2026-12-11T20:53:29.283Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9e/1d/ec03cc7c948eb162c0a66463bd31058c559b17ffc5472ab5dc7c4a803e5a/microsoft_teams_cards-2.2.1-py3-none-any.whl", hash = "sha256:a59f15d6403aa491e12f00a8940a888f2aa3f7ee4800a8ce5fcc73876a5eba8b", size = 29520, upload-time = "2026-11-10T03:03:08.196Z" },
+    { url = "https://files.pythonhosted.org/packages/96/2e/bdd4a754d55827e359d0183d6f1581b8a92460e548ae4e9750c41436761c/microsoft_teams_cards-2.3.0-py3-none-any.whl", hash = "sha256:efa391f4401755989a33ff42951048291ef82a7ac460c28acf84c0adea48ead1", size = 29520, upload-time = "2026-12-11T20:53:38.337Z" },
 ]
 
 [[package]]
 name = "microsoft-teams-common"
-version = "2.2.1"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx2" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a6/4a/62d08f2a8c774002f19638c93988fa93fcbb79d90145ef782479eab8d8fe/microsoft_teams_common-2.2.1.tar.gz", hash = "sha256:0b4cad5f4c0282339b2a870b1560d0fbde549a9eeb0ea099c165c802e00a72cd", size = 12461, upload-time = "2026-11-10T03:02:59.925Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/33/92/cdadc2c35ca0e313238898e612b6b2d0c1d5f7120d327de3c1f35d5d7807/microsoft_teams_common-2.3.0.tar.gz", hash = "sha256:d1ed7e23662d644e9897c693b9ba1c2a50151e2e584132e3b67f073927282f4c", size = 12577, upload-time = "2026-12-11T20:53:30.436Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1e/f5/730404417dab47ecc26a3ccfeb1641a4e122622372e9dbfc855a596d1886/microsoft_teams_common-2.2.1-py3-none-any.whl", hash = "sha256:b9fae6686bd786dde5621c79717e07cf1def1517bfb741fe83a59167825b56b1", size = 18384, upload-time = "2026-11-10T03:03:09.613Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/1b/6a6fc16548713456ff120010cf08e3c00d67dcd66046b01e3bfd47ace8fd/microsoft_teams_common-2.3.0-py3-none-any.whl", hash = "sha256:24b5e9f26f6337f2b23e2f68549484b21a10a6431ca241d964de04ab5161da98", size = 18509, upload-time = "2026-12-11T20:53:39.603Z" },
 ]
 
 [[package]]
@@ -1522,15 +1522,15 @@ asyncio = [
 
 [[package]]
 name = "sse-starlette"
-version = "3.7.1"
+version = "3.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
     { name = "starlette" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/12/c0/eb8c9eec5c0e29ce2a1c4d4654ddfb06c77b52b4db63ab40226198456be6/sse_starlette-3.7.1.tar.gz", hash = "sha256:9a8256e3e80a0fdc8d1dec14f2bb0b3f304c99f23a6d4d26c61ff50145761597", size = 45764, upload-time = "2026-11-22T19:19:59.535Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fc/fe/dc5725f402fa77c758f00846eac8b4f6c0f407dcc44b2df60c8d51601a7c/sse_starlette-3.8.0.tar.gz", hash = "sha256:cc5261ce8a4bb397131ea72b41cdc23b570c5aee279b66e08ee5e2a324094b65", size = 50694, upload-time = "2026-12-13T15:09:51.967Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/78/4d/6b0380b7dbb965b84c3368c0bfd85aa6ba1b9b825e9b8f42b8643efbab11/sse_starlette-3.7.1-py3-none-any.whl", hash = "sha256:c1bb3af0508c6c24cd4ab6257047654bbec01456a424bed36b36e8020cd7a37f", size = 18969, upload-time = "2026-11-22T19:19:58.344Z" },
+    { url = "https://files.pythonhosted.org/packages/45/9a/449458319e8dd1277178a39faae3d853395b372f74fdc39b858068cf3649/sse_starlette-3.8.0-py3-none-any.whl", hash = "sha256:c368af8b8ce94ec2d61fd4ac0fb9203c4278ca963db27f1d084906dea9b771f0", size = 20150, upload-time = "2026-12-13T15:09:50.902Z" },
 ]
 
 [[package]]

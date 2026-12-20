@@ -4,11 +4,11 @@ version = "0.1.0"
 description = "Browser agent: Playwright driver for the fictional ERP, with a one-origin request guard"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "fastapi==0.165.2",
-    "playwright==1.65.3",
+    "fastapi==0.168.0",
+    "playwright==1.66.0",
     "pydantic==2.14.4",
     "pyjwt==2.15.1",
-    "uvicorn==0.55.0",
+    "uvicorn==0.56.0",
 ]
 
 [dependency-groups]
