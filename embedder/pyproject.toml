@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "bge-m3 embedding service (sentence-transformers, CPU)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "fastapi==0.167.0",
+    "fastapi==0.168.0",
     "pydantic==2.14.4",
     "sentence-transformers==6.3.0",
     "torch==2.15.0",
